@@ -22,12 +22,17 @@ class DurableOutboxConsumer:
     def __init__(self, index: RAGIndex) -> None:
         self.index = index
         self.processed_event_ids: set[str] = set()
-        # Track known revisions per stream: (site_id, scope, entity_id/entity_type) -> int
-        self.stream_revisions: dict[str, int] = {}
+        self.stream_revisions: dict[tuple[str, str], int] = {}
 
-    def _stream_key(self, event: OutboxEvent) -> str:
-        ent = str(event.entity_id) if event.entity_id else event.entity_type
-        return f"{event.site_id}:{event.scope}:{ent}"
+    @staticmethod
+    def _document_id(event: OutboxEvent) -> str:
+        payload = event.payload
+        if payload.get("document_id"):
+            return str(payload["document_id"])
+        if (event.entity_type in ("source_import", "maintenance_catalog")
+                or event.scope == "maintenance_catalog" or "rows" in payload):
+            return f"catalog-site-{event.site_id}"
+        return str(event.entity_id) if event.entity_id else f"doc-{event.scope}"
 
     def process_single_event(self, event: OutboxEvent, session: Any = None) -> bool:
         """Processes a single outbox event, verifying SHA integrity, updating index, and tracking streams."""
@@ -36,10 +41,15 @@ class DurableOutboxConsumer:
             logger.debug("Event %s already processed; skipping (idempotent)", evt_id)
             return True
 
-        stream_key = self._stream_key(event)
-        last_rev = self.stream_revisions.get(stream_key, 0)
+        document_id = self._document_id(event)
+        stream_key = str(event.site_id), document_id
+        last_rev = self.stream_revisions.get(stream_key)
+        if last_rev is not None and event.source_revision <= last_rev:
+            self.processed_event_ids.add(evt_id)
+            return True
+
         gap = False
-        if last_rev > 0 and event.source_revision > last_rev + 1:
+        if last_rev is not None and event.source_revision > last_rev + 1:
             logger.warning(
                 "Gap detected on stream %s: received revision %d, expected %d",
                 stream_key,
@@ -47,8 +57,6 @@ class DurableOutboxConsumer:
                 last_rev + 1,
             )
             gap = True
-
-        self.stream_revisions[stream_key] = max(last_rev, event.source_revision)
 
         payload = event.payload or {}
         change_type = event.change_type
@@ -68,7 +76,7 @@ class DurableOutboxConsumer:
             if "markdown_text" in payload or "content" in payload:
                 text_content = payload.get("markdown_text") or payload.get("content", "")
                 override_meta = {
-                    "document_id": payload.get("document_id") or (str(event.entity_id) if event.entity_id else f"doc-{event.scope}"),
+                    "document_id": document_id,
                     "title": payload.get("title") or f"Документ {event.scope}",
                     "source_revision": f"rev-{event.source_revision}",
                     "site_acl": [str(event.site_id)] if event.site_id else [],
@@ -95,7 +103,7 @@ class DurableOutboxConsumer:
                                 f"File {fpath} SHA256 mismatch: expected {event.source_sha256}, got {actual_sha}"
                             )
                     override_meta = {
-                        "document_id": payload.get("document_id") or f"doc-{event.scope}",
+                        "document_id": document_id,
                         "title": payload.get("title"),
                         "source_revision": f"rev-{event.source_revision}",
                         "site_acl": [str(event.site_id)] if event.site_id else [],
@@ -115,13 +123,12 @@ class DurableOutboxConsumer:
             # 3. Tabular Excel catalog ingestion directly from payload rows
             elif "rows" in payload and payload["rows"]:
                 rows = payload["rows"]
-                catalog_doc_id = payload.get("document_id") or f"catalog-site-{event.site_id}"
                 meta, chunks = DocumentExtractor.extract_from_catalog_rows(
                     rows,
                     site_id=str(event.site_id),
                     source_revision=event.source_revision,
                     catalog_sha256=event.source_sha256,
-                    document_id=catalog_doc_id,
+                    document_id=document_id,
                 )
                 self.index.add_document(meta, chunks)
 
@@ -149,56 +156,31 @@ class DurableOutboxConsumer:
                     if isinstance(sr, dict) and "rows" in sr:
                         rows_list = sr["rows"]
                         if isinstance(rows_list, list) and rows_list:
-                            catalog_doc_id = payload.get("document_id") or f"catalog-site-{event.site_id}"
                             meta, chunks = DocumentExtractor.extract_from_catalog_rows(
                                 rows_list,
                                 site_id=str(event.site_id),
                                 source_revision=event.source_revision,
                                 catalog_sha256=event.source_sha256,
-                                document_id=catalog_doc_id,
+                                document_id=document_id,
                             )
                             self.index.add_document(meta, chunks)
                             logger.info(
                                 "Indexed %d catalog chunks from source_imports for revision %d (doc_id=%s)",
                                 len(chunks),
                                 event.source_revision,
-                                catalog_doc_id,
+                                document_id,
                             )
             else:
                 logger.info("Outbox event %s has empty or custom payload", evt_id)
 
         elif change_type in ("revoked", "deleted"):
-            candidates: list[str] = []
-            if "document_id" in payload and payload["document_id"]:
-                candidates.append(str(payload["document_id"]))
-
-            # For source_import or maintenance_catalog scope/entity, active catalog document is catalog-site-{site_id}
-            if event.entity_type in ("source_import", "maintenance_catalog") or event.scope == "maintenance_catalog":
-                candidates.append(f"catalog-site-{event.site_id}")
-
-            if event.entity_id:
-                candidates.append(str(event.entity_id))
-            if event.scope:
-                candidates.append(f"doc-{event.scope}")
-
             reason = payload.get("reason", f"Event {evt_id} marked {change_type}")
+            if change_type == "deleted":
+                self.index.delete_document(document_id, reason=reason)
+            else:
+                self.index.revoke_document(document_id, reason=reason)
 
-            revoked = False
-            for target_id in candidates:
-                if target_id in self.index.documents:
-                    if change_type == "deleted":
-                        self.index.delete_document(target_id, reason=reason)
-                    else:
-                        self.index.revoke_document(target_id, reason=reason)
-                    revoked = True
-
-            if not revoked and candidates:
-                primary_id = candidates[0]
-                if change_type == "deleted":
-                    self.index.delete_document(primary_id, reason=reason)
-                else:
-                    self.index.revoke_document(primary_id, reason=reason)
-
+        self.stream_revisions[stream_key] = event.source_revision
         self.processed_event_ids.add(evt_id)
         return not gap
 
