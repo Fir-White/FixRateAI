@@ -4546,7 +4546,7 @@
     },
     {
       "name": "rag_search",
-      "title": "Поиск по утверждённой нормативной базе знаний и регламентам ТО",
+      "title": "Поиск по утверждённой базе; для текущего наряда передайте task_id",
       "method": "GET",
       "path": "/api/v1/maintenance/rag/search",
       "roles": [
@@ -4565,7 +4565,7 @@
       "file_fields": [],
       "protected_inputs": [],
       "optional_protected_inputs": [],
-      "domain": "administration",
+      "domain": "documents",
       "handler": "app.integration.ml:register_ml_routes.<locals>.rag_search",
       "operation_id": "rag_search_api_v1_maintenance_rag_search_get",
       "argument_fields": {
@@ -4582,12 +4582,547 @@
           "equipment_class",
           "limit",
           "q",
-          "requested_revision"
+          "requested_revision",
+          "task_id"
         ]
       },
       "response_schemas": {
         "200": {
           "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "task_instructions",
+      "title": "Получить доступные редакции утверждённых инструкций своего наряда",
+      "method": "GET",
+      "path": "/api/v1/maintenance/tasks/{task_id}/instructions",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "executor"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "operations",
+      "handler": "app.integration.task_instructions:register_routes.<locals>.list_task_instructions",
+      "operation_id": "list_task_instructions_api_v1_maintenance_tasks__task_id__instructions_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "task_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "task_instruction_read",
+      "title": "Прочитать применимую редакцию инструкции конкретного наряда",
+      "method": "GET",
+      "path": "/api/v1/maintenance/tasks/{task_id}/instructions/{document_id}",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "executor"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "operations",
+      "handler": "app.integration.task_instructions:register_routes.<locals>.read_task_instruction",
+      "operation_id": "read_task_instruction_api_v1_maintenance_tasks__task_id__instructions__document_id__get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "document_id",
+          "task_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instructions_list",
+      "title": "Найти технологические инструкции и черновики операции ТО",
+      "method": "GET",
+      "path": "/api/v1/maintenance/technical-instructions",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.list_documents",
+      "operation_id": "list_documents_api_v1_maintenance_technical_instructions_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": [
+          "offset",
+          "operation_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionPage"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_history",
+      "title": "История сохранённых редакций технологической инструкции",
+      "method": "GET",
+      "path": "/api/v1/maintenance/technical-instructions/{document_id}/revisions",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.list_revisions",
+      "operation_id": "list_revisions_api_v1_maintenance_technical_instructions__document_id__revisions_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "document_id"
+        ],
+        "query": [
+          "offset"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionPage"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_read",
+      "title": "Прочитать редакцию технологической инструкции и результаты извлечения",
+      "method": "GET",
+      "path": "/api/v1/maintenance/technical-instructions/{document_id}/revisions/{revision}",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.get_revision",
+      "operation_id": "get_revision_api_v1_maintenance_technical_instructions__document_id__revisions__revision__get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "document_id",
+          "revision"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionDetails"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_original",
+      "title": "Открыть исходный файл технологической инструкции",
+      "method": "GET",
+      "path": "/api/v1/maintenance/technical-instructions/{document_id}/revisions/{revision}/original",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.download_original",
+      "operation_id": "download_original_api_v1_maintenance_technical_instructions__document_id__revisions__revision__original_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "document_id",
+          "revision"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_create",
+      "title": "Создать черновик технологической инструкции",
+      "method": "POST",
+      "path": "/api/v1/maintenance/technical-instructions",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.create_document",
+      "operation_id": "create_document_api_v1_maintenance_technical_instructions_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "content",
+          "description",
+          "document_type",
+          "edition_label",
+          "effective_from",
+          "equipment_id",
+          "manufacturer",
+          "model",
+          "operation_ids",
+          "request_id",
+          "source_ref",
+          "title"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionDetails"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_upload",
+      "title": "Загрузить технологическую инструкцию как черновик из личного вложения",
+      "method": "POST",
+      "path": "/api/v1/maintenance/technical-instructions/upload",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [
+        "file"
+      ],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.upload_document",
+      "operation_id": "upload_document_api_v1_maintenance_technical_instructions_upload_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "file",
+          "metadata"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionDetails"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_revise",
+      "title": "Сохранить новую редакцию технологической инструкции как черновик",
+      "method": "POST",
+      "path": "/api/v1/maintenance/technical-instructions/{document_id}/revisions",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.save_revision",
+      "operation_id": "save_revision_api_v1_maintenance_technical_instructions__document_id__revisions_post",
+      "argument_fields": {
+        "path": [
+          "document_id"
+        ],
+        "query": [],
+        "body": [
+          "content",
+          "description",
+          "document_type",
+          "edition_label",
+          "effective_from",
+          "equipment_id",
+          "expected_revision",
+          "manufacturer",
+          "model",
+          "operation_ids",
+          "request_id",
+          "source_ref",
+          "title"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionDetails"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_approve",
+      "title": "Утвердить последнюю редакцию технологической инструкции после проверки инженером",
+      "method": "POST",
+      "path": "/api/v1/maintenance/technical-instructions/{document_id}/approve",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.approve_revision",
+      "operation_id": "approve_revision_api_v1_maintenance_technical_instructions__document_id__approve_post",
+      "argument_fields": {
+        "path": [
+          "document_id"
+        ],
+        "query": [],
+        "body": [
+          "expected_revision"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionDetails"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_archive",
+      "title": "Архивировать выбранную редакцию технологической инструкции с сохранением истории",
+      "method": "POST",
+      "path": "/api/v1/maintenance/technical-instructions/{document_id}/revisions/{revision}/archive",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.archive_revision",
+      "operation_id": "archive_revision_api_v1_maintenance_technical_instructions__document_id__revisions__revision__archive_post",
+      "argument_fields": {
+        "path": [
+          "document_id",
+          "revision"
+        ],
+        "query": [],
+        "body": [
+          "expected_revision"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionDetails"
+          }
         },
         "422": {
           "application/json": {

@@ -1,5 +1,7 @@
 # Узлы сервиса
 
+[Технологические инструкции](technical-instructions.md) — оригиналы, история, утверждение и поиск применимой редакции по наряду.
+
 [Демонстрационный кандидат](../releases/2026-11-27-release-readiness.md) · [Журнал проверок](../releases/2026-11-27-demonstration-checklist.md) · [Галерея Playwright](demo-gallery.md) · [Профили выпуска](release-profiles.md) · [Changelog](../../CHANGELOG.md).
 
 [Локальный срез Excel, фотоанализа и истории чатов, 28.11.2026](../releases/2026-11-28-xlsx-onlyoffice-checkpoint.md) — что сохранено в отдельной ветке и что блокирует слияние.

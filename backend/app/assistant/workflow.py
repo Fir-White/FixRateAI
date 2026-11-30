@@ -64,7 +64,7 @@ def specialist(name):
         return 'planning'
     if name.startswith(('staff', 'workforce', 'qualification', 'shift', 'availability', 'membership', 'application')):
         return 'workforce'
-    if name.startswith(('attachment', 'catalog', 'import', 'export','workbook')):
+    if name.startswith(('attachment', 'catalog', 'import', 'export','workbook','instruction','rag_')):
         return 'documents'
     return 'administration'
 

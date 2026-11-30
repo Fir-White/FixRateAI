@@ -26,6 +26,7 @@ import { FormField, Input, Textarea } from "@/shared/ui/Form";
 import { Icon } from "@/shared/ui/Icon";
 import { JourneySteps } from '@/shared/ui/JourneySteps';
 import { Modal } from "@/shared/ui/Modal";
+import { TaskInstructionPanel } from "@/features/instructions/TaskInstructionPanel";
 
 export function ExecutorTaskPage(){
  const {taskId=""}=useParams();const [refresh,setRefresh]=useState(0);
@@ -68,7 +69,7 @@ function ExecutionEditor({bundle,siteName,reload}:{bundle:TaskBundle;siteName?:s
   <div className="flex flex-wrap items-center gap-2"><TaskStateBadge state={task.state}/>{isTaskOverdue(task)&&<OverdueBadge/>}<span className="text-xs text-muted">{execution?`Попытка №${execution.attemptNumber}`:"Выполнение ещё не начато"}</span>{!DEMO_MODE&&<Link to={`/assistant?task=${encodeURIComponent(task.id)}`} target="_blank" rel="noopener noreferrer" className="text-sm text-accent">Спросить ИИ по наряду ↗</Link>}</div>
  <div className="fr-attempt-layout"><aside className="fr-attempt-context"><h2>Текущая попытка</h2><p>{attemptStateSummary(task.state)}</p><div className="execution-deadline"><div><span>Обязательный срок</span><strong>{formatDate(task.mandatoryDueDate)}</strong></div><div><span>Плановое начало</span><strong>{dateTime(task.scheduledStart)}</strong></div>{task.equipmentId&&<Link to={`/equipment/${task.equipmentId}`} className="text-xs text-accent">Паспорт оборудования ↗</Link>}</div></aside><div className="fr-attempt-content space-y-5">
  {task.summary&&<p className="execution-instruction">{task.summary}</p>}
- <details className="execution-section space-y-3" open={!execution} aria-label="Инструкция перед началом работ"><summary className="font-semibold cursor-pointer">Инструкция и безопасность</summary><p className="whitespace-pre-wrap text-sm leading-6">{task.instructions||'Инструкция не указана. Уточните порядок и безопасность работ у инженера.'}</p><p className="text-xs text-muted">Бригада: {task.crewSize??'не указана'} чел. Плановая длительность: {task.durationMinutes??'не указана'} мин.</p></details>
+  <details className="execution-section space-y-3" open={!execution} aria-label="Инструкция перед началом работ"><summary className="font-semibold cursor-pointer">Инструкция и безопасность</summary><p className="whitespace-pre-wrap text-sm leading-6">{task.instructions||'Инструкция в карточке не указана. Проверьте утверждённые документы и уточните требования у инженера.'}</p>{!DEMO_MODE&&<TaskInstructionPanel taskId={task.id} taskRevision={revision}/>}<p className="text-xs text-muted">Бригада: {task.crewSize??'не указана'} чел. Плановая длительность: {task.durationMinutes??'не указана'} мин.</p></details>
  {decision&&<Callout tone={decision.verdict==="accepted"?"success":"warning"} title={decision.verdict==="accepted"?"Работа принята":"Основание возврата"}><p>{decision.reason}</p><p className="mt-2 text-sm text-muted">Проверяющий: {decision.decidedBy}</p></Callout>}
  {DEMO_MODE&&<Callout tone="neutral">DEMO · Отчёт доступен для просмотра. Начало работ, изменение ответов, загрузка фото и сдача требуют рабочего API.</Callout>}
  {notice&&<div role="alert"><Callout tone="danger">{notice}</Callout></div>}

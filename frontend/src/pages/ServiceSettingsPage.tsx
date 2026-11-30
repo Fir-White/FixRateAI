@@ -21,6 +21,7 @@ import { Card, CardHeader } from "@/shared/ui/Card";
 import { PageHeader } from "@/shared/ui/PageHeader";
 import { Callout } from "@/shared/ui/Callout";
 import { LoadingState, ErrorState } from "@/shared/ui/States";
+import { InstructionWorkspace } from "@/features/instructions/InstructionWorkspace";
 
 export function ServiceSettingsPage() {
   return DEMO_MODE ? <ConnectionRequired title="Настройка обслуживания" description="Оборудование, регламенты и правила календаря." capabilities={["Создание оборудования и привязка операций", "Периодичность, нормативы и чек-листы", "Проверка исходных данных перед планированием"]}/> : <LiveServiceSettingsPage/>;
@@ -90,16 +91,32 @@ function EquipmentEditor({initial,catalog,mayEdit,onSaved}: {initial:EquipmentRe
 }
 
 function ServiceList({equipmentId,catalog,today,mayEdit,mayPublish}: {equipmentId:string;catalog:ManagementCatalog;today:string;mayEdit:boolean;mayPublish:boolean}) {
+  const {profile}=useSession();
+  const [params,setParams]=useSearchParams();
+  const mayReadInstructions=profile?.role==="chief_engineer"||profile?.role==="engineer";
+  const mayManageInstructions=hasPermission(profile,"manage_instructions");
+  const instructionOperation=params.get("instruction_operation");
+  function openInstructions(operationId: string) {
+    const next=new URLSearchParams(params);
+    next.set("instruction_operation",operationId);
+    next.delete("instruction");
+    next.delete("instruction_revision");
+    setParams(next);
+  }
   const [refresh,setRefresh]=useState(0);const [editing,setEditing]=useState<ServiceConfiguration|null|undefined>();
   const [notice,setNotice]=useState("");
   const query=useApiQuery(()=>Promise.all([managementApi.services(equipmentId),managementApi.getEquipment(equipmentId)]),[equipmentId,refresh]);
   if(query.status==="loading") return <LoadingState label="Загрузка правил обслуживания"/>;
   if(query.status==="error") return <ErrorState description={query.error}/>;
   const [services,equipment]=query.data;
+  const activeOperation=services.find(item=>item.operation_id===instructionOperation);
   return <section aria-label="Правила обслуживания" className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-xl font-semibold">Правила обслуживания</h2>{mayEdit&&<Button variant="secondary" onClick={()=>{setEditing(null);setNotice("");}}>Добавить обслуживание</Button>}</div>
     {notice&&<Callout tone="success">{notice}</Callout>}
     {!services.length&&<Callout>Для оборудования ещё не задано обслуживание. Добавьте операцию, длительность и периодичность.</Callout>}
-    <details className="fr-rule-section" open={editing===undefined||undefined}><summary><span>Регламенты оборудования · {services.length}</span><small>{editing===undefined ? "Выберите обслуживание для настройки" : "Другие правила доступны без закрытия редактора"}</small></summary><div className="space-y-3 pb-4">{services.map(item=><Card key={item.binding_id} className="space-y-2 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">{item.code} · {item.title}</h3>{mayEdit&&(mayPublish||!item.enabled)&&<Button variant="ghost" onClick={()=>{setEditing(item);setNotice("");}}>Настроить</Button>}</div><p className="text-sm text-muted">Версия {item.rule_version} · {item.enabled ? "Действует" : "Отключено"} · {item.crew_size} чел. · {item.duration_minutes??"не задано"} мин.</p><p className="text-sm">{item.source_text}</p></Card>)}</div></details>
+    <details className="fr-rule-section" open={editing===undefined||undefined}><summary><span>Регламенты оборудования · {services.length}</span><small>{editing===undefined ? "Выберите обслуживание для настройки" : "Другие правила доступны без закрытия редактора"}</small></summary><div className="space-y-3 pb-4">{services.map(item=><Card key={item.binding_id} className="space-y-2 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">{item.code} · {item.title}</h3><div className="flex flex-wrap gap-2">{mayReadInstructions&&item.operation_id&&<Button variant="secondary" onClick={()=>openInstructions(item.operation_id!)}>Инструкции</Button>}{mayEdit&&(mayPublish||!item.enabled)&&<Button variant="ghost" onClick={()=>{setEditing(item);setNotice("");}}>Настроить</Button>}</div></div><p className="text-sm text-muted">Версия {item.rule_version} · {item.enabled ? "Действует" : "Отключено"} · {item.crew_size} чел. · {item.duration_minutes??"не задано"} мин.</p><p className="text-sm">{item.source_text}</p></Card>)}</div></details>
+    {mayReadInstructions&&activeOperation?.operation_id&&<InstructionWorkspace key={activeOperation.operation_id} operationId={activeOperation.operation_id}
+      operationTitle={activeOperation.title} equipmentId={equipmentId} mayEdit={mayManageInstructions}
+      operations={catalog.operations.filter(item=>item.system_id===equipment.system_id).map(item=>({id:item.id,label:`${item.code} · ${item.title}`}))}/>}
     {editing!==undefined&&<ServiceEditor key={editing?.binding_id??"new"} initial={editing} today={today} catalog={catalog} systemId={equipment.system_id} mayPublish={mayPublish} onClose={()=>setEditing(undefined)} onSave={async body=>{
       await managementApi.saveService(equipmentId,body,editing?.binding_id);setEditing(undefined);setNotice("Правило сохранено. Пересчитайте календарь, чтобы увидеть даты.");setRefresh(n=>n+1);
     }}/>}
