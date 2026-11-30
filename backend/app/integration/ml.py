@@ -322,11 +322,15 @@ def register_ml_routes(app, views, photo_path, require_role, check_revision):
         return analyze_photo_review(task_id,command,v)
 
     @app.get("/api/v1/maintenance/rag/search")
-    def rag_search(q: str, limit: int = 5, equipment_class: str | None = None, requested_revision: str | None = None, v=Depends(views)):
+    def rag_search(q: str, limit: int = 5, equipment_class: str | None = None, requested_revision: str | None = None,
+                   task_id: UUID | None = None, v=Depends(views)):
         q_str = q.strip()
         if not 1 <= len(q_str) <= 300:
             raise HTTPException(422, "Поисковый запрос должен содержать от 1 до 300 символов")
         limit = min(max(limit, 1), 20)
+        if task_id is not None:
+            from .task_instructions import search_for_task
+            return search_for_task(v, task_id, q_str, limit).model_dump(mode="json")
         from ml_service.app.rag import get_rag_service, RetrievalQuery
         session = getattr(v, "session", None)
         service = get_rag_service(session=session)

@@ -141,6 +141,12 @@ class WorkOrders(Arguments):
 class WorkOrder(Arguments):
     task_id: UUID
 
+
+class WorkOrderInstructionSearch(Arguments):
+    query: str = Field(min_length=1, max_length=300)
+    task_id: UUID | None = Field(default=None, description="Можно опустить для задания, выбранного в этом диалоге.")
+
+
 class ProposedReport(ReportAttachAndSubmit):
     task_id: UUID
 
@@ -428,6 +434,11 @@ class ToolSession:
         self.registry = available(app, principal.role, 'assistant')
         engineer = has_role(principal.role, ('engineer',), exact=True)
         self.definition = dict(COMMON) if engineer or principal.role == 'executor' else {}
+        if 'task_instructions' in self.registry:
+            self.definition['search_work_order_instructions'] = (WorkOrderInstructionSearch,
+                'Искать утверждённую редакцию технологической инструкции для наряда. '
+                'Передайте ключевой раздел, термин либо артикул. В чате из наряда task_id можно не передавать. '
+                'Вызывайте для вопросов о подготовке, ходе работы, безопасности, измерениях и требованиях.')
         if permits(principal.role, 'order_table'):
             self.definition.update(WORKSHEET)
         if 'workbooks_list' in self.registry:
@@ -667,6 +678,13 @@ class ToolSession:
                 data['readiness'] = {key: readiness[key] for key in ('revision', 'execution_id', 'ready',
                     'submission_ready', 'missing_materials', 'acceptance_blocks', 'submission_blocks')}
         return data
+
+    async def search_work_order_instructions(self, args):
+        task_id = args.task_id or self.thread.get('subject_task_id')
+        if task_id is None:
+            raise HTTPException(422, 'Сначала найдите нужный наряд.')
+        result = await self.backend('rag_search', query=dict(task_id=str(task_id), q=args.query, limit=4))
+        return {key: result[key] for key in ('status', 'citations', 'limitations')}
 
     def general_report_target(self):
         if (self.thread.get('subject_task_id') or 'propose_report_attach_and_submit' not in self.definition

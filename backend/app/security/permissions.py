@@ -3,7 +3,7 @@ import os
 
 ENGINEERING_ROLES = frozenset(("engineer", "chief_engineer"))
 MVP_ENGINEERING = frozenset(("engineering_workspace", "order_table", "review_report", "edit_plan",
-                             "edit_equipment", "edit_service", "prepare_catalog"))
+                             "edit_equipment", "edit_service", "prepare_catalog", "manage_instructions"))
 GATES = {
     "engineering_workspace": ("chief_engineer",),
     "order_table": ("chief_engineer",),
@@ -11,6 +11,7 @@ GATES = {
     "edit_plan": ("chief_engineer", "dispatcher", "admin"),
     "edit_equipment": ("chief_engineer", "admin"),
     "edit_service": ("chief_engineer", "admin"),
+    "manage_instructions": ("chief_engineer",),
     "prepare_catalog": ("chief_engineer", "admin"),
     "edit_source_workbook": ("chief_engineer",),
     "site_access": ("chief_engineer", "admin"),
@@ -27,6 +28,8 @@ TOOL_PERMISSIONS = {
     **dict.fromkeys(("equipment_create", "equipment_edit", "equipment_retire", "component_install",
                      "component_edit", "component_replace"), "edit_equipment"),
     **dict.fromkeys(("regulation_create", "regulation_edit"), "edit_service"),
+    **dict.fromkeys(("instruction_create", "instruction_upload", "instruction_revise", "instruction_approve", "instruction_archive"),
+                    "manage_instructions"),
     **dict.fromkeys(("catalog_import_preview", "catalog_import", "catalog_decision"), "prepare_catalog"),
     **dict.fromkeys(("workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
                      "workbook_issued_orders", "workbook_order_rows", "workbook_order_preview", "workbook_order_apply"),

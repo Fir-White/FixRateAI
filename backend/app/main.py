@@ -636,6 +636,9 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
             approved=v.one("schedule_plans",schedule_plan_id=entry.schedule_plan_id)
             if approved.status!="approved": raise HTTPException(409,"PLAN_NOT_APPROVED: месячный план должен утвердить главный инженер")
         reports = v.rows("work_reports", work_order_id=task_id)
+        from app.integration.task_instructions import freeze_for_start
+        if not reports:
+            freeze_for_start(v, order)
         v.repo.add("work_reports", site_id=v.principal.site_id, work_order_id=task_id,
                    revision_no=max((r.revision_no for r in reports), default=0)+1, submitted_by=v.principal.user_id,
                    checklist_snapshot=checklist)
@@ -1096,6 +1099,10 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_catalog_imports(app, views)
     from app.integration.workbooks import register_routes as register_workbooks
     register_workbooks(app, views)
+    from app.integration.technical_instructions import register_routes as register_technical_instructions
+    register_technical_instructions(app, views)
+    from app.integration.task_instructions import register_routes as register_task_instructions
+    register_task_instructions(app, views)
     from app.integration.workbook_editor import register_routes as register_workbook_editor
     register_workbook_editor(app, views, db)
     from app.integration.workbook_order_changes import register_routes as register_workbook_order_changes

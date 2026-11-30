@@ -38,7 +38,11 @@ def main():
     parser.add_argument('--backend-only',action='store_true',help='Run Python/API/contracts checks without installing or building the frontend')
     parser.add_argument('--agent-only',action='store_true',help='Provision fresh current-schema databases for agent/API tests; do not run legacy SQL upgrade assertions or frontend')
     parser.add_argument('--pytest-target',nargs='+',help='Run selected pytest paths while developing; omit for the full release check')
+    parser.add_argument('--vitest-target', nargs='+', help='Run selected Vitest files instead of the full frontend suite')
+    parser.add_argument('--playwright-target', nargs='+', help='Run selected Playwright files; requires --browser')
     args = parser.parse_args()
+    if args.playwright_target and (not args.browser or args.backend_only or args.agent_only):
+        parser.error("--playwright-target requires --browser without --backend-only or --agent-only")
     output, log_output = prepare_run(args.output)
     results = []
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "backend"), str(ROOT)]), PYTHONUTF8="1")
@@ -168,7 +172,8 @@ def main():
             return
         npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
         run("frontend_build", [npm, "run", "build"], cwd=ROOT / "frontend")
-        run("frontend_tests", [npm, "test"], cwd=ROOT / "frontend")
+        run("frontend_tests", [npm, "test", *(["--", *args.vitest_target] if args.vitest_target else [])],
+            cwd=ROOT / "frontend")
         if args.browser:
             browser_url = create_db("fixrate_test_browser")
             engine = make_engine(browser_url)
@@ -191,7 +196,8 @@ def main():
                     time.sleep(0.2)
             else:
                 raise RuntimeError("API readiness timeout")
-            run("browser_e2e", [npm, "run", "test:e2e", "--", "--output", str(output / "playwright")], cwd=ROOT / "frontend", variables=dict(env,
+            run("browser_e2e", [npm, "run", "test:e2e", "--", "--output", str(output / "playwright"),
+                *(args.playwright_target or [])], cwd=ROOT / "frontend", variables=dict(env,
                 FIXRATE_BASE_URL=f"http://127.0.0.1:{api_port}", FIXRATE_TEST_PASSWORD=password,
                 FIXRATE_E2E_OUTPUT=str(output)))
         audit_env=dict(env,NODE_OPTIONS=(env.get('NODE_OPTIONS','')+' --dns-result-order=ipv4first').strip())

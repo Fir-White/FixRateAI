@@ -5,6 +5,7 @@ from app.security.sessions import SITE_ACCESS_MANAGERS
 def extra_tools(T,P,ALL,PLAN,EDIT,OPERATE):
     READ=(*PLAN,'director');CHIEF=('chief_engineer',);CAT=('chief_engineer','admin');STAFF=(*OPERATE,'admin');WORKER=('executor',)
     BOOK=P+'/workbooks';VERSIONS=BOOK+'/{book_id}/versions';VERSION=VERSIONS+'/{version}'
+    INSTR=P+'/technical-instructions';INSTR_REVS=INSTR+'/{document_id}/revisions';INSTR_REV=INSTR_REVS+'/{revision}'
     return (
       T('source_xlsx_preview','Проверить согласованный исходный XLSX без записи','POST',P+'/source/xlsx/preview',CAT),
       T('source_xlsx_import','Атомарно импортировать согласованный исходный XLSX','POST',P+'/source/xlsx/import',CHIEF,'write'),
@@ -12,7 +13,18 @@ def extra_tools(T,P,ALL,PLAN,EDIT,OPERATE):
       T('source_revisions','Очередь событий переиндексации исходного каталога','GET',P+'/source/revisions',CAT),
       T('source_revision_publish','Подтвердить обработку события переиндексации','POST',P+'/source/revisions/{event_id}/published',CAT,'write'),
       T('source_search','Поиск по сохранённому исходному каталогу с учетом объекта','GET',P+'/source/search',CAT),
-      T('rag_search','Поиск по утверждённой нормативной базе знаний и регламентам ТО','GET',P+'/rag/search',ALL),
+      T('rag_search','Поиск по утверждённой базе; для текущего наряда передайте task_id','GET',P+'/rag/search',ALL),
+      T('task_instructions','Получить доступные редакции утверждённых инструкций своего наряда','GET',P+'/tasks/{task_id}/instructions',('chief_engineer','engineer','executor')),
+      T('task_instruction_read','Прочитать применимую редакцию инструкции конкретного наряда','GET',P+'/tasks/{task_id}/instructions/{document_id}',('chief_engineer','engineer','executor')),
+      T('instructions_list','Найти технологические инструкции и черновики операции ТО','GET',INSTR,('chief_engineer','engineer')),
+      T('instruction_history','История сохранённых редакций технологической инструкции','GET',INSTR_REVS,('chief_engineer','engineer')),
+      T('instruction_read','Прочитать редакцию технологической инструкции и результаты извлечения','GET',INSTR_REV,('chief_engineer','engineer')),
+      T('instruction_original','Открыть исходный файл технологической инструкции','GET',INSTR_REV+'/original',('chief_engineer','engineer')),
+      T('instruction_create','Создать черновик технологической инструкции','POST',INSTR,CHIEF,'write'),
+      T('instruction_upload','Загрузить технологическую инструкцию как черновик из личного вложения','POST',INSTR+'/upload',CHIEF,'write'),
+      T('instruction_revise','Сохранить новую редакцию технологической инструкции как черновик','POST',INSTR_REVS,CHIEF,'write'),
+      T('instruction_approve','Утвердить последнюю редакцию технологической инструкции после проверки инженером','POST',INSTR+'/{document_id}/approve',CHIEF,'write'),
+      T('instruction_archive','Архивировать выбранную редакцию технологической инструкции с сохранением истории','POST',INSTR_REV+'/archive',CHIEF,'write'),
       T('assistant_action_history','История моих действий через помощника','GET','/api/v1/assistant/actions',ALL),
       T('sites_list','Доступные мне здания','GET','/api/v1/auth/sites',ALL),
       T('site_switch','Переключить текущее здание','POST','/api/v1/auth/site',ALL,'write'),
