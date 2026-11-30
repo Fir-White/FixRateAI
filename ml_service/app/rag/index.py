@@ -245,7 +245,6 @@ class RAGIndex:
         # 7. Score candidate chunks and enforce strict entity marker matching
         candidates: list[tuple[float, Chunk, str | None]] = []
         is_acl_denied = False
-        denied_reason = None
         max_denied_score = 0.0
         max_allowed_score = 0.0
 
@@ -294,10 +293,6 @@ class RAGIndex:
                 if base_score > max_denied_score:
                     max_denied_score = base_score
                     is_acl_denied = True
-                    denied_reason = (
-                        f"Документ '{chunk.document_title}' предназначен исключительно для роли "
-                        f"'{', '.join(chunk.role_acl)}'. Пользователь с ролью '{query.user_role}' не имеет допуска."
-                    )
                 continue
 
             # Site ACL check
@@ -306,10 +301,6 @@ class RAGIndex:
                     if base_score > max_denied_score:
                         max_denied_score = base_score
                         is_acl_denied = True
-                        denied_reason = (
-                            f"Документ '{chunk.document_title}' ограничен объектами: {', '.join(chunk.site_acl)}. "
-                            f"Запрос от объекта '{query.site_id}' отклонён."
-                        )
                     continue
             elif chunk.site_acl and not query.site_id:
                 continue
@@ -343,9 +334,7 @@ class RAGIndex:
 
         # 8. ACL precedence: if primary matching document was denied by ACL, don't fall back to secondary generic chunks
         if is_acl_denied and (max_denied_score >= max_allowed_score or not candidates):
-            return AntiHallucinationGuardrail.evaluate(
-                query, [], is_acl_denied=True, denied_reason=denied_reason
-            )
+            return AntiHallucinationGuardrail.evaluate(query, [], is_acl_denied=True)
 
         # 9. Sort and select top_k citations
         candidates.sort(key=lambda x: x[0], reverse=True)
