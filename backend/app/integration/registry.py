@@ -1,7 +1,9 @@
 """Site-scoped registry, installed parts and append-only usage readings."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from fractions import Fraction
 import hashlib
+from math import ceil
 from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -19,8 +21,12 @@ from .assignments import _lock
 from .management import PREFIX, _audit, _edit, _equipment, _guard, _revision, equipment_response, service_configurations
 
 
+def lock_registry_catalog(session, site_id):
+    session.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:key,0))'),dict(key=f'catalog:{site_id}'))
+
+
 def catalog_lock(v):
-    v.session.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:key,0))'),dict(key=f'catalog:{v.principal.site_id}'))
+    lock_registry_catalog(v.session, v.principal.site_id)
 
 
 def visible_equipment(v, identity, lock=False):
@@ -36,6 +42,31 @@ def component(v, identity, lock=False):
     return rows[0]
 
 
+def _normative_replacement(row, readings, remaining, site_timezone):
+    result = dict(status='unknown', due_on=None, method=None, reason=None)
+    if row.removed_on:
+        return result | dict(status='removed')
+    if remaining is None or not (row.resource_basis or '').strip():
+        return result | dict(reason='resource_limit_missing')
+    if remaining == 0:
+        return result | dict(status='exhausted')
+    if len(readings) < 2:
+        return result | dict(reason='insufficient_readings')
+    latest, previous = readings[:2]
+    measured_at = latest.measured_at.astimezone(timezone.utc)
+    elapsed = measured_at - previous.measured_at.astimezone(timezone.utc)
+    growth = latest.usage_value - previous.usage_value
+    if growth <= 0 or elapsed <= timedelta(0):
+        return result | dict(reason='non_positive_usage_rate')
+    elapsed_us = elapsed // timedelta(microseconds=1)
+    projected_us = ceil(elapsed_us * Fraction(remaining) / Fraction(growth))
+    try:
+        due_on = (measured_at + timedelta(microseconds=projected_us)).astimezone(ZoneInfo(site_timezone)).date()
+    except OverflowError:
+        return result | dict(reason='date_out_of_range')
+    return result | dict(status='estimated', due_on=due_on, method='measured_usage_rate')
+
+
 def component_response(v, row):
     readings = sorted(v.rows('component_usage_readings', component_id=row.component_id), key=lambda r: r.measured_at, reverse=True)
     latest = readings[0] if readings else None
@@ -48,6 +79,7 @@ def component_response(v, row):
     result.update(initial_usage=f'{row.initial_usage:.3f}', resource_limit=f'{row.resource_limit:.3f}' if row.resource_limit is not None else None,
         current_usage=f'{value:.3f}', remaining_usage=f'{remaining:.3f}' if remaining is not None else None,
         resource_state='removed' if row.removed_on else 'unknown' if remaining is None else 'exhausted' if remaining == 0 else 'available',
+        normative_replacement=_normative_replacement(row, readings, remaining, v.principal.timezone),
         measured_at=latest.measured_at if latest else None,
         readings=[dict(reading_id=r.reading_id, measured_at=r.measured_at, usage_value=str(r.usage_value), note=r.note,
             recorded_at=r.recorded_at, recorded_by=r.recorded_by,

@@ -80,6 +80,65 @@ def config(day,**values):
         norm_value='2.000',norm_unit='person_hour',duration_minutes=60,qualification_ids=[],checklist=[dict(text='Inspect pump')],allowed_lead_days=0,enabled=True,methodology_ref='TEST ONLY: approved fixture methodology') | values
 
 
+def test_configured_photo_policy_survives_legacy_edit_and_calendar_generation(managed):
+    engine, _, admin, login, ids = managed
+    asset = equipment(admin, ids)
+    path = f"{PREFIX}/equipment/{asset['equipment_id']}/service-configurations"
+    day = date.today() + timedelta(days=2)
+    policy = dict(before=2, after=1, view_key='front', view_note='Виден шильдик')
+    original = [dict(text='Inspect pump', photo_required=True, photo_policy=policy),
+                dict(text='Inspect motor', photo_policy={'before': 0, 'after': 0})]
+    for invalid in ({'before': True, 'after': 0}, {'before': -1, 'after': 0}, {'before': 1},
+                    {'before': 1, 'after': 0, 'view_key': ' '}):
+        bad = admin.chief.post(path, json=config(day, checklist=[dict(original[0], photo_policy=invalid)]))
+        assert bad.status_code == 422, bad.text
+    created = admin.chief.post(path, json=config(day, checklist=original))
+    assert created.status_code == 201, created.text
+    assert created.json()['checklist'][0]['photo_policy'] == policy
+    first = created.json()
+    legacy = [{key: value for key, value in item.items() if key != 'photo_policy'} for item in reversed(original)]
+    edit = config(day, expected_revision=first['revision'], instructions='Дополнено без изменения фото', checklist=legacy)
+    changed = admin.chief.put(f"{path}/{first['binding_id']}", json=edit)
+    assert changed.status_code == 200, changed.text
+    configured = changed.json()
+    assert [item['photo_policy'] for item in configured['checklist']] == [
+        {'before': 0, 'after': 0}, policy,
+    ]
+    edit['checklist'][1]['text'] = 'Полностью новый пункт'
+    edit['expected_revision'] = configured['revision']
+    ambiguous = admin.chief.put(f"{path}/{configured['binding_id']}", json=edit)
+    assert ambiguous.status_code == 409, ambiguous.text
+
+    _, address = join(managed, 'dispatcher')
+    with closing(login(address)) as dispatcher:
+        month = dict(year=day.year, month=day.month)
+        preview = dispatcher.get(f'{PREFIX}/ui/calendar/preview', params=month)
+        assert preview.status_code == 200, preview.text
+        generated = dispatcher.post(f'{PREFIX}/calendar/generate', json=dict(
+            **month, preview_token=preview.json()['generationToken'], idempotency_key=str(uuid4())))
+        assert generated.status_code == 200, generated.text
+        order, = generated.json()['items']
+        task = dispatcher.get(f"{PREFIX}/ui/tasks/{order['taskId']}").json()
+        assert [item['photoPolicy'] for item in task['plannedChecklist']] == [
+            {'before': 0, 'after': 0}, policy,
+        ]
+        assert task['plannedChecklist'][1]['photoRequired'] is True
+    with engine.connect() as conn:
+        versions = conn.scalars(text("""SELECT schedule_parameters->'checklist_metadata'
+            FROM maintenance_rules WHERE operation_template_id=:op ORDER BY rule_version"""),
+            dict(op=configured['operation_id'])).all()
+        assert len(versions) == 2
+        assert all(policy in [item.get('photo_policy') for item in version.values()] for version in versions)
+
+    later = day + timedelta(days=1)
+    clear = config(later, expected_revision=configured['revision'],
+                   checklist=[dict(text='Inspect motor', photo_policy=None),
+                              dict(text='Inspect pump', photo_required=True, photo_policy=None)])
+    cleared = admin.chief.put(f"{path}/{configured['binding_id']}", json=clear)
+    assert cleared.status_code == 200, cleared.text
+    assert all('photo_policy' not in item for item in cleared.json()['checklist'])
+
+
 @pytest.mark.parametrize("manager_role", ["admin", "chief_engineer"])
 def test_registration_waits_for_role_and_rejects_privilege_injection(managed,manager_role):
     _,app,admin,login,ids=managed

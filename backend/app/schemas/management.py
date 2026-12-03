@@ -7,7 +7,7 @@ import json
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator, field_validator
 
-from app.schemas.maintenance import CalendarPattern
+from app.schemas.maintenance import CalendarPattern, PhotoPolicy
 
 
 class Input(BaseModel):
@@ -229,6 +229,7 @@ class ChecklistSetting(Input):
     required: bool = True
     visual_verifiability: Literal['visible','partial','not_verifiable'] = 'not_verifiable'
     photo_required: bool = False
+    photo_policy: PhotoPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class MeasurementRequirement(Input):

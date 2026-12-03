@@ -78,6 +78,46 @@ it('never offers another execution for completed, uncertain or expired proposals
   show({...record,status:'uncertain'});expect(screen.queryByRole('button',{name:'Подтвердить и выполнить'})).not.toBeInTheDocument();
   expect(screen.getByText(/Повторное подтверждение не запустит/)).toBeVisible();
 });
+it('links a verified instruction generation to the exact saved draft without offering approval',()=>{
+  show({...record,tool_name:'instruction_generate',arguments:{body:{equipment_id:'asset',operation_id:'operation'}},
+    status:'succeeded',result:{data:{document_id:'doc',revision:1,equipment_id:'asset',operation_ids:['operation']},
+      verification:{status:'confirmed',summary:'Черновик сохранён и не опубликован.'}}});
+  expect(screen.getByRole('link',{name:'Открыть черновик инструкции'})).toHaveAttribute('href',
+    '/settings/equipment?equipment=asset&instruction_operation=operation&instruction=doc&instruction_revision=1');
+  expect(screen.queryByRole('button',{name:/утвердить/i})).not.toBeInTheDocument();
+});
+it('shows the complete saved Excel diff before confirmation and opens the resulting revision',async()=>{
+  const user=userEvent.setup();
+  const action:ChatAction={...record,tool_name:'workbook_instruction_apply',arguments:{body:{reason:'Уточнить текст'}},
+    explanation:'Правка создаст только черновик.',
+    before_snapshot:{sha256:record.payload_sha256,preview:{changes:{content:{before:'Старый текст.',after:'Новый текст.'}}}}};
+  vi.mocked(api.confirm).mockResolvedValue({...action,status:'succeeded',result:{
+    data:{document_id:'doc',revision:2,equipment_id:'asset',operation_id:'operation'},
+    verification:{status:'confirmed',summary:'Правка сохранена как черновик.'},
+  }});
+  show(action);
+  const diff=screen.getByRole('region',{name:'Предпросмотр правки XLSX'});
+  expect(within(diff).getByText('Старый текст.')).toBeVisible();
+  expect(within(diff).getByText('Новый текст.')).toBeVisible();
+  expect(screen.queryByRole('link',{name:'Открыть черновик инструкции'})).not.toBeInTheDocument();
+  await user.click(screen.getByRole('checkbox'));
+  await user.click(screen.getByRole('button',{name:'Подтвердить и выполнить'}));
+  expect(await screen.findByRole('link',{name:'Открыть черновик инструкции'})).toHaveAttribute('href',
+    '/settings/equipment?equipment=asset&instruction_operation=operation&instruction=doc&instruction_revision=2');
+});
+it('lets the engineer reconcile an uncertain instruction without offering another generation',async()=>{
+  const user=userEvent.setup();
+  const action:ChatAction={...record,tool_name:'instruction_generate',status:'uncertain'};
+  vi.mocked(api.confirm).mockResolvedValue({...action,status:'succeeded',result:{
+    data:{document_id:'doc',revision:1,equipment_id:'asset',operation_id:'operation'},
+    verification:{status:'confirmed',summary:'Черновик найден.'},
+  }});
+  show(action);
+  expect(screen.queryByRole('button',{name:'Подтвердить и выполнить'})).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button',{name:'Проверить, сохранился ли черновик'}));
+  expect(api.confirm).toHaveBeenCalledExactlyOnceWith(action);
+  expect(await screen.findByText('Черновик найден.')).toBeVisible();
+});
 it('renders injected HTML as text',()=>{
   show({...record,explanation:'<img src=x onerror=alert(1)>'});
   expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeVisible();expect(document.querySelector('img')).toBeNull();

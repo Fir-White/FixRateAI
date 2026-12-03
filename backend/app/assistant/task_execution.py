@@ -97,30 +97,26 @@ def checklist_text(report):
     for index, item in enumerate(report['checklist'], 1):
         kind = {'boolean': 'подтверждение выполнения', 'number': item.get('unit') or 'число'}.get(item['answerKind'], 'текст')
         details = [kind, 'обязательно' if item.get('required', True) else 'по необходимости']
-        if item.get('photoRequired'):
+        policy = item.get('photoPolicy')
+        if policy is not None:
+            if policy['before'] or policy['after']:
+                note = f"фото: до — {policy['before']}, после — {policy['after']}"
+                if policy.get('view_key'):
+                    note += f", ракурс «{policy['view_key']}»"
+                if policy.get('view_note'):
+                    note += f", {policy['view_note']}"
+                details.append(note)
+            else:
+                details.append('фото не требуются')
+        elif item.get('photoRequired'):
             details.append('фото до и после с одного ракурса')
         rows.append(f"{index}. {item['text']} ({', '.join(details)})")
     return '\n'.join(rows)
 
 
-def missing_report(task, report):
+def missing_report(task, report, *, photo_gaps=None):
     missing = [f"Пункт {index} — {item['text']}" for index, item in _missing_answers(report)]
-    raw_order_equipment = task.get('equipmentIds') or (
-        [] if task.get('equipmentId') is None else [task['equipmentId']]
-    )
-    order_equipment_ids = {str(eq) for eq in raw_order_equipment if eq is not None}
-    paired = {}
-    for photo in report['photos']:
-        view_key = (photo.get('viewKey') or '').strip()
-        raw_eq = photo.get('equipmentId')
-        eq_id = str(raw_eq) if raw_eq is not None else None
-        if not view_key or eq_id is None or eq_id not in order_equipment_ids:
-            continue
-        paired.setdefault((photo['checklistItemId'], view_key, eq_id), set()).add(photo['phase'])
-    with_pairs = {item_id for (item_id, _, _), phases in paired.items() if {'before', 'after'} <= phases}
-    missing.extend(f"Пункт {index} — фото до и после с одного ракурса"
-                   for index, item in enumerate(report['checklist'], 1)
-                   if item.get('photoRequired') and item['id'] not in with_pairs)
+    missing.extend(_legacy_photo_gaps(task, report) if photo_gaps is None else photo_gaps)
     actual = report['actual'] or {}
     for key, label in (('started_at', 'Фактическое начало'), ('performed_at', 'Фактическое окончание'),
                        ('person_hours', 'Фактические трудозатраты, чел·ч')):
@@ -136,6 +132,25 @@ def missing_report(task, report):
     held_acts = {act.get('kind') for act in report['acts']}
     missing.extend(f'Акт или протокол — {kind}' for kind in task.get('requiredActs', []) if kind not in held_acts)
     return missing
+
+
+def _legacy_photo_gaps(task, report):
+    raw_order_equipment = task.get('equipmentIds') or (
+        [] if task.get('equipmentId') is None else [task['equipmentId']]
+    )
+    order_equipment_ids = {str(eq) for eq in raw_order_equipment if eq is not None}
+    paired = {}
+    for photo in report['photos']:
+        view_key = (photo.get('viewKey') or '').strip()
+        raw_eq = photo.get('equipmentId')
+        eq_id = str(raw_eq) if raw_eq is not None else None
+        if not view_key or eq_id is None or eq_id not in order_equipment_ids:
+            continue
+        paired.setdefault((photo['checklistItemId'], view_key, eq_id), set()).add(photo['phase'])
+    with_pairs = {item_id for (item_id, _, _), phases in paired.items() if {'before', 'after'} <= phases}
+    return [f"Пункт {index} — фото до и после с одного ракурса"
+            for index, item in enumerate(report['checklist'], 1)
+            if item.get('photoRequired') and item['id'] not in with_pairs]
 
 
 def _unique_pairs(pairs):
@@ -279,7 +294,13 @@ async def step(state, goal, content, read):
                         'Проверьте формат. Начните с «Факты:», затем укажите номер пункта и фактический ответ через двоеточие. Для отметки используйте «выполнено», «не выполнено» или «не применимо».',
                         'invalid_report_facts')
         return Step('awaiting_confirmation', 'Сверьте введённые факты в карточке действия и подтвердите сохранение черновика.', arguments=args)
-    missing = missing_report(task, report)
+    if any(item.get('photoPolicy') is not None for item in report['checklist']):
+        readiness = await read('task_acceptance_evidence', {'path': path, 'query': {
+            'expected_revision': task['revision'], 'execution_id': report['id'],
+        }})
+        missing = readiness['missing_materials'] or readiness['submission_blocks']
+    else:
+        missing = missing_report(task, report)
     if missing:
         help_text = ('Укажите реальные ответы в сообщении «Факты:», по одному пункту на строку в формате «номер: ответ». '
                      'Показания по методике, время, фото и акты можно внести в карточке задания. После сохранения нажмите «Продолжить поручение».'

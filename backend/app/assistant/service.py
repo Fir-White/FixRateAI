@@ -3,7 +3,7 @@ import asyncio,json,threading,logging,traceback,time,re
 import os
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID,uuid4
 from fastapi import HTTPException
 from sqlalchemy import text
 from app.schemas.assistant import AgentStep,ToolSelection,FinalReply
@@ -184,6 +184,38 @@ async def propose(app,session,principal,thread,tool,args,explanation,headers,tur
         if args.get('body',{}).get(name):owned(app,args['body'][name])
     assignment_summary={} if tool.name=='task_assign' else None
     before=await preflight(app,tool,args,headers,assignment_summary=assignment_summary)
+    if tool.name=='instruction_generate':
+        model=before['model_selection']
+        if args['body'].get('expected_model') not in (None,before['model_token']):
+            raise HTTPException(409,'Выбор модели изменился. Подготовьте новую карточку.')
+        args['body']['expected_model']=before['model_token']
+        destination=('локальная Ollama' if model['provider']=='ollama' else 'облачный AI Tunnel') if model else None
+        model_note=(f"Контекст будет передан в {destination}: {model['model']}.\n" if model else
+                    'Нет выбранной модели. При изменении выбора потребуется новая карточка.\n')
+        explanation=(f"Оборудование: {before['equipment_name']} ({before['equipment_code']}).\n"
+                     f"Операция: {before['operation_title']} ({before['operation_code']}).\n"
+                     + model_note +
+                     "После подтверждения модель сохранит черновик. Для публикации проверьте его и отдельно утвердите редакцию.")
+    if tool.name=='workbook_instruction_apply':
+        explanation=(f"Инструкция «{before['title']}», редакция {before['expected_revision']}.\n"
+                     "Сверьте текст правки. Подтверждение сохранит только черновик, не изменяя действующую инструкцию.")
+    if tool.name=='workbook_operation_apply':
+        label='действующий регламент' if before['enabled'] else 'черновик регламента'
+        explanation=(f"Операция «{before['title']}», версия {before['rule_version']}.\n"
+                     f"Дата вступления в силу: {before['effective_from']}. Состояние: {label}.\n"
+                     "Подтверждение сохранит новую версию. Уже выданные наряды и отчёты не переписываются.")
+    if tool.name in ('task_instruction_change_confirm','started_instruction_propose','started_instruction_confirm'):
+        previous, updated=({item['document_id']:item for item in before[key]} for key in ('before','after'))
+        def label(item):
+            return f"«{item['title']}», ред. {item['revision']}" if item else "нет"
+        changes=[f"{label(previous.get(key))} → {label(updated.get(key))}"
+                 for key in sorted(previous.keys()|updated.keys()) if previous.get(key)!=updated.get(key)]
+        heading={
+            'task_instruction_change_confirm':'Инструкции в назначенном наряде: было → станет. Назначенные исполнители получат уведомление.',
+            'started_instruction_propose':'Отправить автору черновика предложение. Действующая инструкция не изменится.',
+            'started_instruction_confirm':'Согласиться на замену инструкций текущей попытки. Чек-лист и отчёт сохранятся.',
+        }[tool.name]
+        explanation=heading+"\n"+"\n".join(changes)
     if tool.name in ('order_table_apply','workbook_order_apply'):
         explanation=('Отдельное подтверждение переноса назначенного наряда. Состав бригады не меняется; исполнители получат уведомление.'
                       if before['requires_assigned_confirmation'] else
@@ -229,7 +261,9 @@ async def propose(app,session,principal,thread,tool,args,explanation,headers,tur
                 requested_name=literal_rename(source_action)
                 if requested_name is not None:body['name']=requested_name
             args=validate_arguments(app,tool,{**args,'body':body})
-    snapshot=None if before is None else dict(sha256=fingerprint(before),preview=bounded(before))
+    snapshot=None if before is None else dict(
+         sha256=fingerprint(before),preview=before if tool.name in ('workbook_instruction_apply','workbook_operation_apply',
+             'task_instruction_change_confirm','started_instruction_propose','started_instruction_confirm') else bounded(before))
     if assignment_summary:
         snapshot['assignment']=assignment_summary
     identity=uuid4();expires=now()+timedelta(minutes=15)
@@ -431,7 +465,14 @@ async def confirm(app,session,principal,row,headers,secret_values=None):
         verification=await verify_action(app,tool,arguments,value,headers,before=before)
         if tool.name=='profile_email' or (tool.name=='staff_edit' and str(arguments.get('path',{}).get('user_id'))==str(principal.user_id)):
             value=dict(data=value,navigate_to='/assistant')
-        status='uncertain' if tool.name=='catalog_decision' and verification['status']!='confirmed' else 'succeeded'
+        if tool.name in ('instruction_generate','workbook_instruction_apply'):
+            value={key:value[key] for key in ('document_id','revision','title','equipment_id','operation_ids') if key in value}
+            value['operation_id']=before['operation_id']
+        if tool.name=='workbook_operation_apply':
+            value=_workbook_operation_result(value,before)
+        status='uncertain' if tool.name in ('catalog_decision','instruction_generate','workbook_instruction_apply',
+            'workbook_operation_apply','task_instruction_change_confirm','started_instruction_propose',
+            'started_instruction_confirm') and verification['status']!='confirmed' else 'succeeded'
         result=dict(data=bounded(value),verification=verification)
     except HTTPException as exc:
         status='uncertain' if exc.status_code>=500 or exc.status_code==413 else 'failed'
@@ -442,6 +483,87 @@ async def confirm(app,session,principal,row,headers,secret_values=None):
     audit(session,principal,row['action_id'],status,dict(tool=tool.name,payload_sha256=row['payload_sha256']))
     session.commit()
     return public_action(action(session,principal,row['action_id']))
+
+
+def reconcile_instruction_generation(v,row,request):
+    from app.integration.instruction_generator import generation_request_hash
+    from app.integration.technical_instructions import MANAGE,_params,_read,document_key
+    from app.schemas.technical_instructions import InstructionDetails,InstructionGenerate
+    from app.security.permissions import permits
+    from app.security.sessions import authenticate
+    from .action_outcomes import verify_postcondition
+
+    current=authenticate(request,v.session,lock=True)
+    principal=v.principal
+    if not permits(current.role,MANAGE) or (current.user_id,current.site_id,current.role)!=(
+            principal.user_id,principal.site_id,principal.role):
+        raise HTTPException(403,'Контекст доступа изменился')
+    command=InstructionGenerate.model_validate(row['arguments']['body'])
+    document=document_key(v,command.request_id)
+    saved_hash=v.session.scalar(text("""
+        SELECT request_hash FROM technical_instruction_revisions
+        WHERE site_id=:site AND document_id=:document AND revision=1 AND created_by=:actor
+        FOR SHARE
+    """),_params(v,document,actor=principal.user_id))
+    if saved_hash!=generation_request_hash(command):
+        return public_action(row)
+    value=_read(v,document,1)
+    receipt=InstructionDetails.model_validate(value).model_dump(mode='json')
+    verification=verify_postcondition(row['tool_name'],row['arguments'],receipt,after=receipt)
+    if verification['status']!='confirmed':
+        return public_action(row)
+    data={key:receipt[key] for key in ('document_id','revision','title','equipment_id','operation_ids')}
+    data['operation_id']=str(command.operation_id)
+    return _complete_reconciliation(v,row,dict(data=data,verification=verification))
+
+
+def _workbook_operation_result(receipt,before):
+    return {key:receipt[key] for key in ('binding_id','rule_version','title','operation_id','valid_from')
+            if key in receipt} | {'equipment_id':before['equipment_id']}
+
+
+def reconcile_workbook_operation(v,row,request):
+    from fastapi.encoders import jsonable_encoder
+    from app.integration.management import service_configurations
+    from app.integration.workbook_operation_changes import OperationApply, read_receipt, receipt_hash, receipt_key
+    from app.integration.workbooks import read_version, require_editor
+    from app.security.permissions import permits
+    from app.security.sessions import authenticate
+    from .action_outcomes import verify_postcondition
+
+    require_editor(v)
+    current=authenticate(request,v.session,lock=True)
+    principal=v.principal
+    if not permits(current.role,'edit_source_workbook') or (current.user_id,current.site_id,current.role)!=(
+            principal.user_id,principal.site_id,principal.role):
+        raise HTTPException(403,'Контекст доступа изменился')
+    arguments=row['arguments']
+    before=row['before_snapshot']['preview']
+    command=OperationApply.model_validate(arguments['body'])
+    source=before['source']
+    book=read_version(v,UUID(arguments['path']['book_id']),arguments['path']['version'])
+    if str(book['book_id'])!=source['book_id'] or book['version']!=source['version'] or book['sha256']!=source['sha256']:
+        return public_action(row)
+    saved=read_receipt(v,receipt_key(v,command.request_id))
+    if not saved or saved['request_hash']!=receipt_hash(source,command):
+        return public_action(row)
+    receipt=saved['response']
+    after=next((item for item in service_configurations(v,UUID(before['equipment_id']))
+                if str(item['binding_id'])==receipt['binding_id']),None)
+    verification=verify_postcondition(row['tool_name'],arguments,receipt,before=before,after=jsonable_encoder(after))
+    if verification['status']!='confirmed':
+        return public_action(row)
+    return _complete_reconciliation(v,row,dict(data=_workbook_operation_result(receipt,before),verification=verification))
+
+
+def _complete_reconciliation(v,row,result):
+    principal=v.principal
+    v.session.execute(text("""UPDATE assistant_actions SET status='succeeded',result=CAST(:result AS jsonb),
+        finished_at=now() WHERE action_id=:id AND status='uncertain'"""),
+        dict(result=dump(result),id=row['action_id']))
+    audit(v.session,principal,row['action_id'],'reconciled',dict(tool=row['tool_name'],payload_sha256=row['payload_sha256']))
+    v.session.commit()
+    return public_action(action(v.session,principal,row['action_id']))
 
 
 def reject(session, principal, row):

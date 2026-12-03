@@ -15,6 +15,7 @@ import { Callout } from '@/shared/ui/Callout';
 import { LoadingState, ErrorState, EmptyState } from '@/shared/ui/States';
 import { systemGroups, usageUnits, type RegistryItem, type RegistrySystem, type SystemGroup } from '@/shared/types/registry';
 import { RegistryExcel } from './RegistryExcel';
+import { ComponentResourceEstimate } from './ComponentResourceEstimate';
 import './registry.css';
 
 const failure = (error: unknown) => error instanceof Error ? error.message : 'Не удалось сохранить';
@@ -79,7 +80,7 @@ const RegistryRow = memo(function RegistryRow({item, system, canConfigure}: {ite
   return <tr><td><Link className="font-semibold text-accent" to={`/equipment/${encodeURIComponent(item.equipment_id)}`}>{item.name}</Link><p className="font-mono">{item.asset_code}</p><p>{system?.name} · {item.location || 'Расположение не указано'}</p>{item.status !== 'active' && <p>{item.status === 'retired' ? 'Списано' : 'В ремонте'}</p>}</td>
     <td>{!item.services.length ? 'Регламенты не заданы' : item.services.map(service => <div key={service.binding_id} className="registry-operation"><strong>{service.maintenance_type} · {service.title}</strong><p>{service.source_text || 'Периодичность не указана'}</p><p>{service.norm_value ?? 'Нет нормы'} {service.norm_unit === 'person_hour' ? 'чел.-ч' : service.norm_unit === 'elapsed_hour' ? 'ч длительности' : '(единица не подтверждена)'} · {service.crew_size} чел. · {service.enabled ? 'Действует' : 'Черновик'}</p></div>)}</td>
     <td>{[...totals].map(([type, value]) => <p key={type}><strong>{type}: {value.hours.toLocaleString('ru-RU')} чел.-ч</strong>{value.incomplete && <small>Известная часть; есть неподтверждённые нормы</small>}</p>)}{!totals.size && 'Нет данных'}<small>Дневная и месячная нагрузка — в календаре.</small></td>
-    <td>{item.components.filter(part => !part.removed_on).map(part => <p key={part.component_id}><strong>{part.name}</strong><br/>{Number(part.current_usage).toLocaleString('ru-RU')} {usageUnits[part.usage_unit]} · {part.remaining_usage === null ? 'Ресурс не задан' : `остаток ${Number(part.remaining_usage).toLocaleString('ru-RU')} ${usageUnits[part.usage_unit]}`}</p>)}{!item.components.some(part => !part.removed_on) && 'Не внесены'}</td>
+    <td>{item.components.filter(part => !part.removed_on).map(part => <p key={part.component_id}><strong>{part.name}</strong><br/>{Number(part.current_usage).toLocaleString('ru-RU')} {usageUnits[part.usage_unit]} · {part.remaining_usage === null ? 'Ресурс не задан' : `остаток ${Number(part.remaining_usage).toLocaleString('ru-RU')} ${usageUnits[part.usage_unit]}`}<small><ComponentResourceEstimate estimate={part.normative_replacement}/></small></p>)}{!item.components.some(part => !part.removed_on) && 'Не внесены'}</td>
     {canConfigure && <td><Link className="text-accent underline" to={`/settings/equipment?equipment=${encodeURIComponent(item.equipment_id)}`}>Работы и регламенты</Link></td>}</tr>;
 });
 

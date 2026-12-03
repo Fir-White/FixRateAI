@@ -16,7 +16,7 @@ from app.schemas.management import ServiceConfiguration
 from app.scheduling.recurrence import occurrence_dates
 from app.integration.analyst import workbook,ExecutionInput
 from tests.backend.test_management import managed,join,equipment,config
-from tests.backend.test_runtime_integration import runtime,PREFIX,login,TASK
+from tests.backend.test_runtime_integration import runtime,PREFIX,login,TASK,isolated_order
 
 
 def pattern(**kwargs):return CalendarPattern.model_validate_json(json.dumps(kwargs))
@@ -133,30 +133,14 @@ def test_early_start_rejected_before_new_report_is_created(runtime):
 def test_consumption_is_attempt_bound_idempotent_and_not_silently_editable(runtime):
    engine, app = runtime
    from app.integration.demo import demo_id
-   from uuid import UUID, uuid4
-   report_id = uuid4()
+   from uuid import uuid4
+   task_id, report_id = isolated_order(engine, 'in_progress')
    equipment_id = demo_id("equipment-2")
    author_id = demo_id("user-1")
    key = uuid4()
-   with engine.begin() as c:
-       prior = c.execute(text("""
-           SELECT status,revision FROM work_orders WHERE work_order_id=:id
-           """), {"id": UUID(TASK)}).mappings().one()
-       c.execute(text("""
-           UPDATE work_orders SET status='in_progress',revision=revision+1
-           WHERE work_order_id=:id
-           """), {"id": UUID(TASK)})
-       c.execute(text("""
-           INSERT INTO work_reports
-               (work_report_id,site_id,work_order_id,revision_no,submitted_by,status)
-           VALUES (:report,:site,:task,1,:author,'draft')
-           """), {
-               "report": report_id, "site": demo_id("site"), "task": UUID(TASK),
-               "author": author_id,
-           })
    try:
        with closing(login(app, "executor")) as executor:
-           bundle = executor.get(PREFIX+f"/ui/tasks/{TASK}").json()
+           bundle = executor.get(PREFIX+f"/ui/tasks/{task_id}").json()
            revision = bundle["task"]["revision"]
            body = dict(
                expected_revision=revision,
@@ -167,14 +151,14 @@ def test_consumption_is_attempt_bound_idempotent_and_not_silently_editable(runti
                unit="литр",
                idempotency_key=str(key),
            )
-           first = executor.post(PREFIX+f"/tasks/{TASK}/consumptions", json=body)
+           first = executor.post(PREFIX+f"/tasks/{task_id}/consumptions", json=body)
            assert first.status_code == 200, first.text
-           repeated = executor.post(PREFIX+f"/tasks/{TASK}/consumptions", json=body)
+           repeated = executor.post(PREFIX+f"/tasks/{task_id}/consumptions", json=body)
            assert repeated.status_code == 200, repeated.text
            assert repeated.json()["id"] == first.json()["id"]
-           conflict = executor.post(PREFIX+f"/tasks/{TASK}/consumptions", json=body | {"quantity": "3.000"})
+           conflict = executor.post(PREFIX+f"/tasks/{task_id}/consumptions", json=body | {"quantity": "3.000"})
            assert conflict.status_code == 409
-           assert executor.get(PREFIX+f"/tasks/{TASK}/consumptions").json()[0]["authorId"] == str(author_id)
+           assert executor.get(PREFIX+f"/tasks/{task_id}/consumptions").json()[0]["authorId"] == str(author_id)
        with closing(login(app, "chief_engineer")) as chief:
            blocked = chief.post(
                PREFIX+f"/consumptions/{first.json()['id']}/correction",
@@ -191,22 +175,18 @@ def test_consumption_is_attempt_bound_idempotent_and_not_silently_editable(runti
            c.execute(text("""INSERT INTO work_reports
                (site_id,work_order_id,revision_no,submitted_by,status)
                VALUES (:site,:task,2,:author,'draft')"""),
-               {"site": demo_id("site"), "task": UUID(TASK), "author": author_id})
+               {"site": demo_id("site"), "task": task_id, "author": author_id})
        with closing(login(app, "executor")) as executor:
-           obsolete = executor.post(PREFIX+f"/tasks/{TASK}/consumptions",
+           obsolete = executor.post(PREFIX+f"/tasks/{task_id}/consumptions",
                                     json=body | {"idempotency_key": str(uuid4())})
            assert obsolete.status_code == 409
-           assert len(executor.get(PREFIX+f"/tasks/{TASK}/consumptions").json()) == 1
+           assert len(executor.get(PREFIX+f"/tasks/{task_id}/consumptions").json()) == 1
    finally:
        with engine.begin() as c:
-           c.execute(text("DELETE FROM work_consumptions WHERE work_order_id=:id"), {"id": UUID(TASK)})
-           c.execute(text("DELETE FROM audit_events WHERE entity_id=:id AND action IN ('record_consumption','correct_consumption')"), {"id": UUID(TASK)})
-           c.execute(text("DELETE FROM work_reports WHERE work_order_id=:id"), {"id": UUID(TASK)})
-           c.execute(text("""
-               UPDATE work_orders
-               SET status=:status,revision=:revision,started_at=NULL
-               WHERE work_order_id=:id
-               """), {"status": prior["status"], "revision": prior["revision"], "id": UUID(TASK)})
+           for table in ("work_consumptions", "work_reports", "work_assignments", "work_order_equipment"):
+               c.execute(text(f"DELETE FROM {table} WHERE work_order_id=:id"), {"id": task_id})
+           c.execute(text("DELETE FROM audit_events WHERE entity_id=:id"), {"id": task_id})
+           c.execute(text("DELETE FROM work_orders WHERE work_order_id=:id"), {"id": task_id})
 
 
 def test_incident_execution_measurements_acts_acceptance_and_reopen_keep_history(managed):
@@ -361,6 +341,68 @@ def test_overdue_events_are_durable_and_late_acceptance_requires_chief(job):
         assert director.post(PREFIX+f"/notifications/{event['id']}/read").status_code==200
         assert engineer.post(PREFIX+f"/notifications/{event['id']}/read").status_code==404
         assert next(row for row in director.get(PREFIX+'/notifications').json() if row['id']==event['id'])['readAt']
+
+
+def test_deadline_tick_notifies_only_current_recipients_and_preserves_read_state(managed):
+    from uuid import uuid4
+    from app.integration.scheduler import tick
+
+    engine, app, admin, login_user, ids = managed
+    worker_id, worker_email = join(managed)
+    former_id, former_email = join(managed)
+    task = uuid4()
+    now = datetime.now(timezone.utc)
+    due = now - timedelta(minutes=1)
+    params = dict(site=ids['site'], system=ids['system'], task=task, chief=ids['chief'])
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO work_orders
+            (work_order_id,site_id,system_id,origin,status,required_people_snapshot,norm_hours_snapshot,regulatory_deadline_at)
+            VALUES (:task,:site,:system,'manual','assigned',1,1,:deadline)"""),
+            params | dict(deadline=now + timedelta(hours=1)))
+        conn.execute(text("""INSERT INTO work_assignments (site_id,work_order_id,user_id,assigned_by,status)
+            VALUES (:site,:task,:worker,:chief,'assigned'),(:site,:task,:former,:chief,'cancelled')"""),
+            params | dict(worker=worker_id, former=former_id))
+
+    def deliveries():
+        with engine.connect() as conn:
+            return conn.execute(text("""SELECT user_id,notification_id,created_at,read_at
+                FROM maintenance_notifications WHERE work_order_id=:task ORDER BY user_id,notification_id"""), params).all()
+
+    def inbox(client):
+        response = client.get(PREFIX+'/notifications')
+        assert response.status_code == 200, response.text
+        return [item for item in response.json() if item['taskId'] == str(task)]
+
+    tick(app)
+    assert deliveries() == []
+    with engine.begin() as conn:
+        conn.execute(text('UPDATE work_orders SET regulatory_deadline_at=:due WHERE work_order_id=:task'),
+                     params | dict(due=due))
+    tick(app)
+    sent = deliveries()
+    assert sorted(str(row.user_id) for row in sent) == sorted([worker_id, str(ids['chief'])])
+
+    with (closing(login_user(worker_email)) as worker, closing(login_user(former_email)) as former,
+          closing(login(app, 'executor')) as another_site):
+        notice, = inbox(worker)
+        engineering_notice, = inbox(admin.chief)
+        assert notice['message'] == engineering_notice['message'] == 'Просрочено ТО'
+        assert notice['id'] != engineering_notice['id'] and notice['readAt'] is None
+        for excluded in (former, another_site, admin):
+            assert inbox(excluded) == []
+            assert excluded.post(PREFIX+f"/notifications/{notice['id']}/read").status_code == 404
+
+        assert worker.post(PREFIX+f"/notifications/{notice['id']}/read").status_code == 200
+        read_notice, = inbox(worker)
+        assert read_notice['readAt'] and inbox(admin.chief) == [engineering_notice]
+        persisted = deliveries()
+        tick(app)
+        assert deliveries() == persisted
+        assert inbox(worker) == [read_notice] and inbox(admin.chief) == [engineering_notice]
+
+    with engine.connect() as conn:
+        assert conn.scalar(text('SELECT overdue_since_at FROM work_orders WHERE work_order_id=:task'), params) == due
+        assert conn.scalar(text("SELECT count(*) FROM audit_events WHERE entity_id=:task AND action='overdue'"), params) == 1
 
 
 def test_contract_stub_early_ai_requires_chief_and_keeps_original_obligation(managed,monkeypatch):

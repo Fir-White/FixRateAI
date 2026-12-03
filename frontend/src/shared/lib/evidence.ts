@@ -1,4 +1,4 @@
-import type { ChecklistItem, EvidencePhoto } from "@/shared/types/domain";
+import type { ChecklistItem, EvidencePhoto, PhotoPolicy } from "@/shared/types/domain";
 export interface EvidencePair {
   key: string;
   checklistItemId: string;
@@ -23,10 +23,15 @@ export function pairEvidence(photos: EvidencePhoto[]): { pairs: EvidencePair[]; 
 /** The report snapshot requires one same-view before/after pair per photoRequired item. */
 export function photoRequirementProgress(checklist: ChecklistItem[], photos: EvidencePhoto[]) {
   const { pairs } = pairEvidence(photos);
-  const items = checklist.filter(item => item.photoRequired).map(item => {
+  const items = checklist.filter(item => item.photoPolicy == null && item.photoRequired).map(item => {
     const coverage = pairs.filter(pair => pair.checklistItemId === item.id)
       .reduce((best, pair) => Math.max(best, Number(pair.before.length > 0) + Number(pair.after.length > 0)), 0);
     return { item, coverage, complete: coverage === 2 };
   });
   return { items, minimum: items.length * 2, covered: items.reduce((sum, item) => sum + item.coverage, 0), ready: items.every(item => item.complete) };
+}
+
+export function photoPolicyLabel(policy: PhotoPolicy) {
+  if (!policy.before && !policy.after) return "Фото не требуются";
+  return `Минимум фото: до — ${policy.before}, после — ${policy.after}`;
 }

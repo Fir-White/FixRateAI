@@ -56,16 +56,48 @@ while [[ ! -d "$space_path" ]];do space_path="$(dirname "$space_path")";done
 [[ "$(df -Pk "$space_path" | awk 'NR==2 {print $4}')" -ge 10485760 ]] || { echo 'At least 10 GB free disk required on the installation filesystem.' >&2;exit 1; }
 random_hex(){ od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 use_installation(){
-  for name in infrastructure.env secrets.env images.env compose.yaml release.json; do [[ -f "$install_dir/$name" ]] || { echo "Missing $name" >&2;exit 1; };done
-  dc=(docker compose --env-file "$install_dir/infrastructure.env" --env-file "$install_dir/secrets.env" --env-file "$install_dir/images.env" -f "$install_dir/compose.yaml")
+  local bundle="${1:-$install_dir}"
+  for name in infrastructure.env secrets.env; do [[ -f "$install_dir/$name" ]] || { echo "Missing $name" >&2;exit 1; };done
+  for name in images.env compose.yaml release.json; do [[ -f "$bundle/$name" ]] || { echo "Missing $name" >&2;exit 1; };done
+  dc=(docker compose --env-file "$install_dir/infrastructure.env" --env-file "$install_dir/secrets.env" --env-file "$bundle/images.env" -f "$bundle/compose.yaml")
 }
 copy_bundle(){ for name in compose.yaml images.env release.json bundle-checksums.json bundle.sha256 compatible-from.txt; do cp -- "$1/$name" "$install_dir/$name";done; }
 pull_images(){
+  local bundle="${1:-$install_dir}"
   if ((use_local_images));then
-    while IFS='=' read -r key image;do docker image inspect "$image" --format '{{.Id}}' >/dev/null;done < "$install_dir/images.env"
+    while IFS='=' read -r key image;do docker image inspect "$image" --format '{{.Id}}' >/dev/null;done < "$bundle/images.env"
   else "${dc[@]}" pull api worker web db;fi
 }
 start_stack(){ "${dc[@]}" up -d --wait db;"${dc[@]}" run --rm --no-deps migrate;"${dc[@]}" up -d --wait --wait-timeout 180 api worker web; }
+restore_database(){
+  local nonce incoming previous declared expected last actual
+  nonce="$(random_hex)"
+  incoming="fixrate_restore_${nonce:0:16}"
+  previous="fixrate_before_restore_${nonce:0:16}"
+  declared="$(sed -n 's/.*"schema_migration": "\([^"]*\)".*/\1/p' "$backup_path/release.json")"
+  expected="$("${dc[@]}" run --rm --no-deps -T api python -c '
+from app.manage import ROOT, migration_checksum
+for path in sorted((ROOT / "database/migrations").glob("[0-9]*.sql")):
+    print(f"{path.name}|{migration_checksum(path)}")
+')"
+  last="${expected##*$'\n'}"
+  [[ -n "$declared" && "${last%%|*}" == "$declared" ]] || { echo 'Backup release schema does not match its application image.' >&2; return 1; }
+  "${dc[@]}" exec -T db createdb -U fixrate --maintenance-db=postgres --template=template0 "$incoming"
+  echo "Restoring into separate database: $incoming"
+  "${dc[@]}" exec -T db pg_restore -U fixrate -d "$incoming" --exit-on-error --single-transaction < "$backup_path/database.dump"
+  actual="$("${dc[@]}" exec -T db psql -XAt -v ON_ERROR_STOP=1 -U fixrate -d "$incoming" \
+    -c 'SELECT filename || chr(124) || sha256 FROM fixrate_schema_migrations ORDER BY filename COLLATE "C"')"
+  [[ "$actual" == "$expected" ]] || { echo 'Restored migration ledger does not match the backup release; database not switched.' >&2; return 1; }
+  echo 'Restored migration ledger matches the backup release.'
+  "${dc[@]}" run --rm --no-deps -T api python scripts/release_runtime.py files-restore --confirm-data-replacement < "$backup_path/files.tar.gz"
+  "${dc[@]}" exec -T db psql -Xq -v ON_ERROR_STOP=1 -U fixrate -d postgres --single-transaction \
+    -v incoming="$incoming" -v previous="$previous" -f - <<'SQL'
+SET LOCAL lock_timeout = '5s';
+ALTER DATABASE fixrate RENAME TO :"previous";
+ALTER DATABASE :"incoming" RENAME TO fixrate;
+SQL
+  echo "Restored database activated. Previous database retained: $previous"
+}
 save_backup(){
   saved_backup="$install_dir/backups/$(date -u +%Y%m%dT%H%M%S)-${RANDOM}"
   mkdir -m 700 -p "$saved_backup"
@@ -116,15 +148,16 @@ case "$action" in
   backup) save_backup;start_stack;;
   restore)
     ((confirm)) && [[ -n "$backup_path" ]] || { echo 'Restore requires --backup-path and --confirm-data-replacement.' >&2;exit 1; }
+    backup_path="$(cd -- "$backup_path" && pwd -P)"
     (cd "$backup_path" && sha256sum --check --status backup.sha256)
     for name in database.dump files.tar.gz compose.yaml images.env release.json bundle-checksums.json bundle.sha256 compatible-from.txt;do grep -Fq "  $name" "$backup_path/backup.sha256" || { echo 'Incomplete backup manifest.' >&2;exit 1; };done
     "${dc[@]}" stop web api worker
-    copy_bundle "$backup_path";use_installation
-    pull_images;"${dc[@]}" up -d --wait db
+    use_installation "$backup_path"
+    pull_images "$backup_path";"${dc[@]}" up -d --wait db
     "${dc[@]}" exec -T db pg_restore --list < "$backup_path/database.dump" >/dev/null
     "${dc[@]}" run --rm --no-deps -T api python scripts/release_runtime.py files-check < "$backup_path/files.tar.gz"
-    "${dc[@]}" exec -T db pg_restore -U fixrate -d fixrate --clean --if-exists --exit-on-error --single-transaction < "$backup_path/database.dump"
-    "${dc[@]}" run --rm --no-deps -T api python scripts/release_runtime.py files-restore --confirm-data-replacement < "$backup_path/files.tar.gz"
+    restore_database
+    copy_bundle "$backup_path";use_installation
     start_stack;;
   upgrade)
     # Compatibility is an explicit exact-version list in the signed-off package.

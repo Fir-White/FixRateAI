@@ -27,10 +27,18 @@ COPY backend/ backend/
 COPY ml_service/app/ ml_service/app/
 COPY database/ database/
 COPY data/models/ data/models/
+COPY data/manifests/rag_corpus_manifest.json data/manifests/
+COPY docs/analysis/rag_corpus/manual_vkt7_readout.md \
+     docs/analysis/rag_corpus/reg_automation_cabinet.md \
+     docs/analysis/rag_corpus/reg_itp_gauges.md \
+     docs/analysis/rag_corpus/stp_manifold_pressurization.md \
+     docs/analysis/rag_corpus/tk_mesh_filter_cleaning.md \
+     docs/analysis/rag_corpus/
 COPY scripts/release_runtime.py scripts/release_runtime.py
 RUN useradd --uid 10001 --create-home fixrate && mkdir -p /app/var/photos && chown -R fixrate:fixrate /app/var
 ARG SOURCE_REVISION
 LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
 ENV FIXRATE_SOURCE_REVISION=${SOURCE_REVISION}
 USER 10001:10001
+RUN --network=none python -c "from ml_service.app.rag import RAGService; service = RAGService.create_with_frozen_corpus(); assert service.index.documents, 'Empty frozen RAG corpus'"
 CMD ["python", "scripts/release_runtime.py", "api"]

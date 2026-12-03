@@ -17,7 +17,7 @@ from app.assistant.tool_agent_tools import (
     ProposedPhotoReview,
     ToolSession,
 )
-from app.integration.photo_evidence import validate_submission_evidence
+from app.integration.photo_evidence import photo_requirements, validate_submission_evidence
 from tests.ml.test_cv import make_test_jpeg
 
 
@@ -39,9 +39,13 @@ def test_per_item_photo_required_validation_rules():
     checklist = [_item(item_req, photo_required=True), _item(item_opt, photo_required=False)]
     answers = {str(item_req): "done", str(item_opt): "done"}
 
+    def validate(snapshot, values, photos, equipment):
+        _, gaps = photo_requirements(snapshot, photos, equipment)
+        validate_submission_evidence(snapshot, values, gaps)
+
     # Missing required photo pair fails
     with pytest.raises(HTTPException) as exc:
-        validate_submission_evidence(checklist, answers, [], {eq_1})
+        validate(checklist, answers, [], {eq_1})
     assert exc.value.status_code == 422
 
     # Photos on optional item do NOT satisfy required item
@@ -50,7 +54,7 @@ def test_per_item_photo_required_validation_rules():
         SimpleNamespace(stage="after", checklist_item_id=item_opt, view_key="front", equipment_id=eq_1),
     ]
     with pytest.raises(HTTPException) as exc:
-        validate_submission_evidence(checklist, answers, opt_pair, {eq_1})
+        validate(checklist, answers, opt_pair, {eq_1})
     assert exc.value.status_code == 422
 
     # Different equipment fails
@@ -59,7 +63,7 @@ def test_per_item_photo_required_validation_rules():
         SimpleNamespace(stage="after", checklist_item_id=item_req, view_key="front", equipment_id=eq_2),
     ]
     with pytest.raises(HTTPException) as exc:
-        validate_submission_evidence(checklist, answers, wrong_eq, {eq_1})
+        validate(checklist, answers, wrong_eq, {eq_1})
     assert exc.value.status_code == 422
 
     # Missing equipment_id on photos fails even when both before and after have None
@@ -68,13 +72,13 @@ def test_per_item_photo_required_validation_rules():
         SimpleNamespace(stage="after", checklist_item_id=item_req, view_key="front", equipment_id=None),
     ]
     with pytest.raises(HTTPException) as exc:
-        validate_submission_evidence(checklist, answers, none_eq, {eq_1})
+        validate(checklist, answers, none_eq, {eq_1})
     assert exc.value.status_code == 422
     with pytest.raises(HTTPException) as exc:
-        validate_submission_evidence(checklist, answers, none_eq, set())
+        validate(checklist, answers, none_eq, set())
     assert exc.value.status_code == 422
     with pytest.raises(HTTPException) as exc:
-        validate_submission_evidence(
+        validate(
             checklist,
             answers,
             [
@@ -91,7 +95,7 @@ def test_per_item_photo_required_validation_rules():
         SimpleNamespace(stage="after", checklist_item_id=item_req, view_key="side", equipment_id=eq_1),
     ]
     with pytest.raises(HTTPException) as exc:
-        validate_submission_evidence(checklist, answers, wrong_view, {eq_1})
+        validate(checklist, answers, wrong_view, {eq_1})
     assert exc.value.status_code == 422
 
     # Matching equipment, item, view_key, before+after passes
@@ -99,10 +103,10 @@ def test_per_item_photo_required_validation_rules():
         SimpleNamespace(stage="before", checklist_item_id=item_req, view_key="front", equipment_id=eq_1),
         SimpleNamespace(stage="after", checklist_item_id=item_req, view_key="front", equipment_id=eq_1),
     ]
-    validate_submission_evidence(checklist, answers, valid_pair, {eq_1})
+    validate(checklist, answers, valid_pair, {eq_1})
 
     # When photo_required=False on all items, submission succeeds with zero photos
-    validate_submission_evidence([_item(item_opt, photo_required=False)], {str(item_opt): "done"}, [], {eq_1})
+    validate([_item(item_opt, photo_required=False)], {str(item_opt): "done"}, [], {eq_1})
 
 
 def test_task_execution_missing_report_requires_same_equipment_and_view():

@@ -147,6 +147,7 @@ def register_incident_routes(app,views):
             raise HTTPException(422,'MISSING_APPROVED_METHOD: регламент, нормы и методика должны быть утверждены')
         if command.planned_date<max(today,starts) or command.planned_date>ends:raise HTTPException(422,'Дата вне периода действия регламента')
         from .calendar import checklist_for_rule
+        from .photo_evidence import photo_policy_field
         checks=checklist_for_rule(v,rule.operation_template_id,params)
         metadata=params.get('checklist_metadata',{})
         snapshot=dict(data_origin=rule.data_origin,code=rule.operation.code,title=rule.operation.title,instructions=rule.operation.description,
@@ -154,7 +155,10 @@ def register_incident_routes(app,views):
             methodology_ref=params['methodology_ref'],norm_unit=params['norm_unit'],planning_duration_minutes=params['planning_duration_minutes'],
             duration_basis='configured:explicit-duration',earliest_date=str(command.planned_date),measurement_requirements=params.get('measurement_requirements',[]),
             required_acts=params.get('required_acts',[]),qualification_ids=[str(s.skill_id) for s in v.rows('rule_required_skills',maintenance_rule_id=rule.maintenance_rule_id)],
-            checklist=[dict(id=str(c.checklist_template_id),text=c.prompt,answerKind={'checkbox':'boolean','number':'number','text':'text'}[c.input_kind],unit=c.unit_code,required=c.is_required,visualVerifiability=metadata.get(str(c.checklist_template_id),{}).get('visual_verifiability','not_verifiable'),photoRequired=metadata.get(str(c.checklist_template_id),{}).get('photo_required',False)) for c in checks])
+             checklist=[dict(id=str(c.checklist_template_id),text=c.prompt,answerKind={'checkbox':'boolean','number':'number','text':'text'}[c.input_kind],
+                 unit=c.unit_code,required=c.is_required,visualVerifiability=metadata.get(str(c.checklist_template_id),{}).get('visual_verifiability','not_verifiable'),
+                 photoRequired=metadata.get(str(c.checklist_template_id),{}).get('photo_required',False),
+                 **photo_policy_field(metadata.get(str(c.checklist_template_id),{}),field='photoPolicy')) for c in checks])
         order=v.repo.add('work_orders',work_order_id=uuid5(NAMESPACE_URL,f'fixrate-incident:{identity}'),site_id=row.site_id,system_id=row.system_id,
             maintenance_rule_id=rule.maintenance_rule_id,incident_report_id=identity,origin='incident',status='draft',operation_snapshot=snapshot,
             required_people_snapshot=rule.required_people,norm_hours_snapshot=rule.norm_hours,norm_hours_basis_snapshot=rule.norm_hours_basis,

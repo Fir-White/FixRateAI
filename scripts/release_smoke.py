@@ -152,9 +152,19 @@ def main():
         upgraded_bytes=subprocess.check_output([*compose(directory),'run','--rm','--no-deps','-T','api','python','-c',"from pathlib import Path;import sys;sys.stdout.buffer.write(Path('/app/var/photos/persistence-test.bin').read_bytes())"])
         assert upgraded_bytes==b'TEST\x00\xff'
         results.append({'test':'TEST-09','status':'PASS','scope':'Declared package update; first-release code/schema baseline, not a production upgrade certification'})
+        ledger_sql="SELECT filename,sha256,applied_at FROM fixrate_schema_migrations ORDER BY filename"
+        def db_query(database,sql):
+            return subprocess.check_output([*compose(directory),'exec','-T','db','psql','-XAt','-v','ON_ERROR_STOP=1',
+                                            '-U','fixrate','-d',database,'-c',sql]).strip()
+        original_ledger=db_query('fixrate',ledger_sql)
         fault=scratch/'fault';fault.mkdir()
-        (fault/'failure.sql').write_text("BEGIN; CREATE TABLE release_failure_canary(id int); DO $$ BEGIN RAISE EXCEPTION 'TEST failure'; END $$; COMMIT;\n")
-        (fault/'Dockerfile').write_text(f'FROM {args.app_image}\nCOPY failure.sql /app/database/migrations/025_test_failure.sql\n')
+        head=json.loads((next_pkg/'release-manifest.json').read_text())['schema_migration']
+        number=int(head.split('_',1)[0])
+        committed=f'{number+1:03d}_release_committed.sql'
+        failed_migration=f'{number+2:03d}_release_failure.sql'
+        (fault/committed).write_text('CREATE TABLE release_committed_canary(id int);\n')
+        (fault/failed_migration).write_text("CREATE TABLE release_failure_canary(id int); DO $$ BEGIN RAISE EXCEPTION 'TEST failure'; END $$;\n")
+        (fault/'Dockerfile').write_text(f'FROM {args.app_image}\nCOPY {committed} {failed_migration} /app/database/migrations/\n')
         failure_image='fixrate-release-fault:'+args.sha
         run(['docker','build','-t',failure_image,fault])
         fail_pkg=scratch/'fail-package'
@@ -163,12 +173,32 @@ def main():
         assert failed.returncode!=0
         running=subprocess.check_output([*compose(directory),'ps','--status','running','--services'],text=True).splitlines()
         assert not set(running).intersection({'api','worker','web'})
-        canary=subprocess.check_output([*compose(directory),'exec','-T','db','psql','-U','fixrate','-d','fixrate','-Atc',"SELECT to_regclass('release_failure_canary') IS NULL"])
-        assert canary.strip()==b't'
-        results.append({'test':'TEST-11','status':'PASS','scope':'Injected migration failed atomically; installer stopped'})
+        canary_sql="SELECT to_regclass('release_committed_canary') IS NOT NULL, to_regclass('release_failure_canary') IS NOT NULL"
+        assert db_query('fixrate',canary_sql)==b't|f'
         restore_point=sorted((directory/'backups').iterdir())[-1]
-        run(['bash',installer,'restore','--install-dir',directory,'--backup-path',restore_point,'--confirm-data-replacement','--local-images']);ready(base)
+        wrong_backup=shutil.copytree(restore_point,scratch/'wrong-schema-backup')
+        with (wrong_backup/'database.dump').open('wb') as dump:
+            run([*compose(directory),'exec','-T','db','pg_dump','-U','fixrate','-d','fixrate','-Fc'],stdout=dump)
+        new_digest=hashlib.sha256((wrong_backup/'database.dump').read_bytes()).hexdigest()
+        checksums=wrong_backup/'backup.sha256'
+        checksums.write_text('\n'.join(new_digest+'  database.dump' if line.endswith('  database.dump') else line
+                                      for line in checksums.read_text().splitlines())+'\n')
+        def restore_args(point):
+            return ['bash',installer,'restore','--install-dir',directory,'--backup-path',point,'--confirm-data-replacement','--local-images']
+        rejected=subprocess.run(restore_args(wrong_backup))
+        assert rejected.returncode!=0
+        assert db_query('fixrate',canary_sql)==b't|f'
+        running=subprocess.check_output([*compose(directory),'ps','--status','running','--services'],text=True).splitlines()
+        assert not set(running).intersection({'api','worker','web'})
+        run(restore_args(restore_point));ready(base)
+        assert db_query('fixrate',canary_sql)==b'f|f'
+        assert db_query('fixrate',ledger_sql)==original_ledger
+        previous=db_query('postgres',"SELECT datname FROM pg_database WHERE datname LIKE 'fixrate_before_restore_%'").decode()
+        assert previous and db_query(previous,canary_sql)==b't|f'
         request(build_opener(),base,'/api/v1/auth/login',{'email':admin['email'],'password':password})
+        recovered_bytes=subprocess.check_output([*compose(directory),'exec','-T','api','python','-c',"from pathlib import Path;import sys;sys.stdout.buffer.write(Path('/app/var/photos/persistence-test.bin').read_bytes())"])
+        assert recovered_bytes==b'TEST\x00\xff'
+        results.append({'test':'TEST-11','status':'PASS','scope':'Committed migration and later failure; incompatible backup rejected; clean restore with exact ledger and preserved previous database'})
     finally:
         (args.output/'results.json').write_text(json.dumps(results,indent=2),encoding='utf-8')
         for dc,env in quick_projects:

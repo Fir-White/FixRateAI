@@ -62,6 +62,10 @@ function summarizeItem(item: PhotoReviewItem, legacyClip: boolean): string {
   }
   const assessment = item.assessment;
   const sentences: string[] = [];
+  if (assessment?.conclusion === "insufficient_evidence" && Boolean(item.beforePhotoId) !== Boolean(item.afterPhotoId)) {
+    const missing = item.beforePhotoId ? "после" : "до";
+    return `Фото «${missing}» отсутствует. Сравнение невозможно. ${conciseSentences(assessment.summary, 2)}`;
+  }
   if (assessment?.summary) {
     sentences.push(conciseSentences(assessment.summary, 2));
   } else if (item.note) {

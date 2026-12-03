@@ -10,10 +10,15 @@ from app.security.sessions import has_role
 from datetime import date
 from uuid import UUID
 
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import Field
+from sqlalchemy import text
 
 from app.schemas.maintenance_api import OperationCreate
+from app.security.sessions import authenticate
+from .assignments import _lock
+from .management import _audit, _edit
+from .registry import catalog_lock
 
 PREFIX = "/api/v1/maintenance"
 
@@ -37,7 +42,39 @@ def _operation(v, operation_id: UUID):
     return row, rules[0] if rules else None
 
 
+def _metadata_revision(operation, rule):
+    return operation.metadata_revision + (rule.rule_version - 1 if rule else 0)
+
+
+def _editable_operation(v, request, operation_id, expected_revision):
+    current = authenticate(request, v.session, lock=True)
+    principal = v.principal
+    if (current.user_id, current.site_id, current.role) != (principal.user_id, principal.site_id, principal.role):
+        raise HTTPException(403, "Контекст доступа изменился")
+    catalog_lock(v)
+    if not _lock(v, "operation_templates", operation_template_id=operation_id):
+        raise HTTPException(404, "Операция не найдена")
+    operation, rule = _operation(v, operation_id)
+    if expected_revision != _metadata_revision(operation, rule):
+        raise HTTPException(409, "REVISION_CONFLICT: данные операции изменились")
+    if rule and v.session.scalar(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM maintenance_rules r
+            WHERE r.site_id=:site AND r.operation_template_id=:operation AND (
+                EXISTS (SELECT 1 FROM schedule_entries e
+                        WHERE e.site_id=r.site_id AND e.maintenance_rule_id=r.maintenance_rule_id)
+                OR EXISTS (SELECT 1 FROM work_orders o
+                           WHERE o.site_id=r.site_id AND o.maintenance_rule_id=r.maintenance_rule_id)
+            )
+        )
+    """), {"site": principal.site_id, "operation": operation_id}):
+        raise HTTPException(409, "Операция используется в графике или нарядах; создайте новую версию")
+    return operation, rule
+
+
 def _operation_payload(v, operation, rule=None) -> dict:
+    from .photo_evidence import photo_policy_field
+
     maintenance_type = v.one(
         "maintenance_types", maintenance_type_id=operation.maintenance_type_id
     )
@@ -61,6 +98,7 @@ def _operation_payload(v, operation, rule=None) -> dict:
                 "photo_required": parameters.get("checklist_metadata", {})
                 .get(str(item.checklist_template_id), {})
                 .get("photo_required", False),
+                **photo_policy_field(parameters.get("checklist_metadata", {}).get(str(item.checklist_template_id), {})),
             }
         )
     checks.sort(key=lambda item: str(item["checklist_item_id"]))
@@ -70,6 +108,7 @@ def _operation_payload(v, operation, rule=None) -> dict:
         "operation_id": operation.operation_template_id,
         "operation_version_id": rule.maintenance_rule_id if rule else operation.operation_template_id,
         "version": rule.rule_version if rule else 1,
+        "revision": _metadata_revision(operation, rule),
         "code": operation.code,
         "title": operation.title,
         "maintenance_type": maintenance_type.name,
@@ -85,10 +124,10 @@ def _operation_payload(v, operation, rule=None) -> dict:
         ],
         "checklist": checks,
         "status": (
-            "approved"
-            if rule and rule.publication_status == "published"
-            else "retired"
+            "retired"
             if not operation.is_active
+            else "approved"
+            if rule and rule.publication_status == "published"
             else "draft"
         ),
         "source_ref": rule.source_ref if rule else None,
@@ -242,33 +281,38 @@ def register_routes(app, views) -> None:
         return _operation_payload(v, operation)
 
     @app.patch(PREFIX + "/operations/{operation_id}")
-    def operation_update(operation_id: UUID, command: OperationUpdate, v=Depends(views)):
-        _guard(v, "chief_engineer")
-        operation, rule = _operation(v, operation_id)
-        current_revision = rule.rule_version if rule else 1
-        if command.expected_revision != current_revision:
-            raise HTTPException(409, "REVISION_CONFLICT: данные операции изменились")
-        if rule and v.rows("schedule_entries", maintenance_rule_id=rule.maintenance_rule_id):
-            raise HTTPException(409, "Операция используется в графике; создайте новую версию")
-        typ = next(item for item in v.rows("maintenance_types") if item.name == command.maintenance_type)
-        operation.code, operation.title, operation.description = command.code, command.title, command.instructions
-        operation.maintenance_type_id = typ.maintenance_type_id
-        operation.is_active = command.status != "retired"
-        return _operation_payload(v, operation, rule)
+    def operation_update(operation_id: UUID, command: OperationUpdate, request: Request, v=Depends(views)):
+        with _edit(v, roles=("chief_engineer",), exact_roles=True):
+            operation, rule = _editable_operation(v, request, operation_id, command.expected_revision)
+            typ = next((item for item in v.rows("maintenance_types") if item.name == command.maintenance_type), None)
+            if typ is None:
+                raise HTTPException(422, "Не задан вид обслуживания")
+            fields = dict(code=command.code, title=command.title, description=command.instructions,
+                          maintenance_type_id=typ.maintenance_type_id, is_active=command.status != "retired")
+            changes = {name: {"before": getattr(operation, name), "after": value}
+                       for name, value in fields.items() if getattr(operation, name) != value}
+            if changes:
+                for name, change in changes.items():
+                    setattr(operation, name, change["after"])
+                operation.metadata_revision += 1
+                _audit(v, "operation_templates", operation_id, "update_metadata",
+                       {"revision": _metadata_revision(operation, rule), "changes": changes})
+            return _operation_payload(v, operation, rule)
 
     @app.delete(PREFIX + "/operations/{operation_id}", status_code=204)
     def operation_delete(
         operation_id: UUID,
+        request: Request,
         expected_revision: int = Query(..., gt=0),
         v=Depends(views),
     ):
-        _guard(v, "chief_engineer")
-        operation, rule = _operation(v, operation_id)
-        if expected_revision != (rule.rule_version if rule else 1):
-            raise HTTPException(409, "REVISION_CONFLICT: данные операции изменились")
-        if rule and v.rows("schedule_entries", maintenance_rule_id=rule.maintenance_rule_id):
-            raise HTTPException(409, "Операция используется в графике; история не удаляется")
-        operation.is_active = False
+        with _edit(v, roles=("chief_engineer",), exact_roles=True):
+            operation, rule = _editable_operation(v, request, operation_id, expected_revision)
+            if operation.is_active:
+                operation.is_active = False
+                operation.metadata_revision += 1
+                _audit(v, "operation_templates", operation_id, "retire",
+                       {"revision": _metadata_revision(operation, rule)})
 
     @app.get(PREFIX + "/regulations")
     def regulations(v=Depends(views)):

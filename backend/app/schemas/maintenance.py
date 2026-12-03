@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -90,6 +90,14 @@ class Equipment(Contract):
     revision: PositiveInt
 
 
+class PhotoPolicy(Value):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    before: int = Field(ge=0, le=100)
+    after: int = Field(ge=0, le=100)
+    view_key: str | None = Field(default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None)
+    view_note: str | None = Field(default=None, min_length=1, max_length=1000, exclude_if=lambda value: value is None)
+
+
 class ChecklistItem(Value):
     checklist_item_id: UUID
     text: Text
@@ -98,6 +106,7 @@ class ChecklistItem(Value):
     required: bool
     visual_verifiability: Literal["visible", "partial", "not_verifiable"]
     photo_required: bool
+    photo_policy: PhotoPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class OperationVersion(Contract):
@@ -442,6 +451,7 @@ class PhotoReport(Contract):
 
 
 class PhotoReviewRequest(Contract):
+    _report_state: ClassVar[str] = "submitted"
     execution_id: UUID
     operation: OperationVersion
     photos: Annotated[list[PhotoReport], Field(min_length=1)]
@@ -452,8 +462,8 @@ class PhotoReviewRequest(Contract):
     def same_execution(self):
         if self.report.execution_id != self.execution_id or any(p.execution_id != self.execution_id for p in self.photos):
             raise ValueError("photo/report execution mismatch")
-        if self.report.state != "submitted":
-            raise ValueError("only frozen submitted reports can be reviewed")
+        if self.report.state != self._report_state:
+            raise ValueError(f"photo review requires report state {self._report_state}")
         if any(p.photo_id not in self.report.photo_ids for p in self.photos):
             raise ValueError("photo absent from report")
         if any(p.checklist_item_id not in {c.checklist_item_id for c in self.operation.checklist} for p in self.photos):
@@ -461,6 +471,20 @@ class PhotoReviewRequest(Contract):
         if len({p.equipment_id for p in self.photos}) != 1:
             raise ValueError("mixed equipment photos")
         return self
+
+
+class DraftPhotoContext(Value):
+    execution_id: UUID
+    state: Literal["draft"]
+    submitted_at: None
+    photo_ids: Annotated[list[UUID], Field(min_length=1, max_length=1)]
+
+
+class DraftPhotoReviewRequest(PhotoReviewRequest):
+    """Internal snapshot for one selected frame, never submitted-report evidence."""
+    _report_state: ClassVar[str] = "draft"
+    photos: Annotated[list[PhotoReport], Field(min_length=1, max_length=1)]
+    report: DraftPhotoContext
 
 
 class ImageLabelScore(Value):

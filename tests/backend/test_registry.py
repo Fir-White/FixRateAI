@@ -1,5 +1,5 @@
 """Registry behavior on real PostgreSQL, including history, access and rollback."""
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from contextlib import closing
 import io
 import json
@@ -7,6 +7,7 @@ import os
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 from PIL import Image
+import pytest
 from sqlalchemy import text
 from fastapi.testclient import TestClient
 from tests.backend.test_management import managed, equipment as create_equipment, join
@@ -70,6 +71,8 @@ def test_usage_is_append_only_revision_checked_and_resource_units_preserved(mana
     assert result.status_code == 201, result.text
     updated = result.json()
     assert updated['remaining_usage'] == '0.000' and updated['resource_state'] == 'exhausted'
+    assert updated['normative_replacement']['status'] == 'exhausted'
+    assert updated['normative_replacement']['due_on'] is None
     assert updated['usage_unit'] == 'cycle' and len(updated['readings']) == 1
     assert reading(admin, item).status_code == 409
     assert reading(admin, updated, '1099', measured_at=datetime.now(timezone.utc).isoformat()).status_code == 422
@@ -88,6 +91,130 @@ def test_resource_can_be_confirmed_later_without_resetting_usage(managed):
     assert updated.status_code==200,updated.text
     assert updated.json()['current_usage']=='150.000' and updated.json()['remaining_usage']=='850.000'
     assert len(updated.json()['readings'])==1
+
+
+@pytest.mark.parametrize('limit,expected', [(None, 'unknown'), ('160', 'exhausted')],
+                         ids=['unknown-limit', 'exhausted-without-assigned-engineer'])
+def test_resource_tick_does_not_guess_a_norm_or_a_recipient(managed, limit, expected):
+    from app.integration.scheduler import tick
+
+    engine, app, admin, login_user, ids = managed
+    _, engineer_email = join(managed, 'engineer')
+    eq = equipment(admin, ids)
+    item = install(admin.chief, eq, resource_limit=limit,
+                   resource_basis='Учебный паспорт детали' if limit else None)
+    saved = reading(admin.chief, item, '170')
+    assert saved.status_code == 201, saved.text
+    state = saved.json()['normative_replacement']
+    assert state['status'] == expected and state['due_on'] is None
+    if limit is None:
+        assert state['reason'] == 'resource_limit_missing'
+
+    # Both eligible engineering roles exist, but neither has a recorded responsibility for this equipment.
+    with closing(login_user(engineer_email)) as engineer:
+        for _ in range(2):
+            tick(app)
+            with engine.connect() as conn:
+                assert conn.scalar(text('SELECT count(*) FROM maintenance_notifications WHERE site_id=:site'),
+                                   {'site': ids['site']}) == 0
+            for client in (engineer, admin.chief):
+                response = client.get(PREFIX+'/notifications')
+                assert response.status_code == 200, response.text
+                assert response.json() == []
+
+
+@pytest.mark.parametrize("samples,limit,remaining,due_days,reason", [
+    ([(7, 12, "40"), (1, 12, "100")], "160", "60.000", 5, None),
+    ([(1, 21, "40"), (1, 23, "100")], "160", "60.000", 0, None),
+    ([(7, 12, "40"), (1, 12, "100")], None, None, None, "resource_limit_missing"),
+    ([(1, 12, "100")], "160", "60.000", None, "insufficient_readings"),
+    ([(10, 12, "40"), (7, 12, "100"), (1, 12, "100")], "160", "60.000", None, "non_positive_usage_rate"),
+    ([(7, 12, "40"), (1, 12, "40.001")], "999999999999.999", "999999999959.998", None, "date_out_of_range"),
+])
+def test_normative_component_replacement_date_is_not_failure_prediction(managed, samples, limit, remaining, due_days, reason):
+    engine, _, admin, _, ids = managed
+    eq = equipment(admin, ids)
+    tz = ZoneInfo(admin.get("/api/v1/auth/session").json()["profile"]["timezone"])
+    today = datetime.now(tz).date()
+    basis = "Учебный паспорт детали, раздел 4" if limit else None
+    item = install(admin.chief, eq, installed_on=(today - timedelta(days=14)).isoformat(),
+                   initial_usage="10", usage_unit="hour", resource_limit=limit, resource_basis=basis)
+    for days, hour, value in samples:
+        measured = datetime.combine(today - timedelta(days=days), time(hour), tz)
+        saved = reading(admin.chief, item, value, measured_at=measured.isoformat())
+        assert saved.status_code == 201, saved.text
+        item = saved.json()
+
+    def counts():
+        with engine.connect() as conn:
+            return (
+                conn.scalar(text("SELECT count(*) FROM forecast_runs WHERE site_id=:site"), {"site": ids["site"]}),
+                conn.scalar(text("SELECT count(*) FROM audit_events WHERE site_id=:site"), {"site": ids["site"]}),
+            )
+
+    written = counts()
+    response = admin.chief.get(f"{PREFIX}/equipment/{eq['equipment_id']}/components")
+    assert response.status_code == 200, response.text
+    component, = response.json()
+    assert component["component_id"] == item["component_id"] and component["revision"] == item["revision"]
+    assert component["resource_basis"] == basis
+    assert component["remaining_usage"] == remaining
+    assert len(component["readings"]) == len(samples)
+    result = component["normative_replacement"]
+    registry = admin.chief.get(f"{PREFIX}/registry")
+    assert registry.status_code == 200, registry.text
+    equipment_row = next(row for row in registry.json()["items"] if row["equipment_id"] == eq["equipment_id"])
+    assert equipment_row["components"][0]["normative_replacement"] == result
+    assert counts() == written, "A registry read must not create a forecast run or change the audit"
+    assert component.get("failure_risk") is None, "A normative resource estimate is not a failure risk"
+
+    if due_days is not None:
+        # The remaining 60 hours match the last observed gain: project one more
+        # such interval (six days or two hours), in the site's local calendar.
+        assert result == dict(status="estimated", method="measured_usage_rate",
+                              due_on=(today + timedelta(days=due_days)).isoformat(), reason=None)
+    else:
+        assert result == dict(status="unknown", method=None, due_on=None, reason=reason)
+
+
+def test_v4_reads_the_same_normative_replacement_with_equipment_permissions(managed, monkeypatch):
+    from tests.backend.test_assistant import B, thread
+    from tests.backend.test_assistant_tool_agent import send
+    from tests.backend.test_v4_context_reads import call, v4
+
+    _, app, admin, login, ids = managed
+    eq = equipment(admin, ids)
+    part_row = install(admin.chief, eq, resource_limit="160")
+    expected = part_row["normative_replacement"]
+    assert expected["due_on"] is None and expected["reason"] == "insufficient_readings"
+    seen = []
+
+    class Provider:
+        def tool_chat(self, messages, tools, tokens):
+            if messages[-1]["role"] == "user":
+                return call("read_equipment_components", equipment_id=eq["equipment_id"])
+            seen.append(json.loads(messages[-1]["content"]))
+            return dict(content="Проверены доступные сведения о ресурсе.")
+
+    v4(monkeypatch, app, Provider)
+    def ask(client):
+        chat = thread(client)
+        try:
+            return send(client, chat, "Когда менять эту деталь?")["turns"][-1]
+        finally:
+            assert client.delete(f"{B}/conversations/{chat}").status_code == 200
+
+    result = ask(admin.chief)
+    assert result["status"] == "completed"
+    assert seen[0].get("items", [{}])[0].get("normative_replacement") == expected, seen[0]
+    assert "readings" not in seen[0]["items"][0]
+
+    _, email = join(managed)
+    with closing(login(email)) as executor:
+        assert executor.get(f"{PREFIX}/equipment/{eq['equipment_id']}/components").status_code == 404
+        denied = ask(executor)
+    assert any(event["tool"] == "read_equipment_components" and event["status"] == "denied" for event in denied["trace"])
+    assert not seen[1]["ok"] and seen[1]["code"] == 404
 
 
 def test_replacement_is_atomic_and_retains_old_part_readings(managed):
@@ -110,6 +237,8 @@ def test_replacement_is_atomic_and_retains_old_part_readings(managed):
     old, new = result.json()['removed'], result.json()['installed']
     assert old['current_usage'] == '120.000' and len(old['readings']) == 1 and old['resource_state'] == 'removed'
     assert new['current_usage'] == '0.000' and new['component_id'] != old['component_id']
+    assert old['normative_replacement']['status'] == 'removed' and old['normative_replacement']['due_on'] is None
+    assert new['normative_replacement']['reason'] == 'insufficient_readings'
     assert reading(admin, old, '121').status_code == 409
     assert len(admin.get(f"{PREFIX}/equipment/{eq['equipment_id']}/components").json()) == 2
 

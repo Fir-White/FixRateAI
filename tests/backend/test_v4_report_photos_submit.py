@@ -87,10 +87,16 @@ def test_two_assigned_orders_with_the_same_title_require_a_code_or_open_card(mon
     (True,'deadline_not_phase'),
     (True,'named_photos_submit'), (False,'named_photos_save'), (True,'named_photos_conflict'), (True,'named_photos_previous'),
     (True,'named_photos_inspect'), (True,'named_photos_ambiguous_item'), (True,'named_photos_explicit'),
-    (True,'explicit_photo_labels_conflict'),
+    (True,'explicit_photo_labels_conflict'), (True,'minimum_incomplete'),
 ], indirect=['draft'])
 def test_confirm_photos_and_conditionally_submit(monkeypatch, draft, jobs, mode):
     engine, app, task, attempt, point = draft
+    if mode == 'minimum_incomplete':
+        with engine.begin() as db:
+            db.execute(text("""UPDATE work_reports SET checklist_snapshot=jsonb_set(
+                checklist_snapshot,'{0,photoPolicy}',CAST(:policy AS jsonb))
+                WHERE work_report_id=:attempt"""),
+                dict(attempt=attempt, policy=json.dumps(dict(before=2, after=1, view_key='front'))))
     class Provider:
         def tool_chat(self, messages, tools, tokens):
             if messages[-1]['role'] == 'user':
@@ -229,12 +235,19 @@ def test_confirm_photos_and_conditionally_submit(monkeypatch, draft, jobs, mode)
         assert confirm(client, action).json() == done
         result = engineer.get(url).json()
         assert result['task']['revision'] == initial['task']['revision'] + 1
-        incomplete = mode in ('save','named_photos_save')
+        incomplete = mode in ('save','named_photos_save','minimum_incomplete')
         assert result['task']['state'] == ('in_progress' if incomplete else 'submitted')
         assert result['execution']['id'] == str(attempt)
         assert sorted(p['phase'] for p in result['execution']['photos']) == ['after', 'before']
         assert done['result']['data']['submission'] == ('draft_incomplete' if incomplete else 'submitted')
-        if incomplete:
+        if mode == 'minimum_incomplete':
+            assert '«до» 1/2' in done['result']['data']['submission_block']
+            inspected = client.get(f'{B}/workspace/tasks/{task}/acceptance-evidence', params=dict(
+                expected_revision=result['task']['revision'], execution_id=attempt))
+            assert inspected.status_code == 200, inspected.text
+            gate, = inspected.json()['photo_requirements']
+            assert gate['counts'] == {'before':1,'after':1} and gate['ready'] is False
+        elif incomplete:
             assert 'чек-лист' in done['result']['data']['submission_block'].lower()
         if mode == 'submit':
             public_tools=rpc(client,'tools/list').json()['result']['tools']

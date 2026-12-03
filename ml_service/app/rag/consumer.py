@@ -41,6 +41,12 @@ class DurableOutboxConsumer:
             logger.debug("Event %s already processed; skipping (idempotent)", evt_id)
             return True
 
+        # Operational bindings are read from PostgreSQL in task context.
+        # Their notifications must not advance the XLSX catalog document cursor.
+        if event.entity_type == "rule_equipment":
+            self.processed_event_ids.add(evt_id)
+            return True
+
         document_id = self._document_id(event)
         stream_key = str(event.site_id), document_id
         last_rev = self.stream_revisions.get(stream_key)
@@ -289,7 +295,7 @@ class DurableOutboxConsumer:
             SELECT event_id, site_id, scope, source_revision, source_sha256,
                    entity_type, entity_id, change_type, payload, status, created_at, published_at
             FROM source_revision_events
-            WHERE status = 'pending'
+            WHERE status = 'pending' AND entity_type <> 'technical_instruction'
         """
         params: dict[str, Any] = {"limit": limit}
         if site_id:

@@ -1,4 +1,6 @@
 import { request } from './request';
+import type { InstructionDetails } from './technicalInstructions';
+import type { ServiceConfiguration } from '@/shared/types/management';
 
 const root = '/api/v1/maintenance/workbooks';
 const book = (id: string) => `${root}/${encodeURIComponent(id)}`;
@@ -44,6 +46,23 @@ interface IssuedOrders {
   items: {task_id: string; title: string|null; planned_start_at: string|null; asset_code: string|null}[];
   has_more: boolean;
 }
+export interface WorkbookInstructionPreview {
+  document_id: string;
+  operation_id: string;
+  expected_revision: number;
+  preview_digest: string;
+  changes: Partial<Record<'title'|'content', {before: string; after: string}>>;
+}
+export interface WorkbookOperationPreview {
+  equipment_id: string;
+  operation_id: string;
+  binding_id: string;
+  preview_digest: string;
+  effective_from: string;
+  enabled: boolean;
+  instructions: {before: string; after: string};
+}
+interface OperationInput { reason: string; effective_from: string }
 
 export const workbooks = {
   list: (offset: number) => request<WorkbookPage>(`${root}?offset=${offset}`),
@@ -69,4 +88,14 @@ export const workbooks = {
     request<OrderPreview>(`${ver(id,version)}/order-changes/preview`,post(body),{readOnly:true}),
   orderApply: (id: string, version: number, body: OrderInput & {preview_digest: string; idempotency_key: string; confirm_assigned: boolean}) =>
     request<{items:{task_id:string;revision:number}[]}>(`${ver(id,version)}/order-changes/apply`,post(body)),
+  instructionPreview: (id: string, version: number, reason: string) =>
+    request<WorkbookInstructionPreview>(`${ver(id,version)}/instruction-changes/preview`,post({reason}),{readOnly:true}),
+  instructionApply: (id: string, version: number, body: { reason: string; preview_digest: string; request_id: string }) =>
+    request<InstructionDetails>(`${ver(id,version)}/instruction-changes/apply`,post(body)),
+  operationDownload: (equipmentId: string, bindingId: string) =>
+    `/api/v1/maintenance/equipment/${encodeURIComponent(equipmentId)}/service-configurations/${encodeURIComponent(bindingId)}/xlsx`,
+  operationPreview: (id: string, version: number, body: OperationInput) =>
+    request<WorkbookOperationPreview>(`${ver(id,version)}/operation-changes/preview`,post(body),{readOnly:true}),
+  operationApply: (id: string, version: number, body: OperationInput & {preview_digest: string; request_id: string}) =>
+    request<ServiceConfiguration>(`${ver(id,version)}/operation-changes/apply`,post(body)),
 };

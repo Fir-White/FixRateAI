@@ -21,6 +21,7 @@ from .analyst import workbook
 from .assignment import _job, assignment_preview, local_time
 from .assignments import _lock, save_assignment
 from .calendar import checklist_for_rule
+from .photo_evidence import photo_policy_field
 from .draft_resources import ensure_equipment_free
 from .management import _edit
 from .planning import digest
@@ -357,7 +358,9 @@ def _new(v, change, now, tz):
                     checklist=[dict(id=str(c.checklist_template_id), text=c.prompt, unit=c.unit_code, required=c.is_required,
                         answerKind={"checkbox": "boolean", "number": "number", "text": "text"}[c.input_kind],
                         visualVerifiability=metadata.get(str(c.checklist_template_id), {}).get("visual_verifiability", "not_verifiable"),
-                        photoRequired=metadata.get(str(c.checklist_template_id), {}).get("photo_required", False)) for c in checks],
+                         photoRequired=metadata.get(str(c.checklist_template_id), {}).get("photo_required", False),
+                         **photo_policy_field(metadata.get(str(c.checklist_template_id), {}), field="photoPolicy"))
+                         for c in checks],
                     planned_person_hours=_hours(change.planned_person_hours), worksheet_note=(change.note or "").strip())
     facts = _facts(order_id, snapshot["title"], begin, end, tz, "create", due_date=str(change.due_date),
                     equipment=f"{equipment.asset_code} · {equipment.name}", normative_hours=str(rule.norm_hours),

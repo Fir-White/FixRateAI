@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'backend'), str(ROOT)]
@@ -64,6 +65,7 @@ def files_restore(root, source):
 async def worker(engine):
     from app.main import create_app
     from app.optimization_worker import OptimizationManager
+    from app.integration.component_replacement_reminders import run_component_replacement_reminders
     from app.integration.scheduler import run
     app = create_app(engine)
     stop = asyncio.Event()
@@ -76,28 +78,61 @@ async def worker(engine):
         app.state.optimizer = manager
         manager.start()
         schedule = asyncio.create_task(run(app))
+        reminders = asyncio.create_task(run_component_replacement_reminders(app))
         try:
             while not stop.is_set():
                 if not manager.thread.is_alive(): raise RuntimeError('Optimization coordinator stopped')
-                if schedule.done():
-                    schedule.result()
-                    raise RuntimeError('Maintenance scheduler stopped')
+                for job in (schedule, reminders):
+                    if job.done():
+                        job.result()
+                        raise RuntimeError('Maintenance background task stopped')
                 Path('/tmp/fixrate-worker-heartbeat').write_text(str(time.time()))
                 try: await asyncio.wait_for(stop.wait(), timeout=5)
                 except TimeoutError: pass
         finally:
             schedule.cancel()
-            try: await schedule
-            except asyncio.CancelledError: pass
+            reminders.cancel()
+            await asyncio.gather(schedule, reminders, return_exceptions=True)
             manager.stop()
+
+
+def retry_instruction_index(engine, site_id, document_id, revision):
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        event = conn.scalar(text("""
+            UPDATE source_revision_events SET status='pending'
+            WHERE site_id=:site AND entity_id=:document AND source_revision=:revision
+              AND scope='instruction' AND entity_type='technical_instruction' AND change_type='source_revision'
+              AND status='failed' AND published_at IS NULL
+            RETURNING event_id
+        """), dict(site=site_id, document=document_id, revision=revision))
+        if event is None:
+            return {"status": "not_requeued"}
+        conn.execute(text("""
+            INSERT INTO audit_events (site_id,actor_type,entity_type,entity_id,action,before_snapshot,after_snapshot)
+            VALUES (:site,'system','source_revision_events',:event,'operator_instruction_index_retry',
+                    '{"status":"failed"}'::jsonb,CAST(:after AS jsonb))
+        """), dict(site=site_id, event=event, after=json.dumps(
+            dict(status="pending", document_id=str(document_id), revision=revision))))
+    return {"status": "requeued", "event_id": str(event)}
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=('api','migrate','worker','worker-health','files-export','files-restore','files-check','recover-admin','schema-status','ollama-status','doctor'))
+    parser.add_argument('command', choices=('api','migrate','worker','worker-health','files-export','files-restore','files-check','recover-admin','schema-status','ollama-status','doctor','retry-instruction-index'))
     parser.add_argument('--email')
     parser.add_argument('--confirm-data-replacement', action='store_true')
+    parser.add_argument('--site-id', type=UUID)
+    parser.add_argument('--document-id', type=UUID)
+    parser.add_argument('--revision', type=int)
+    parser.add_argument('--confirm-retry', action='store_true')
     args = parser.parse_args()
+    if args.command == 'retry-instruction-index' and (
+        not args.confirm_retry or args.site_id is None or args.document_id is None
+        or args.revision is None or not 1 <= args.revision <= 2_147_483_647
+    ):
+        parser.error('Site, instruction document, positive revision and explicit retry confirmation required')
     if args.command.startswith('files-'):
         path = os.environ['PHOTO_STORAGE_ROOT']
         if args.command == 'files-export': files_export(path, sys.stdout.buffer)
@@ -132,6 +167,8 @@ def main():
         elif args.command == 'schema-status':
             with engine.connect() as conn:
                 print(json.dumps([dict(r) for r in conn.execute(text('SELECT filename,sha256 FROM fixrate_schema_migrations ORDER BY filename')).mappings()]))
+        elif args.command == 'retry-instruction-index':
+            print(json.dumps(retry_instruction_index(engine, args.site_id, args.document_id, args.revision)))
         elif args.command == 'doctor':
             with engine.connect() as conn: conn.execute(text('SELECT 1'))
             storage=Path(os.environ['PHOTO_STORAGE_ROOT'])

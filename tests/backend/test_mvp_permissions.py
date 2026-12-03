@@ -43,22 +43,33 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             assert client.get(API + "/management/enrollment").status_code == 403
             principal = Principal(uuid4(), uuid4(), role, "TEST", "test@example.test", "TEST", tz.key)
             scopes.append(ToolSession(app, principal, {}, uuid4(), {}, [], local_date=day))
-        chief_definitions, engineer_definitions = (scope.definition.keys() for scope in scopes)
-        assert chief_definitions - engineer_definitions == {
-            "find_workbook_issued_orders", "find_workbook_order_rows", "preview_workbook_order",
-            "propose_workbook_order", "propose_workbook_write",
+        chief_native, engineer_native = (set(scope.definition) for scope in scopes)
+        chief_api, engineer_api = (set(scope.registry) for scope in scopes)
+        assert chief_native - engineer_native == {
+            "propose_workbook_write", "find_workbook_issued_orders", "find_workbook_order_rows",
+            "preview_workbook_order", "propose_workbook_order", "download_instruction_xlsx",
+            "propose_workbook_instruction", "download_operation_xlsx", "propose_workbook_operation",
+            "preview_task_instruction_change", "propose_task_instruction_change",
+            "preview_started_instruction_change", "propose_started_instruction_change",
         }
-        assert engineer_definitions <= chief_definitions
-        assert {"find_source_workbooks", "download_source_workbook"} <= engineer_definitions
-        chief_registry, engineer_registry = (scope.registry.keys() for scope in scopes)
-        assert chief_registry - engineer_registry == {
-            "workbook_catalog", "workbook_from_catalog", "workbook_issued_orders", "workbook_order_apply",
-            "workbook_order_preview", "workbook_order_rows", "workbook_upload", "workbook_version_from_file",
+        assert chief_api - engineer_api == {
+            "workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
+            "workbook_issued_orders", "workbook_order_rows", "workbook_order_preview", "workbook_order_apply",
+            "instruction_xlsx_export", "workbook_instruction_preview", "workbook_instruction_apply",
+            "operation_xlsx_export", "workbook_operation_preview", "workbook_operation_apply",
+            "task_instruction_change_preview", "task_instruction_change_confirm",
+            "started_instruction_preview", "started_instruction_propose",
         }
-        assert engineer_registry <= chief_registry
-        assert {"workbooks_list", "workbook_versions", "workbook_version", "workbook_download"} <= engineer_registry
-        assert {"order_table_apply", "report_review", "task_assign"} <= set(scopes[0].registry)
+        assert engineer_native <= chief_native and engineer_api <= chief_api
+        assert {"find_source_workbooks", "download_source_workbook"} <= engineer_native
+        assert {
+            "order_table_apply", "report_review", "task_assign",
+            "workbooks_list", "workbook_versions", "workbook_version", "workbook_download",
+        } <= engineer_api
         assert not ({"late_authorize", "publication_approve", "staff_edit"} & set(scopes[0].registry))
+        xlsx = f"{API}/equipment/{uuid4()}/service-configurations/{uuid4()}/xlsx"
+        assert chief.get(xlsx).status_code == 404
+        assert engineer.get(xlsx).status_code == 403
         assert executor.get(BASE, params={"month": str(day)[:7]}).status_code == 403
 
         task = chief.get(f"{API}/ui/tasks/{TASK}").json()["task"]

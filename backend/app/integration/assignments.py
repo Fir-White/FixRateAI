@@ -198,6 +198,9 @@ def save_assignment(v, task_id, command, crew_id=None, *, worksheet_move=False, 
             assigned.append(v.repo.add("work_assignments", site_id=order.site_id, work_order_id=task_id,
                 user_id=worker["worker_id"], crew_id=crew_id, assigned_by=v.principal.user_id, assigned_at=now,
                 start_at=begin, end_at=end, qualification_snapshot=facts, reason=command.reason.strip(), status="assigned"))
+        if not handoff:
+            from .task_instructions import freeze_for_issue
+            freeze_for_issue(v, order)
         order.status, order.planned_start_at, order.planned_end_at = "rework" if handoff else "assigned", begin, end
         if handoff:
             for report in v.rows("work_reports",work_order_id=task_id):

@@ -1,12 +1,15 @@
 """Scoped work-order aggregation in a single PostgreSQL snapshot per analysis."""
 from datetime import datetime, time, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import text
 
 from app.assistant.analysis_contract import AggregateQuery, AggregateResult
+from app.assistant.task_execution import missing_report
 from .management import _guard
+from .photo_evidence import file_available, photo_requirements
 from .task_analytics import UNFINISHED
 
 
@@ -172,50 +175,43 @@ def service_gap_sql():
     '''
 
 
-MATERIAL_FILTER = '''
+MATERIAL_CANDIDATES = '''
+    SELECT w.work_order_id AS id,w.title AS label,w.status AS state,w.deadline_at,w.deadline_on,
+           w.deadline_on AS oldest_due,1 AS unfinished,w.is_overdue::integer AS overdue,
+           (w.deadline_on IS NULL)::integer AS undated,w.snapshot,
+           report.work_report_id,report.checklist_snapshot,report.execution_context,
+           ARRAY(SELECT e.equipment_id FROM work_order_equipment e
+                 WHERE e.site_id=w.site_id AND e.work_order_id=w.work_order_id) AS equipment_ids,
+           coalesce((SELECT jsonb_object_agg(cr.checklist_template_id::text,cr.response_value->'answer')
+                 FROM checklist_results cr WHERE cr.site_id=w.site_id
+                   AND cr.work_report_id=report.work_report_id AND cr.checklist_template_id IS NOT NULL),'{{}}') AS answers,
+           coalesce((SELECT jsonb_agg(jsonb_build_object(
+                     'stage',p.stage,'storage_key',p.storage_key,'equipment_id',p.equipment_id,
+                     'checklist_item_id',p.checklist_item_id,'view_key',p.view_key,'sha256',p.sha256,
+                     'kind',p.verification_context->'kind'))
+                 FROM evidence_files p WHERE p.site_id=w.site_id
+                   AND p.work_order_id=w.work_order_id AND p.work_report_id=report.work_report_id
+                   AND p.stage IN ('before','after','other')),'[]') AS files,
+           coalesce((SELECT jsonb_agg(jsonb_build_object(
+                     'parameter_code',r.parameter_code,'unit',r.unit_code,'phase',r.phase))
+                 FROM work_readings r WHERE r.site_id=w.site_id
+                   AND r.work_order_id=w.work_order_id AND r.work_report_id=report.work_report_id),'[]') AS readings
+    FROM work w
     LEFT JOIN LATERAL (
         SELECT r.work_report_id,r.checklist_snapshot,r.execution_context
         FROM work_reports r WHERE r.site_id=w.site_id AND r.work_order_id=w.work_order_id
         ORDER BY r.revision_no DESC LIMIT 1
     ) report ON true
     WHERE w.is_unfinished AND (
-        report.work_report_id IS NULL OR EXISTS (
-            SELECT 1 FROM jsonb_array_elements(report.checklist_snapshot) item
-            WHERE (coalesce((item->>'required')::boolean,true) AND NOT EXISTS (
-                SELECT 1 FROM checklist_results cr WHERE cr.site_id=w.site_id AND cr.work_report_id=report.work_report_id
-                  AND cr.checklist_template_id::text=item->>'id' AND trim(coalesce(cr.response_value->>'answer',''))<>''
-                  AND (item->>'answerKind'<>'boolean' OR cr.response_value->>'answer'='done')
-            )) OR (coalesce((item->>'photoRequired')::boolean,false) AND NOT EXISTS (
-                SELECT 1 FROM evidence_files b JOIN evidence_files a ON a.site_id=b.site_id
-                  AND a.work_report_id=b.work_report_id AND a.checklist_item_id=b.checklist_item_id
-                  AND a.view_key=b.view_key AND a.stage='after'
-                WHERE b.site_id=w.site_id AND b.work_report_id=report.work_report_id
-                  AND b.checklist_item_id::text=item->>'id' AND b.stage='before'
-            ))
-        ) OR EXISTS (
-            SELECT 1 FROM jsonb_array_elements_text(coalesce(w.snapshot->'required_acts','[]')) required(kind)
-            WHERE NOT EXISTS (SELECT 1 FROM evidence_files p WHERE p.site_id=w.site_id
-                AND p.work_report_id=report.work_report_id AND p.stage='other'
-                AND p.verification_context->>'kind'=required.kind)
-        ) OR EXISTS (
-            SELECT 1 FROM jsonb_array_elements(coalesce(w.snapshot->'measurement_requirements','[]')) req
-            CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(req->'phases','["before","after"]')) p(phase)
-            WHERE coalesce((req->>'required')::boolean,true) AND NOT EXISTS (
-                SELECT 1 FROM work_readings r WHERE r.site_id=w.site_id AND r.work_report_id=report.work_report_id
-                  AND r.parameter_code=req->>'parameter_code' AND r.unit_code=req->>'unit' AND r.phase=p.phase
-            )
-        ) OR (w.snapshot->>'methodology_ref' IS NOT NULL AND (
-            nullif(report.execution_context->>'started_at','') IS NULL OR
-            nullif(report.execution_context->>'performed_at','') IS NULL OR
-            nullif(report.execution_context->>'person_hours','') IS NULL
-        ))
+        CAST(:starts_on AS date) IS NULL OR coalesce(w.planned_on,w.deadline_on) BETWEEN :starts_on AND :ends_on
     )
+    ORDER BY {rank_order}
 '''
 
 
 TASK_SELECTION = '''
 , candidates AS (
-    SELECT w.* FROM work w {predicate}
+    SELECT w.* FROM work w WHERE w.is_overdue
       AND (CAST(:starts_on AS date) IS NULL OR coalesce(w.planned_on,w.deadline_on) BETWEEN :starts_on AND :ends_on)
 ), ranked AS (
     SELECT work_order_id AS id,title AS label,status AS state,deadline_at,deadline_on,
@@ -229,7 +225,42 @@ SELECT * FROM ranked ORDER BY position LIMIT :limit
 '''
 
 
-def aggregate(views, query: AggregateQuery, *, now=None):
+def _has_missing_materials(row, storage_root):
+    if row['work_report_id'] is None:
+        return True
+    checklist = [{**item, 'answer': row['answers'].get(item['id'])} for item in row['checklist_snapshot']]
+    files = [file for file in row['files'] if file_available(storage_root, file['storage_key'])]
+    _, photo_gaps = photo_requirements(checklist, (SimpleNamespace(**file) for file in files), row['equipment_ids'])
+    snapshot = row['snapshot']
+    return bool(missing_report(
+        dict(actualRequired=bool(snapshot.get('methodology_ref')),
+             measurementRequirements=snapshot.get('measurement_requirements', []),
+             requiredActs=snapshot.get('required_acts', [])),
+        dict(checklist=checklist, actual=row['execution_context'], readings=row['readings'],
+             acts=[file for file in files if file['stage'] == 'other']),
+        photo_gaps=photo_gaps,
+    ))
+
+
+def _select_missing_materials(views, params, *, rank_order, by_day, storage_root):
+    fields = ('id', 'label', 'state', 'deadline_at', 'deadline_on', 'oldest_due', 'unfinished', 'overdue', 'undated')
+    statement = text(LEDGER + MATERIAL_CANDIDATES.format(rank_order=rank_order)).execution_options(yield_per=128)
+    groups, eligible, tied = [], 0, 0
+    with views.session.execute(statement, params) as records:
+        for row in records.mappings():
+            if not _has_missing_materials(row, storage_root):
+                continue
+            if not eligible:
+                first = (row['deadline_on'], None if by_day else row['deadline_at'])
+            eligible += 1
+            if (row['deadline_on'], None if by_day else row['deadline_at']) == first:
+                tied += 1
+            if len(groups) < params['limit']:
+                groups.append({key: row[key] for key in fields})
+    return groups, eligible, tied
+
+
+def aggregate(views, query: AggregateQuery, *, storage_root, now=None):
     principal = views.principal
     if query.group_by in ('assignee', 'period'):
         _guard(views, 'director', 'admin', 'dispatcher', 'engineer')
@@ -265,15 +296,18 @@ def aggregate(views, query: AggregateQuery, *, now=None):
                        label=f'Период {row["slot"]}', window=query.windows[row['slot'] - 1]) for row in records]
         eligible = 2
     elif query.group_by == 'task':
-        predicate = MATERIAL_FILTER if query.metric=='missing_materials' else 'WHERE w.is_overdue'
         by_day = query.tie_breaker == 'uuid'
         rank_order = 'deadline_on NULLS LAST, work_order_id' if by_day else 'deadline_on NULLS LAST, deadline_at NULLS LAST, work_order_id'
-        records = views.session.execute(text(LEDGER + TASK_SELECTION.format(predicate=predicate,
-                                        tie_columns='deadline_on' if by_day else 'deadline_on,deadline_at',rank_order=rank_order)),
-                                        {**params, **scope}).mappings().all()
-        eligible = records[0]['eligible_groups'] if records else 0
-        extra['tied_groups'] = records[0]['tied_groups'] if records else 0
-        groups = [{k: v for k,v in row.items() if k not in ('position','eligible_groups','tied_groups')} for row in records]
+        if query.metric == 'missing_materials':
+            groups, eligible, extra['tied_groups'] = _select_missing_materials(
+                views, {**params, **scope}, rank_order=rank_order, by_day=by_day, storage_root=storage_root)
+        else:
+            records = views.session.execute(text(LEDGER + TASK_SELECTION.format(
+                tie_columns='deadline_on' if by_day else 'deadline_on,deadline_at', rank_order=rank_order)),
+                {**params, **scope}).mappings().all()
+            eligible = records[0]['eligible_groups'] if records else 0
+            extra['tied_groups'] = records[0]['tied_groups'] if records else 0
+            groups = [{k: v for k,v in row.items() if k not in ('position','eligible_groups','tied_groups')} for row in records]
     elif query.metric == 'without_service':
         records = views.session.execute(text(service_gap_sql()), {**params, **scope}).mappings().all()
         eligible = records[0]['eligible_groups']

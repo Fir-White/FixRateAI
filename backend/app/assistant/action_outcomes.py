@@ -17,7 +17,9 @@ from sqlalchemy import text
 
 EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
-SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'catalog_decision'}
+SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'catalog_decision', 'instruction_generate',
+                                 'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
+                                 'started_instruction_propose', 'started_instruction_confirm'}
 _SUMMARIES = {
     'confirmed': 'Изменение проверено по сохранённому состоянию.',
     'failed': 'Сохранённое состояние не подтверждает запрошенное изменение.',
@@ -81,7 +83,7 @@ def _facts(value):
     task = value.get('task') if isinstance(value.get('task'), dict) else value
     execution = value.get('execution') if isinstance(value.get('execution'), dict) else {}
     decision = value.get('decision') if isinstance(value.get('decision'), dict) else {}
-    facts = {'id': _uuid(task.get('equipment_id') or task.get('id') or task.get('user_id')),
+    facts = {'id': _uuid(task.get('document_id') or task.get('equipment_id') or task.get('id') or task.get('user_id')),
              'revision': _revision(task.get('revision'))}
     states = {'active', 'under_repair', 'retired', 'draft', 'assigned', 'in_progress',
               'submitted', 'accepted', 'rework_required', 'cancelled'}
@@ -299,6 +301,84 @@ def verify_postcondition(tool_name, arguments, receipt, before=None, after=None)
     if tool_name == 'staff_edit':
         return _staff_postcondition(arguments, receipt, before, after)
     body = arguments['body']
+    if tool_name in ('started_instruction_propose', 'started_instruction_confirm'):
+        proposing = tool_name == 'started_instruction_propose'
+        identity = _uuid(receipt.get('proposal_id'))
+        checks = [bool(identity), receipt == after.get('proposal'),
+                  receipt.get('task_id') == arguments.get('path', {}).get('task_id'),
+                  all(receipt.get(key) == (before or {}).get(key) for key in
+                      ('expected_revision', 'execution_id', 'before', 'after', 'preview_digest')),
+                  receipt.get('status') == ('pending' if proposing else 'confirmed')]
+        if proposing:
+            checks.append(receipt.get('reason') == body.get('reason'))
+        else:
+            revision = _revision(body.get('expected_revision'))
+            checks.extend((receipt.get('proposal_id') == arguments.get('path', {}).get('proposal_id'),
+                           revision is not None and receipt.get('revision') == revision + 1,
+                           (after.get('instructions') or {}).get('items') == receipt.get('after')))
+        return result('confirmed' if all(checks) else 'failed',
+                      'postcondition_verified' if all(checks) else 'postcondition_mismatch', checks)
+    if tool_name == 'task_instruction_change_confirm':
+        previous = _revision(before.get('expected_revision')) if before else None
+        identity = arguments.get('path', {}).get('task_id')
+        if previous is None or not _uuid(identity):
+            return result('unverified', 'expected_revision_missing')
+        checks = [receipt.get('task_id') == identity == before.get('task_id'),
+                  receipt.get('revision') == previous + 1,
+                  receipt.get('items') == before.get('after') == after.get('items'),
+                  after.get('scope') == 'frozen']
+        outcome = result('confirmed' if all(checks) else 'failed',
+                         'postcondition_verified' if all(checks) else 'postcondition_mismatch', checks)
+        if outcome['status'] == 'confirmed':
+            outcome['summary'] = 'Новые редакции закреплены за нарядом. Исполнителям отправлено уведомление.'
+        return outcome
+    if tool_name == 'instruction_generate':
+        identity = _uuid(receipt.get('document_id'))
+        checks = [bool(identity), _uuid(after.get('document_id')) == identity]
+        for value in (receipt, after):
+            checks.extend((value.get('revision') == 1, value.get('status') == 'draft',
+                           value.get('equipment_id') == body.get('equipment_id'),
+                           value.get('operation_ids') == [body.get('operation_id')], bool(value.get('parts'))))
+        outcome = result('confirmed' if all(checks) else 'failed',
+                         'postcondition_verified' if all(checks) else 'postcondition_mismatch', checks)
+        if outcome['status'] == 'confirmed':
+            outcome['summary'] = 'Черновик сохранён и не опубликован. Откройте редакцию и проверьте содержание.'
+        return outcome
+    if tool_name == 'workbook_instruction_apply':
+        if not before or _revision(before.get('expected_revision')) is None:
+            return result('unverified', 'expected_revision_missing')
+        revision = before['expected_revision'] + 1
+        checks = [bool(_uuid(before.get('document_id'))), receipt.get('parts') == after.get('parts'),
+                  receipt.get('title') == after.get('title')]
+        for value in (receipt, after):
+            checks.extend((value.get('document_id') == before['document_id'], value.get('revision') == revision,
+                           value.get('status') == 'draft', value.get('equipment_id') == before.get('equipment_id'),
+                           before.get('operation_id') in (value.get('operation_ids') or []), bool(value.get('parts'))))
+        if title_change := before.get('changes', {}).get('title'):
+            checks.append(after.get('title') == title_change['after'])
+        outcome = result('confirmed' if all(checks) else 'failed',
+                         'postcondition_verified' if all(checks) else 'postcondition_mismatch', checks)
+        if outcome['status'] == 'confirmed':
+            outcome['summary'] = 'Правка XLSX сохранена как черновик. Действующая инструкция не изменилась.'
+        return outcome
+    if tool_name == 'workbook_operation_apply':
+        previous = _revision(before.get('rule_version')) if before else None
+        identity = receipt.get('binding_id')
+        if not previous or not _uuid(identity):
+            return result('unverified', 'binding_receipt_missing')
+        revision = _revision(receipt.get('rule_version'))
+        checks = [identity != before.get('binding_id'), revision is not None and revision > previous]
+        for value in (receipt, after):
+            checks.extend((value.get('binding_id') == identity, value.get('rule_version') == revision,
+                           value.get('operation_id') == before.get('operation_id'),
+                           value.get('valid_from') == body.get('effective_from'),
+                           value.get('enabled') is before.get('enabled'),
+                           value.get('instructions') == before.get('instructions', {}).get('after')))
+        outcome = result('confirmed' if all(checks) else 'failed',
+                         'postcondition_verified' if all(checks) else 'postcondition_mismatch', checks)
+        if outcome['status'] == 'confirmed':
+            outcome['summary'] = 'Новая версия регламента сохранена. Выданные наряды не переписаны.'
+        return outcome
     if tool_name == 'catalog_decision':
         from app.schemas.catalog_decisions import DecisionCommand
 
@@ -389,6 +469,18 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
     # rechecks it. A tool descriptor does not confer authorization.
     from .tools import TOOLS
     try:
+        if tool.name in ('started_instruction_propose', 'started_instruction_confirm'):
+            path = {'task_id': arguments['path']['task_id']}
+            read = next(item for item in TOOLS if item.name == 'started_instruction_proposals')
+            proposal_id = (_unwrap(receipt) or {}).get('proposal_id')
+            value = await invoke(app, read, validate_arguments(app, read, {
+                'path': path, 'query': {'proposal_id': proposal_id},
+            }), headers)
+            after = {'proposal': next(iter(value['items']), None)}
+            if tool.name == 'started_instruction_confirm':
+                instructions = next(item for item in TOOLS if item.name == 'task_instructions')
+                after['instructions'] = await invoke(app, instructions, validate_arguments(app, instructions, {'path': path}), headers)
+            return verify_postcondition(tool.name, arguments, receipt, before, after)
         if tool.name in EQUIPMENT:
             value = _unwrap(receipt)
             identity = arguments.get('path', {}).get('equipment_id') if tool.name == 'equipment_edit' else value.get('equipment_id') if value else None
@@ -397,10 +489,22 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
             name, path = 'staff_read', arguments.get('path', {})
         elif tool.name == 'catalog_decision':
             name, path = 'catalog_decision_read', arguments.get('path', {})
+        elif tool.name == 'instruction_generate':
+            value = _unwrap(receipt)
+            name, path = 'instruction_read', {'document_id': value.get('document_id') if value else None, 'revision': 1}
+        elif tool.name == 'workbook_instruction_apply':
+            name, path = 'instruction_read', {'document_id': before['document_id'], 'revision': before['expected_revision'] + 1}
+        elif tool.name == 'workbook_operation_apply':
+            name, path = 'regulations_read', {'equipment_id': before['equipment_id']}
+        elif tool.name == 'task_instruction_change_confirm':
+            name, path = 'task_instructions', arguments.get('path', {})
         else:
             name, path = 'task_read', arguments.get('path', {})
         read = next(item for item in TOOLS if item.name == name)
         after = await invoke(app, read, validate_arguments(app, read, {'path': path}), headers)
+        if tool.name == 'workbook_operation_apply':
+            value = _unwrap(receipt) or {}
+            after = next((item for item in after if item['binding_id'] == value.get('binding_id')), None)
     except Exception:
         # Never publish exception messages: backend failures may contain inputs.
         return _outcome('unverified', 'authorized_readback_failed', before, receipt, None)

@@ -195,12 +195,18 @@ ServiceConfiguration.checklist содержит объекты text/answer_kind/
 | `PUT …/tasks/{id}/report` | `{expected_revision,narrative,answers:{item_uuid:value}}`; запись своего черновика |
 | `POST …/tasks/{id}/photos` | Multipart: `expected_revision,checklist_item_id,phase,view_key,file`. JPEG, PNG и WebP до 10 МиБ. Расширение и заявленный MIME должны совпадать с содержимым |
 | `GET …/photos/{id}/content` | Авторизованное чтение файла из закрытого локального хранилища; короткий путь `…/photos/{id}` также работает |
-| `POST …/tasks/{id}/submit` | `{expected_revision}`; проверка чек-листа/пар фото, заморозка |
+| `POST …/tasks/{id}/submit` | `{expected_revision}`; проверка чек-листа и фотополитики текущей попытки, затем заморозка отчёта |
 | `POST …/tasks/{id}/review` | `expected_revision,execution_id,verdict,reason`, необязательные `reviewed_ai_result_id,additional_evidence_refs` |
 | `POST …/tasks/{id}/forecast` | `{expected_revision}`; построение/сохранение общего снимка и результатов |
 | `POST …/tasks/{id}/photo-review` | `{expected_revision,comparability_confirmed:false}`; ML/CV для текущей submitted-попытки |
 
 Все многоточия в таблице означают `/api/v1/maintenance`. Изменяющие запросы после входа требуют `X-CSRF-Token`. Frontend читает его из отдельной `fixrate_csrf` cookie. Изменения ревизии клиента не принимаются: backend блокирует строку задания и проверяет `expected_revision`, затем увеличивает ревизию сам.
+
+### Фотополитика пункта
+
+В `ServiceConfiguration.checklist[]` можно передать `photo_policy: {before, after, view_key?, view_note?}`. Оба минимума — целые от 0 до 100. Явные `0/0` означают «не требуется». Без настройки действует прежний `photo_required`: при `true` нужна пара одного ракурса; `false` не означает явно согласованный ноль. При редактировании пропущенное поле сохраняет прежнюю политику, если пункт узнаваем однозначно; неоднозначный перенос возвращает 409. Явный `null` возвращает пункт к прежнему правилу. `view_key` сравнивается с сохранённой меткой ракурса, `view_note` — только пояснение для исполнителя.
+
+В чек-листе наряда и попытки политика доступна как добавочное `photoPolicy`; `photoRequired` сохранён. `GET /api/v1/assistant/workspace/tasks/{id}/acceptance-evidence` проверяет текущие `expected_revision` и `execution_id`. В `photo_requirements` возвращаются режим, готовность, а для числовой политики — количество подходящих уникальных файлов, минимумы и конфликтующие фазы. `photo_issues` отделяет блокировки по фото от прочих незаполненных полей отчёта; веб использует эти данные для наряда с явной фотополитикой. Недоступный файл не засчитывается и показан в `unavailable_file_ids`. Повтор SHA не увеличивает счётчик; один и тот же файл с двумя фазами или привязками к разным обязательным пунктам не засчитывается в таких спорных привязках. Старые попытки, чужое оборудование и другой обязательный ракурс не покрывают минимум. Отправка отчёта напрямую и подтверждённая сдача из v4 проверяют тот же расчёт, независимо от CV.
 
 ### Ресурс `maintenance_jobs`
 

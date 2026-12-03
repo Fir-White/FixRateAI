@@ -79,3 +79,26 @@ it("keeps after_accepted_completion and the distinct save operation", async () =
   await waitFor(() => expect(save).toHaveBeenCalled());
   expect(equipment).not.toHaveBeenCalled();
 });
+
+it.each(["none", "minimums", "legacy"])("saves an explicit %s photo setting without guessing a minimum", async mode => {
+  if (mode === "legacy") Object.assign(service.checklist[0], { photo_policy: { before: 2, after: 1 } });
+  const save = vi.spyOn(managementApi, "saveService").mockResolvedValue(service);
+  const user = await open();
+  await user.click(screen.getByText("Чек-лист исполнения", { exact: true }));
+  await user.selectOptions(screen.getByLabelText("Фотофиксация, пункт 1"), mode);
+  const submit = screen.getByRole("button", { name: "Сохранить обслуживание" });
+  if (mode === "minimums") {
+    await user.click(submit);
+    expect(save).not.toHaveBeenCalled();
+    const minimum = screen.getByLabelText("Минимум фото до, пункт 1");
+    expect(minimum).toHaveFocus();
+    await user.type(minimum, "2");
+    await user.click(screen.getByText("Ракурс и пояснение", { exact: true }));
+    await user.type(screen.getByLabelText("Ракурс, пункт 1"), "side");
+  }
+  await user.click(submit);
+  await waitFor(() => expect(save).toHaveBeenCalledWith("eq", expect.objectContaining({
+    checklist: [ expect.objectContaining({ photo_policy: mode === "legacy" ? null : mode === "none"
+      ? { before: 0, after: 0 } : { before: 2, after: 0, view_key: "side" } }) ],
+  }), "rule"));
+});

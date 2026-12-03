@@ -36,10 +36,14 @@ function Private-Directory([string]$Path) {
     $rule=New-Object Security.AccessControl.FileSystemAccessRule($identity,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
     $acl.AddAccessRule($rule)
   }
-  Set-Acl -LiteralPath $Path -AclObject $acl
+  # Persist only the access rules changed above, not the audit ACL.
+  if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    [IO.Directory]::SetAccessControl($Path,$acl)
+  } else {
+    [IO.FileSystemAclExtensions]::SetAccessControl([IO.DirectoryInfo]::new($Path),$acl)
+  }
 }
-function DC {
-  param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Arguments)
+function DC([string[]]$Arguments) {
   & docker @script:ComposeArgs @Arguments
   if ($LASTEXITCODE -ne 0) { throw 'Docker Compose operation failed. No data volumes were removed.' }
 }
@@ -64,11 +68,14 @@ function Binary-Docker([string[]]$Arguments,[string]$File,[switch]$InputFile) {
     if($process.ExitCode -ne 0){throw 'Backup/restore stream failed.'}
   } finally {$process.Dispose()}
 }
-function Use-Installation {
-  foreach($name in @('infrastructure.env','secrets.env','images.env','compose.yaml','release.json')) {
+function Use-Installation([string]$BundleDir=$InstallDir) {
+  foreach($name in @('infrastructure.env','secrets.env')) {
     if(-not (Test-Path -LiteralPath (Join-Path $InstallDir $name))){throw "Missing installation file: $name"}
   }
-  $script:ComposeArgs=@('compose','--env-file',(Join-Path $InstallDir 'infrastructure.env'),'--env-file',(Join-Path $InstallDir 'secrets.env'),'--env-file',(Join-Path $InstallDir 'images.env'),'-f',(Join-Path $InstallDir 'compose.yaml'))
+  foreach($name in @('images.env','compose.yaml','release.json')) {
+    if(-not (Test-Path -LiteralPath (Join-Path $BundleDir $name))){throw "Missing bundle file: $name"}
+  }
+  $script:ComposeArgs=@('compose','--env-file',(Join-Path $InstallDir 'infrastructure.env'),'--env-file',(Join-Path $InstallDir 'secrets.env'),'--env-file',(Join-Path $BundleDir 'images.env'),'-f',(Join-Path $BundleDir 'compose.yaml'))
 }
 function Check-Docker {
   if(-not(Get-Command docker -ErrorAction SilentlyContinue)) {
@@ -107,9 +114,9 @@ function Extract-Bundle([string]$Destination) {
 function Copy-Bundle([string]$Source) {
   foreach($name in @('compose.yaml','images.env','release.json','bundle-checksums.json','bundle.sha256','compatible-from.txt')) {Copy-Item -LiteralPath (Join-Path $Source $name) -Destination (Join-Path $InstallDir $name) -Force}
 }
-function Pull-Images {
+function Pull-Images([string]$BundleDir=$InstallDir) {
   if($UseLocalImages){
-    Get-Content -LiteralPath (Join-Path $InstallDir 'images.env') | ForEach-Object {
+    Get-Content -LiteralPath (Join-Path $BundleDir 'images.env') | ForEach-Object {
       $image=($_ -split '=',2)[1]; & docker image inspect $image --format '{{.Id}}' | Out-Null
       if($LASTEXITCODE -ne 0){throw 'Required preloaded image is missing.'}
     }
@@ -119,6 +126,35 @@ function Start-Stack {
   DC @('up','-d','--wait','db')
   DC @('run','--rm','--no-deps','migrate')
   DC @('up','-d','--wait','--wait-timeout','180','api','worker','web')
+}
+function Restore-Snapshot([string]$Backup) {
+  $manifest=Get-Content -LiteralPath (Join-Path $Backup 'release.json') -Raw | ConvertFrom-Json
+  $inventory=@'
+from app.manage import ROOT, migration_checksum
+for path in sorted((ROOT / 'database/migrations').glob('[0-9]*.sql')):
+    print(f'{path.name}|{migration_checksum(path)}')
+'@
+  $expected=@(DC @('run','--rm','--no-deps','-T','api','python','-c',$inventory))
+  if($expected.Count -eq 0 -or ($expected[-1] -split '\|',2)[0] -cne $manifest.schema_migration){
+    throw 'Backup release schema does not match its application image.'
+  }
+  $nonce=Hex-Random 8
+  $incoming="fixrate_restore_$nonce"
+  $previous="fixrate_before_restore_$nonce"
+  DC @('exec','-T','db','createdb','-U','fixrate','--maintenance-db=postgres','--template=template0',$incoming)
+  Write-Host "Restoring into separate database: $incoming"
+  Binary-Docker -Arguments @('exec','-T','db','pg_restore','-U','fixrate','-d',$incoming,'--exit-on-error','--single-transaction') -File (Join-Path $Backup 'database.dump') -InputFile
+  $query="SELECT filename || chr(124) || sha256 FROM fixrate_schema_migrations ORDER BY convert_to(filename, 'UTF8')"
+  $actual=@(DC @('exec','-T','db','psql','-XAt','-v','ON_ERROR_STOP=1','-U','fixrate','-d',$incoming,'-c',$query))
+  if(($actual -join "`n") -cne ($expected -join "`n")){
+    throw 'Restored migration ledger does not match the backup release; database not switched.'
+  }
+  Write-Host 'Restored migration ledger matches the backup release.'
+  Binary-Docker -Arguments @('run','--rm','--no-deps','-T','api','python','scripts/release_runtime.py','files-restore','--confirm-data-replacement') -File (Join-Path $Backup 'files.tar.gz') -InputFile
+  # The interpolated database names consist only of fixed prefixes and generated hex.
+  $swap="SET LOCAL lock_timeout = '5s'; ALTER DATABASE fixrate RENAME TO $previous; ALTER DATABASE $incoming RENAME TO fixrate;"
+  DC @('exec','-T','db','psql','-Xq','-v','ON_ERROR_STOP=1','-U','fixrate','-d','postgres','--single-transaction','-c',$swap)
+  Write-Host "Restored database activated. Previous database retained: $previous"
 }
 function Save-Backup {
   $path=Join-Path $InstallDir ('backups/'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssffffZ'))
@@ -181,16 +217,17 @@ try {
     'backup' {[void](Save-Backup);break}
     'restore' {
       if(-not $ConfirmDataReplacement -or -not $BackupPath){throw 'Restore requires -BackupPath and -ConfirmDataReplacement.'}
+      $BackupPath=(Resolve-Path -LiteralPath $BackupPath).ProviderPath
       $hashes=Get-Content -LiteralPath (Join-Path $BackupPath 'backup-checksums.json') -Raw | ConvertFrom-Json
       foreach($name in @('database.dump','files.tar.gz','compose.yaml','images.env','release.json','bundle-checksums.json','bundle.sha256','compatible-from.txt')){if($hashes.PSObject.Properties.Name -notcontains $name){throw 'Incomplete backup manifest.'}}
       foreach($p in $hashes.PSObject.Properties){if($p.Name -notmatch '^[a-zA-Z0-9._-]+$'){throw 'Unsafe backup filename.'};if((Get-FileHash -LiteralPath (Join-Path $BackupPath $p.Name)).Hash.ToLowerInvariant() -ne $p.Value){throw 'Backup checksum mismatch.'}}
       DC @('stop','web','api','worker')
-      Copy-Bundle $BackupPath;Use-Installation
-      Pull-Images;DC @('up','-d','--wait','db')
+      Use-Installation $BackupPath
+      Pull-Images $BackupPath;DC @('up','-d','--wait','db')
       Binary-Docker -Arguments @('exec','-T','db','pg_restore','--list') -File (Join-Path $BackupPath 'database.dump') -InputFile
       Binary-Docker -Arguments @('run','--rm','--no-deps','-T','api','python','scripts/release_runtime.py','files-check') -File (Join-Path $BackupPath 'files.tar.gz') -InputFile
-      Binary-Docker -Arguments @('exec','-T','db','pg_restore','-U','fixrate','-d','fixrate','--clean','--if-exists','--exit-on-error','--single-transaction') -File (Join-Path $BackupPath 'database.dump') -InputFile
-      Binary-Docker -Arguments @('run','--rm','--no-deps','-T','api','python','scripts/release_runtime.py','files-restore','--confirm-data-replacement') -File (Join-Path $BackupPath 'files.tar.gz') -InputFile
+      Restore-Snapshot $BackupPath
+      Copy-Bundle $BackupPath;Use-Installation
       Start-Stack;break
     }
     'upgrade' {

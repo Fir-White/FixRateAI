@@ -55,3 +55,18 @@ def test_denied_search_does_not_disclose_document_metadata():
     assert result.status == "ACCESS_DENIED"
     assert not result.citations
     assert str(private_site) not in result.model_dump_json()
+
+
+def test_rule_change_notification_does_not_hide_a_delayed_catalog_import():
+    service = RAGService()
+    site_id = uuid4()
+    base = {"site_id": site_id, "scope": "maintenance_catalog", "change_type": "text_change"}
+    binding_event = OutboxEvent(**base, event_id=uuid4(), entity_type="rule_equipment", entity_id=uuid4(),
+                               source_revision=4, payload={"title": "Черновая правка", "instructions": "Не публиковать"})
+    catalog_event = OutboxEvent(**base, event_id=uuid4(), entity_type="source_import", entity_id=uuid4(),
+                               source_revision=3, payload={"rows": [{"code": "VALVE-79", "title": "Осмотр клапана"}]})
+
+    assert service.sync_outbox(events=[binding_event, catalog_event]).failed_events == 0
+    result = service.query("VALVE-79", site_id=str(site_id))
+    assert result.citations and {item.source_revision for item in result.citations} == {"rev-3"}
+    assert not service.query("Черновая правка", site_id=str(site_id)).citations

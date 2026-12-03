@@ -69,6 +69,13 @@ def apply_data(request, plan, **kwargs):
     return dict(request, preview_digest=plan["preview_digest"], idempotency_key=str(uuid4()), **kwargs)
 
 
+def assert_same_order(actual, expected):
+    # The minute countdown is computed on read, not saved as part of the order.
+    assert {key: value for key, value in actual.items() if key != "deadlineRemainingMinutes"} == {
+        key: value for key, value in expected.items() if key != "deadlineRemainingMinutes"
+    }
+
+
 def test_preview_apply_replay_and_xlsx_without_rewriting_norm(lab):
     engine, _, chief, day, _ = lab
     task = chief.get(f"{API}/ui/tasks/{TASK}").json()["task"]
@@ -79,7 +86,7 @@ def test_preview_apply_replay_and_xlsx_without_rewriting_norm(lab):
         planned_start=local(day), note="=1+1", planned_person_hours="2.50"),
         dict(kind="new", binding_id=binding, planned_start=local(day + timedelta(days=1)), due_date=str(day + timedelta(days=1))))
     assert plan["can_apply"] and [item["action"] for item in plan["items"]] == ["update", "create"], plan
-    assert chief.get(f"{API}/ui/tasks/{TASK}").json()["task"] == task
+    assert_same_order(chief.get(f"{API}/ui/tasks/{TASK}").json()["task"], task)
     new_id = plan["items"][1]["task_id"]
     assert chief.get(f"{API}/ui/tasks/{new_id}").status_code == 404
     command = apply_data(request, plan)
@@ -123,7 +130,7 @@ def test_assigned_requires_own_confirmation_retains_workers_and_notifies(lab):
     request, plan = preview(chief, row)
     assert plan["can_apply"] and plan["requires_assigned_confirmation"], plan
     assert chief.post(BASE + "/apply", json=apply_data(request, plan)).status_code == 409
-    assert chief.get(f"{API}/ui/tasks/{TASK}").json()["task"] == old
+    assert_same_order(chief.get(f"{API}/ui/tasks/{TASK}").json()["task"], old)
     assert not preview(chief, dict(row, planned_start=local(day, 18)))[1]["can_apply"]
     assert not preview(chief, row, row)[1]["can_apply"]
     command = apply_data(request, plan, confirm_assigned=True)
@@ -166,7 +173,7 @@ def test_apply_is_atomic_and_parallel_retry_is_single_write(lab):
     assert plan["can_apply"]
     bad = dict(request, changes=[row, dict(kind="existing", task_id=str(uuid4()), expected_revision=1, note="TEST")])
     assert chief.post(BASE + "/apply", json=apply_data(bad, plan)).status_code == 409
-    assert chief.get(f"{API}/ui/tasks/{TASK}").json()["task"] == task
+    assert_same_order(chief.get(f"{API}/ui/tasks/{TASK}").json()["task"], task)
     command = apply_data(request, plan)
 
     def send(_):
@@ -200,7 +207,7 @@ def test_one_time_order_rechecks_binding_when_moved(lab):
         conn.execute(text("UPDATE rule_equipment SET valid_to=:day, revision=revision+1 WHERE binding_id=:id"),
                      dict(day=new_day, id=binding))
     assert chief.post(BASE + "/apply", json=apply_data(command, second)).status_code == 409
-    assert chief.get(f"{API}/ui/tasks/{identity}").json()["task"] == task
+    assert_same_order(chief.get(f"{API}/ui/tasks/{identity}").json()["task"], task)
 
 
 def test_move_preview_blocks_calendar_occurrence_collision(lab):
@@ -272,15 +279,33 @@ def test_list_pages_search_sql_budget_and_foreign_site(lab):
         event.remove(engine, "before_cursor_execute", count)
 
 
-def test_assistant_prepares_then_confirms_same_order_table_api(lab):
+def test_assistant_prepares_then_confirms_same_order_table_api(lab, monkeypatch):
+    from app.integration import projections
     from tests.backend.test_assistant import confirm, proposal, thread
 
-    _, _, chief, _, _ = lab
+    engine, _, chief, day, tz = lab
+
+    class ProjectionClock(datetime):
+        instant = datetime.combine(day, time(10), tz)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant.astimezone(tz) if tz else cls.instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(projections, "datetime", ProjectionClock)
+    row = text("SELECT to_jsonb(o)::text FROM work_orders o WHERE work_order_id=:task")
+    with engine.connect() as conn:
+        persisted = conn.execute(row, {"task": TASK}).scalar_one()
     task = chief.get(f"{API}/ui/tasks/{TASK}").json()["task"]
     request, plan = preview(chief, dict(kind="existing", task_id=TASK,
         expected_revision=task["revision"], note="TEST: окно проверено"))
     record = proposal(chief, thread(chief), "order_table_apply", {"body": apply_data(request, plan)})
-    assert chief.get(f"{API}/ui/tasks/{TASK}").json()["task"] == task
+    ProjectionClock.instant += timedelta(minutes=1)
+    prepared = chief.get(f"{API}/ui/tasks/{TASK}").json()["task"]
+    assert prepared["deadlineRemainingMinutes"] == task["deadlineRemainingMinutes"] - 1
+    assert_same_order(prepared, task)
+    with engine.connect() as conn:
+        assert conn.execute(row, {"task": TASK}).scalar_one() == persisted
     result = confirm(chief, record)
     assert result.status_code == 200 and result.json()["status"] == "succeeded"
     after = chief.get(f"{API}/ui/tasks/{TASK}").json()["task"]
@@ -316,6 +341,6 @@ def test_v4_worksheet_tools_prepare_real_card_without_writing(lab, monkeypatch):
     action, = view["actions"]
     assert action["tool_name"] == "order_table_apply"
     assert action["before_snapshot"]["preview"]["items"][0]["note"] == "TEST: правка в чате"
-    assert chief.get(f"{API}/ui/tasks/{TASK}").json()["task"] == before
+    assert_same_order(chief.get(f"{API}/ui/tasks/{TASK}").json()["task"], before)
     assert confirm(chief, action).json()["status"] == "succeeded"
     assert chief.get(f"{API}/ui/tasks/{TASK}").json()["task"]["planningNote"] == "TEST: правка в чате"

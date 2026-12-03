@@ -9,11 +9,12 @@ from dataclasses import replace
 from typing import Literal
 from uuid import UUID
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.schemas.maintenance import PhotoReviewRequest
+from app.schemas.maintenance import DraftPhotoReviewRequest, PhotoReviewRequest
 from app.files import inspect_image, MAX_BYTES
+from app.security.sessions import authenticate
 
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,13 @@ class MLCommand(BaseModel):
     provider: Literal["aitunnel", "ollama"] | None = None
     model: str | None = None
     api_key: str | None = None
+
+
+class DraftPhotoAdviceCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(gt=0)
+    execution_id: UUID
+    photo_id: UUID
 
 
 PHOTO_REVIEW_TIMEOUT_SECONDS = 20.0
@@ -84,7 +92,42 @@ def forecast_view(result):
                 modelRef=result.model_ref, status=result.status, recommendedDate=str(result.recommended_date) if result.recommended_date else None,
                 mandatoryDueDate=str(result.mandatory_due_date) if result.mandatory_due_date else None,
                 overdue=result.overdue, uncertaintyKind=result.uncertainty.kind, uncertaintyNote=result.uncertainty.note,
-                explanation=result.explanation, warnings=result.warnings, errorCode=result.error_code, elapsedMs=result.elapsed_ms)
+                 explanation=result.explanation, warnings=result.warnings, errorCode=result.error_code, elapsedMs=result.elapsed_ms)
+
+
+def read_review_photos(rows, photo_path, limits, origin, execution_id):
+    if len(rows) > limits.photo_review_max_files or sum(p.file_size for p in rows) > limits.photo_review_max_bytes:
+        raise HTTPException(413, "PHOTO_REVIEW_LIMIT_EXCEEDED")
+    payload_photos = []
+    total_bytes = 0
+    blobs = {}
+    for p in rows:
+        path = photo_path(p)
+        if not path.is_file():
+            raise HTTPException(422, "Фотография отсутствует в хранилище")
+        try:
+            with path.open("rb") as stream:
+                blob = stream.read(MAX_BYTES + 1)
+        except OSError:
+            raise HTTPException(503, "PHOTO_STORAGE_UNAVAILABLE") from None
+        total_bytes += len(blob)
+        if total_bytes > limits.photo_review_max_bytes:
+            raise HTTPException(413, "PHOTO_REVIEW_LIMIT_EXCEEDED")
+        try:
+            mime, _, width, height = inspect_image(blob)
+            if (len(blob) != p.file_size or hashlib.sha256(blob).hexdigest() != p.sha256.strip()
+                    or mime != p.mime_type):
+                raise ValueError("Stored evidence changed")
+        except Exception:
+            raise HTTPException(422, "PHOTO_CONTENT_INVALID") from None
+        blobs[p.evidence_file_id] = blob
+        payload_photos.append(dict(schema_version="maintenance-0.1", data_origin=origin,
+            photo_id=str(p.evidence_file_id), execution_id=str(execution_id), equipment_id=str(p.equipment_id),
+            checklist_item_id=str(p.checklist_item_id), phase=p.stage, view_key=p.view_key, mime_type=p.mime_type,
+            file_size_bytes=p.file_size, width=width, height=height, original_sha256=p.sha256.strip(),
+            captured_at=p.captured_at.isoformat() if p.captured_at else None, uploaded_at=p.uploaded_at.isoformat(),
+            uploaded_by=str(p.uploaded_by), content_url=f"/api/v1/maintenance/photos/{p.evidence_file_id}/content"))
+    return payload_photos, blobs
 
 
 def register_ml_routes(app, views, photo_path, require_role, check_revision):
@@ -186,37 +229,7 @@ def register_ml_routes(app, views, photo_path, require_role, check_revision):
         if len({p.equipment_id for p in rows}) != 1:
             raise HTTPException(422, "Фотографии отчёта должны относиться к одной единице оборудования")
         limits = app.state.settings
-        if len(rows) > limits.photo_review_max_files or sum(p.file_size for p in rows) > limits.photo_review_max_bytes:
-            raise HTTPException(413, "PHOTO_REVIEW_LIMIT_EXCEEDED")
-        payload_photos = []
-        total_bytes = 0
-        blobs = {}
-        for p in rows:
-            path = photo_path(p)
-            if not path.is_file():
-                raise HTTPException(422, "Фотография отсутствует в хранилище")
-            try:
-                with path.open("rb") as stream:
-                    blob = stream.read(MAX_BYTES + 1)
-            except OSError:
-                raise HTTPException(503, "PHOTO_STORAGE_UNAVAILABLE") from None
-            total_bytes += len(blob)
-            if total_bytes > limits.photo_review_max_bytes:
-                raise HTTPException(413, "PHOTO_REVIEW_LIMIT_EXCEEDED")
-            try:
-                mime, _, width, height = inspect_image(blob)
-                if (len(blob) != p.file_size or hashlib.sha256(blob).hexdigest() != p.sha256.strip()
-                        or mime != p.mime_type):
-                    raise ValueError("Stored evidence changed")
-            except Exception:
-                raise HTTPException(422, "PHOTO_CONTENT_INVALID") from None
-            blobs[p.evidence_file_id] = blob
-            payload_photos.append(dict(schema_version="maintenance-0.1", data_origin=op["data_origin"],
-                photo_id=str(p.evidence_file_id), execution_id=str(report.work_report_id), equipment_id=str(p.equipment_id),
-                checklist_item_id=str(p.checklist_item_id), phase=p.stage, view_key=p.view_key, mime_type=p.mime_type,
-                file_size_bytes=p.file_size, width=width, height=height, original_sha256=p.sha256.strip(),
-                captured_at=p.captured_at.isoformat() if p.captured_at else None, uploaded_at=p.uploaded_at.isoformat(),
-                uploaded_by=str(p.uploaded_by), content_url=f"/api/v1/maintenance/photos/{p.evidence_file_id}/content"))
+        payload_photos, blobs = read_review_photos(rows, photo_path, limits, op["data_origin"], report.work_report_id)
         answers = {str(a.checklist_template_id): a.response_value.get("answer") for a in v.rows("checklist_results", work_report_id=report.work_report_id)}
         readings=[dict(parameter_code=r.parameter_code,phase=r.phase,value=str(r.numeric_value),unit=r.unit_code,measured_at=r.measured_at.isoformat()) for r in v.rows("work_readings",work_report_id=report.work_report_id)]
         selected_provider = command.provider or limits.photo_review_provider
@@ -321,17 +334,87 @@ def register_ml_routes(app, views, photo_path, require_role, check_revision):
     def photo_review(task_id: UUID,command:MLCommand,v=Depends(views)):
         return analyze_photo_review(task_id,command,v)
 
+    def draft_binding(v, request, task_id, command):
+        require_role(v.principal, "executor")
+        order = v.task(task_id, lock=True)
+        current = authenticate(request, v.session, lock=True)
+        if (current.user_id, current.site_id, current.role) != (v.principal.user_id, v.principal.site_id, v.principal.role):
+            raise HTTPException(403, "Контекст доступа изменился")
+        check_revision(order, command.expected_revision)
+        report = max(v.rows("work_reports", work_order_id=task_id), key=lambda r: r.revision_no, default=None)
+        if not report or order.status != "in_progress" or report.status != "draft" or report.work_report_id != command.execution_id:
+            raise HTTPException(409, "Анализ доступен только для текущего черновика")
+        if report.submitted_by != current.user_id:
+            raise HTTPException(403, "Анализ доступен только автору черновика")
+        photo = v.one("evidence_files", work_order_id=task_id, work_report_id=report.work_report_id,
+                      evidence_file_id=command.photo_id)
+        equipment_ids = {row.equipment_id for row in v.rows("work_order_equipment", work_order_id=task_id)}
+        item = next((i for i in report.checklist_snapshot if i["id"] == str(photo.checklist_item_id)), None)
+        if photo.stage not in ("before", "after") or not (photo.view_key or "").strip() or not item or photo.equipment_id not in equipment_ids:
+            raise HTTPException(422, "У фотографии нет действующей привязки к пункту и оборудованию")
+        return order, report, photo, item
+
+    @app.post("/api/v1/maintenance/tasks/{task_id}/draft-photo-advice")
+    def draft_photo_advice(task_id: UUID, command: DraftPhotoAdviceCommand, request: Request,
+                           response: Response, v=Depends(views)):
+        from ml_service.app.cv.local_vision import LocalVisionConfig, PROMPT_VERSION, review_local_photos
+
+        order, report, photo, item = draft_binding(v, request, task_id, command)
+        rule, _, _, _ = v.operation(order)
+        op = operation_payload(order, rule, [item])
+        op["instructions"] = order.operation_snapshot.get("instructions") or op["title"]
+        limits = app.state.settings
+        photos, blobs = read_review_photos([photo], photo_path, limits, op["data_origin"], report.work_report_id)
+        snapshot = DraftPhotoReviewRequest.model_validate_json(json.dumps(dict(
+            schema_version="maintenance-0.1", data_origin=op["data_origin"], execution_id=str(command.execution_id),
+            operation=op, photos=photos, prompt_set_version=PROMPT_VERSION, report=dict(
+                execution_id=str(command.execution_id), state="draft", submitted_at=None, photo_ids=[str(command.photo_id)]),
+        )))
+        # No ORM objects or report locks cross the inference boundary.
+        v.session.rollback()
+        try:
+            config = replace(LocalVisionConfig.from_environment(), timeout=limits.photo_review_timeout_seconds)
+        except ValueError:
+            raise HTTPException(503, "LOCAL_VISION_CONFIGURATION_INVALID") from None
+        result = invoke_review(snapshot, blobs.__getitem__, timeout_seconds=limits.photo_review_timeout_seconds,
+                               provider=lambda req, loader: review_local_photos(req, loader, config=config),
+                               expected_model_ref=config.model_ref)
+        _, _, current_photo, _ = draft_binding(v, request, task_id, command)
+        if (current_photo.sha256.strip() != snapshot.photos[0].original_sha256
+                or current_photo.stage != snapshot.photos[0].phase
+                or current_photo.view_key != snapshot.photos[0].view_key
+                or current_photo.checklist_item_id != snapshot.photos[0].checklist_item_id
+                or current_photo.equipment_id != snapshot.photos[0].equipment_id):
+            raise HTTPException(409, "Фото изменилось во время анализа")
+        if not photo_path(current_photo).is_file():
+            raise HTTPException(422, "Фотография больше не доступна в хранилище")
+        item_result = result.item_results[0] if len(result.item_results) == 1 else None
+        if item_result and (
+            (item_result.before_photo_id, item_result.after_photo_id) != (
+                (command.photo_id, None) if current_photo.stage == "before" else (None, command.photo_id))
+        ):
+            raise HTTPException(502, "INVALID_RESPONSE")
+        response.headers["Cache-Control"] = "private, no-store"
+        return dict(scope="draft_advice", taskId=str(task_id), taskRevision=command.expected_revision,
+                    executionId=str(command.execution_id), photoId=str(command.photo_id), status=result.status,
+                    modelRef=result.model_ref, errorCode=result.error_code,
+                    observation=item_result.observation if item_result else None,
+                    limitations=["Подсказка по одному кадру. Не меняет комплектность и не подтверждает выполнение.",
+                                 *result.limitations])
+
     @app.get("/api/v1/maintenance/rag/search")
-    def rag_search(q: str, limit: int = 5, equipment_class: str | None = None, requested_revision: str | None = None,
+    def rag_search(q: str, response: Response, limit: int = 5, equipment_class: str | None = None, requested_revision: str | None = None,
                    task_id: UUID | None = None, v=Depends(views)):
         q_str = q.strip()
         if not 1 <= len(q_str) <= 300:
             raise HTTPException(422, "Поисковый запрос должен содержать от 1 до 300 символов")
         limit = min(max(limit, 1), 20)
         if task_id is not None:
-            from .task_instructions import search_for_task
-            return search_for_task(v, task_id, q_str, limit).model_dump(mode="json")
+            from .task_instructions import CACHE, search_for_task
+            response.headers.update(CACHE)
+            return search_for_task(v, task_id, q_str, limit)
         from ml_service.app.rag import get_rag_service, RetrievalQuery
+        from .instruction_rag import instruction_chunks
         session = getattr(v, "session", None)
         service = get_rag_service(session=session)
         query_obj = RetrievalQuery(
@@ -342,7 +425,8 @@ def register_ml_routes(app, views, photo_path, require_role, check_revision):
             requested_revision=requested_revision,
             top_k=limit,
         )
-        return service.query(query_obj).model_dump(mode="json")
+        response.headers["Cache-Control"] = "private, no-store"
+        return service.query(query_obj, additional_chunks=instruction_chunks(v, query_obj)).model_dump(mode="json")
 
     def automatic_photo_review(task_id,revision,principal):
         from .projections import Views

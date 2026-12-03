@@ -314,6 +314,10 @@ def register_routes(app,views):
     async def confirm(identity:UUID,command:ConfirmAction,request:Request,response:Response,background:BackgroundTasks,v=Depends(views)):
         row=await run_in_threadpool(svc.action,v.session,v.principal,identity,lock=True)
         if command.payload_sha256!=row['payload_sha256']:raise HTTPException(409,'Состав предложения изменился')
+        if row['status']=='uncertain' and row['tool_name']=='instruction_generate':
+            return await run_in_threadpool(svc.reconcile_instruction_generation,v,row,request)
+        if row['status']=='uncertain' and row['tool_name']=='workbook_operation_apply':
+            return await run_in_threadpool(svc.reconcile_workbook_operation,v,row,request)
         if row['status']!='proposed':return svc.public_action(row)
         if row['expires_at']<svc.now():raise HTTPException(409,'Предложение истекло. Подготовьте новое по свежим данным.')
         if row['turn_id']:

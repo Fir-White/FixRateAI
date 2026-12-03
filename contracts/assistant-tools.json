@@ -87,11 +87,18 @@
           "text_offset"
         ],
         "path": [],
-        "query": []
+        "query": [
+          "instruction_context"
+        ]
       },
       "response_schemas": {
         "200": {
           "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
         }
       },
       "before_read": null,
@@ -2329,6 +2336,56 @@
         }
       },
       "before_read": "task_read",
+      "operator": "unavailable"
+    },
+    {
+      "name": "draft_photo_advice",
+      "title": "Осмотреть один выбранный снимок собственного черновика без изменений",
+      "method": "POST",
+      "path": "/api/v1/maintenance/tasks/{task_id}/draft-photo-advice",
+      "roles": [
+        "executor"
+      ],
+      "agents": [
+        "assistant"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.ml:register_ml_routes.<locals>.draft_photo_advice",
+      "operation_id": "draft_photo_advice_api_v1_maintenance_tasks__task_id__draft_photo_advice_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "task_id"
+        ],
+        "query": [],
+        "body": [
+          "execution_id",
+          "expected_revision",
+          "photo_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
       "operator": "unavailable"
     },
     {
@@ -4648,8 +4705,282 @@
       "operator": "unavailable"
     },
     {
+      "name": "task_instruction_change_preview",
+      "title": "Сравнить закреплённые инструкции с актуальными для выданного наряда",
+      "method": "GET",
+      "path": "/api/v1/maintenance/tasks/{task_id}/instruction-change",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "operations",
+      "handler": "app.integration.task_instructions:register_routes.<locals>.preview_instruction_change",
+      "operation_id": "preview_instruction_change_api_v1_maintenance_tasks__task_id__instruction_change_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "task_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "task_instruction_change_confirm",
+      "title": "Подтвердить замену инструкций назначенного наряда и уведомить исполнителей",
+      "method": "POST",
+      "path": "/api/v1/maintenance/tasks/{task_id}/instruction-change/confirm",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "operations",
+      "handler": "app.integration.task_instructions:register_routes.<locals>.confirm_instruction_change",
+      "operation_id": "confirm_instruction_change_api_v1_maintenance_tasks__task_id__instruction_change_confirm_post",
+      "argument_fields": {
+        "path": [
+          "task_id"
+        ],
+        "query": [],
+        "body": [
+          "expected_revision",
+          "preview_digest",
+          "reason",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "started_instruction_preview",
+      "title": "Сравнить редакции инструкций для текущего черновика начатого наряда",
+      "method": "GET",
+      "path": "/api/v1/maintenance/tasks/{task_id}/instruction-change/proposals/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.task_instructions:register_routes.<locals>.preview_started_instruction_change",
+      "operation_id": "preview_started_instruction_change_api_v1_maintenance_tasks__task_id__instruction_change_proposals_preview_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "task_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "started_instruction_proposals",
+      "title": "Прочитать предложения по инструкциям начатого наряда",
+      "method": "GET",
+      "path": "/api/v1/maintenance/tasks/{task_id}/instruction-change/proposals",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "executor"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.task_instructions:register_routes.<locals>.list_started_instruction_changes",
+      "operation_id": "list_started_instruction_changes_api_v1_maintenance_tasks__task_id__instruction_change_proposals_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "task_id"
+        ],
+        "query": [
+          "proposal_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "started_instruction_propose",
+      "title": "Отправить автору черновика предложение без замены инструкций",
+      "method": "POST",
+      "path": "/api/v1/maintenance/tasks/{task_id}/instruction-change/proposals",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.task_instructions:register_routes.<locals>.propose_started_instruction_change",
+      "operation_id": "propose_started_instruction_change_api_v1_maintenance_tasks__task_id__instruction_change_proposals_post",
+      "argument_fields": {
+        "path": [
+          "task_id"
+        ],
+        "query": [],
+        "body": [
+          "execution_id",
+          "expected_revision",
+          "preview_digest",
+          "reason",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "started_instruction_confirm",
+      "title": "Подтвердить замену инструкций в своей текущей попытке",
+      "method": "POST",
+      "path": "/api/v1/maintenance/tasks/{task_id}/instruction-change/proposals/{proposal_id}/confirm",
+      "roles": [
+        "executor"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.task_instructions:register_routes.<locals>.confirm_started_instruction_change",
+      "operation_id": "confirm_started_instruction_change_api_v1_maintenance_tasks__task_id__instruction_change_proposals__proposal_id__confirm_post",
+      "argument_fields": {
+        "path": [
+          "proposal_id",
+          "task_id"
+        ],
+        "query": [],
+        "body": [
+          "execution_id",
+          "expected_revision"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
       "name": "task_instruction_read",
-      "title": "Прочитать применимую редакцию инструкции конкретного наряда",
+      "title": "Прочитать точную редакцию инструкции наряда или сохранённого предложения",
       "method": "GET",
       "path": "/api/v1/maintenance/tasks/{task_id}/instructions/{document_id}",
       "roles": [
@@ -4681,7 +5012,10 @@
           "document_id",
           "task_id"
         ],
-        "query": []
+        "query": [
+          "proposal_id",
+          "side"
+        ]
       },
       "response_schemas": {
         "200": {
@@ -4930,6 +5264,50 @@
           "request_id",
           "source_ref",
           "title"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionDetails"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_generate",
+      "title": "Подготовить и сохранить проект технологической инструкции с помощью ИИ",
+      "method": "POST",
+      "path": "/api/v1/maintenance/technical-instructions/generate",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.technical_instructions:register_routes.<locals>.generate_document",
+      "operation_id": "generate_document_api_v1_maintenance_technical_instructions_generate_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "equipment_id",
+          "expected_model",
+          "operation_id",
+          "request_id"
         ]
       },
       "response_schemas": {
@@ -6440,7 +6818,7 @@
     },
     {
       "name": "components_read",
-      "title": "Установленные детали и наработка",
+      "title": "Детали, наработка и расчётная дата исчерпания нормативного ресурса",
       "method": "GET",
       "path": "/api/v1/maintenance/equipment/{equipment_id}/components",
       "roles": [
@@ -7576,6 +7954,300 @@
         "body": [
           "reason",
           "row_number"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "instruction_xlsx_export",
+      "title": "Скачать XLSX для редактирования конкретной редакции инструкции",
+      "method": "GET",
+      "path": "/api/v1/maintenance/technical-instructions/{document_id}/revisions/{revision}/xlsx",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_instruction_changes:register_routes.<locals>.export_instruction",
+      "operation_id": "export_instruction_api_v1_maintenance_technical_instructions__document_id__revisions__revision__xlsx_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "document_id",
+          "revision"
+        ],
+        "query": [
+          "operation_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+            "type": "string",
+            "format": "binary"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_instruction_preview",
+      "title": "Проверить правку инструкции из сохранённой версии XLSX без записи",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/instruction-changes/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_instruction_changes:register_routes.<locals>.preview",
+      "operation_id": "preview_api_v1_maintenance_workbooks__book_id__versions__version__instruction_changes_preview_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "reason"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_instruction_apply",
+      "title": "Сохранить проверенные правки из XLSX как черновик инструкции",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/instruction-changes/apply",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_instruction_changes:register_routes.<locals>.apply",
+      "operation_id": "apply_api_v1_maintenance_workbooks__book_id__versions__version__instruction_changes_apply_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "preview_digest",
+          "reason",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/InstructionDetails"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "operation_xlsx_export",
+      "title": "Скачать XLSX для правки описания настроенной операции",
+      "method": "GET",
+      "path": "/api/v1/maintenance/equipment/{equipment_id}/service-configurations/{binding_id}/xlsx",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.workbook_operation_changes:register_routes.<locals>.export",
+      "operation_id": "export_api_v1_maintenance_equipment__equipment_id__service_configurations__binding_id__xlsx_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "binding_id",
+          "equipment_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+            "type": "string",
+            "format": "binary"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_operation_preview",
+      "title": "Сравнить новое описание операции из XLSX с текущим регламентом",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/operation-changes/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_operation_changes:register_routes.<locals>.preview",
+      "operation_id": "preview_api_v1_maintenance_workbooks__book_id__versions__version__operation_changes_preview_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "effective_from",
+          "reason"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_operation_apply",
+      "title": "Сохранить проверенное описание как новую версию регламента",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/operation-changes/apply",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_operation_changes:register_routes.<locals>.apply",
+      "operation_id": "apply_api_v1_maintenance_workbooks__book_id__versions__version__operation_changes_apply_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "effective_from",
+          "preview_digest",
+          "reason",
+          "request_id"
         ]
       },
       "response_schemas": {

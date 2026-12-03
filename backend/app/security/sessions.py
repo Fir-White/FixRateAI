@@ -91,7 +91,7 @@ def authenticate(request: Request, session, *, lock: bool = False) -> Principal:
         FROM fixrate_sessions x JOIN users u USING(user_id)
         JOIN site_memberships m ON m.user_id=x.user_id AND m.site_id=x.site_id
         JOIN sites s ON s.site_id=m.site_id
-        WHERE x.token_hash=:token AND x.expires_at>now()
+        WHERE x.token_hash=:token AND x.expires_at>statement_timestamp()
           AND u.is_active AND m.is_active AND s.is_active
     """ + (' FOR SHARE OF x,u,m,s' if lock else '')), {"token": digest(token)}).mappings().first()
     if not row or row["role"] not in SQL_ROLES or not role_is_enabled(SQL_ROLES.get(row["role"], row["role"])):

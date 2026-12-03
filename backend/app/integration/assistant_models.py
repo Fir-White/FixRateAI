@@ -10,9 +10,10 @@ def register_routes(app,views):
         response.headers['Cache-Control']='private, no-store'
         return model_catalog.catalog(app,refresh,q)
     @app.get('/api/v1/assistant/model-preference')
-    def preference(response:Response,v=Depends(views)):
+    def preference(response:Response,instruction_context:bool=False,v=Depends(views)):
         response.headers['Cache-Control']='private, no-store'
-        return model_preferences.read(v.session,v.principal)
+        saved=model_preferences.read(v.session,v.principal)
+        return {**saved,'selection_token':model_preferences.selection_token(saved)} if instruction_context else saved
     @app.post('/api/v1/assistant/model-preference')
     def choose(command:ChatModelPreference,response:Response,v=Depends(views)):
         response.headers['Cache-Control']='private, no-store'

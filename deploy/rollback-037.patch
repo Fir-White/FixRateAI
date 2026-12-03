@@ -1,0 +1,71 @@
+--- a/backend/app/integration/analyst.py
++++ b/backend/app/integration/analyst.py
+@@ -230,6 +230,7 @@
+                    change_type,payload,status,created_at,published_at
+             FROM source_revision_events
+             WHERE site_id=:site AND status=:status
++              AND entity_type<>'technical_instruction'
+             ORDER BY created_at,event_id
+         """), {'site': v.principal.site_id, 'status': status}).mappings().all()
+         return [dict(row) for row in rows]
+@@ -261,6 +262,7 @@
+             SELECT event_id,site_id,source_sha256,source_revision,entity_type
+             FROM source_revision_events
+             WHERE site_id=:site AND event_id=:event AND status='pending'
++              AND entity_type<>'technical_instruction'
+             FOR UPDATE
+         """), {'site': v.principal.site_id, 'event': event_id}).mappings().first()
+         if event is None:
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -262,9 +262,22 @@
+     @app.middleware('http')
+     async def request_identity(request,call_next):
+         request.state.request_id=str(uuid4())
++        path = request.url.path
++        library = "/api/v1/maintenance/technical-instructions"
++        queue = "/api/v1/maintenance/source/revisions"
++        rollback_read = request.method == "GET" and (
++            path in {"/api/health", library, queue, "/api/v1/maintenance/source/xlsx/export"}
++            or path.startswith(library + "/")
++        )
++        rollback_command = request.method == "POST" and (
++            path in {"/api/v1/auth/login", "/api/v1/auth/logout"}
++            or re.fullmatch(queue + r"/[0-9a-fA-F-]{36}/published", path)
++        )
+         origin = request.headers.get("origin")
+         if request.url.path.startswith("/api/") and origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
+             response = error_response(request, 403, "Недопустимый origin")
++        elif path.startswith("/api/") and not (rollback_read or rollback_command):
++            response = error_response(request, 503, "ROLLBACK_MAINTENANCE: Операция недоступна в режиме отката.")
+         else:
+             try:
+                 response = await call_next(request)
+@@ -272,7 +285,7 @@
+                 logger.error("Request failed id=%s type=%s", request.state.request_id, type(exc).__name__)
+                 response = error_response(request, 500, "Внутренняя ошибка сервера", code="INTERNAL_ERROR")
+         response.headers['X-Request-ID']=request.state.request_id
+-        if request.url.path.startswith('/api/v1/assistant/'):
++        if request.url.path.startswith('/api/v1/assistant/') or path == queue:
+             response.headers['Cache-Control']='private, no-store'
+         logger.info("%s %s -> %s request_id=%s", request.method, request.url.path,
+                     response.status_code, request.state.request_id)
+--- a/scripts/release_runtime.py
++++ b/scripts/release_runtime.py
+@@ -95,6 +95,6 @@
+ def main():
+     parser = argparse.ArgumentParser()
+-    parser.add_argument('command', choices=('api','migrate','worker','worker-health','files-export','files-restore','files-check','recover-admin','schema-status','ollama-status','doctor'))
++    parser.add_argument('command', choices=('api',))
+     parser.add_argument('--email')
+     parser.add_argument('--confirm-data-replacement', action='store_true')
+     args = parser.parse_args()
+@@ -112,6 +112,8 @@
+         print(json.dumps({'available':True,'installed_models':len(result.get('models',[])),'inference_requests':0}))
+         return
+     if args.command == 'api':
++        os.environ['MAINTENANCE_SCHEDULER'] = 'false'
++        os.environ['OPTIMIZATION_WORKER'] = 'false'
+         import uvicorn
+         uvicorn.run('app.main:app', host='0.0.0.0', port=8000, access_log=False, proxy_headers=True,
+                     forwarded_allow_ips=os.environ.get('FIXRATE_TRUSTED_PROXIES','127.0.0.1'))

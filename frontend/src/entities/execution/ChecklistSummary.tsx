@@ -1,4 +1,5 @@
 import type { ChecklistItem } from "@/shared/types/domain";
+import { photoPolicyLabel } from "@/shared/lib/evidence";
 
 export function formatChecklistAnswer(item: ChecklistItem): string {
   if (item.answer === null || item.answer === "") {
@@ -40,7 +41,9 @@ function ChecklistRow({
   mode: "task" | "quality";
 }) {
   const note =
-    mode === "quality"
+    item.photoPolicy
+      ? `${mode === "task" ? `${item.required ? "Обязательный" : "Необязательный"} · ` : ""}${photoPolicyLabel(item.photoPolicy)}${item.photoPolicy.view_key ? ` · Ракурс: ${item.photoPolicy.view_key}` : ""}`
+    : mode === "quality"
       ? item.visualVerifiability === "not_verifiable"
         ? "Не проверяется по фото"
         : item.photoRequired

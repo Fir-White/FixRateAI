@@ -18,6 +18,7 @@ from .draft_plans import BASE,EDIT_ROLES,get_version,source_snapshot,clean,check
 from .catalog_imports import READ_ROLES
 from .management import _guard,_edit,_audit
 from .assignments import _lock
+from .photo_evidence import photo_policy_field
 
 PATH='/api/v1/maintenance/publication-proposals'
 PUBLIC='proposal_id,draft_id,base_revision,state,created_by,created_at,expires_at,reason,scope_note,proposal_digest,summary,validation_snapshot,blockers,blocker_count,decided_by,decided_at,decision_reason,approval_token,published_at,publication_id'
@@ -138,7 +139,9 @@ def prepare(v,identity,command):
         if root.interpretation=='CONTINUOUS_WORK' and len({tuple(sorted(map(str,s.equipment_ids))) for s in parts})>1:
             block('CONTINUOUS_ASSET_SCOPE','Непрерывное задание требует одинакового состава оборудования во всех частях')
         assets=[current['equipment'][a] for a in item['equipment_ids']]
-        if len(assets)>1 and any(c['photo_required'] for c in item['execution']['checklist']):
+        if len(assets)>1 and any(
+                any(c['photo_policy'][phase] for phase in ('before','after'))
+                if c.get('photo_policy') is not None else c['photo_required'] for c in item['execution']['checklist']):
             block('MULTI_ASSET_PHOTO','Для фотофиксации подготовьте отдельное задание на каждую единицу оборудования, сохранив нормативный объём')
         if len({a['system_id'] for a in assets})!=1:block('CROSS_SYSTEM_SEGMENT','Разделите сегмент на отдельные инженерные системы до публикации')
         if any(str(a['system_id']) not in active_systems for a in assets):block('SYSTEM_INACTIVE','Инженерная система отключена')
@@ -219,18 +222,23 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
             rule=actual_rules[root.rule_id];bindings=[actual_bindings[root.binding_id]]
             namespace='regulation:'+str(root.regulation_id)
             checks=[dict(id=identity,text=c['text'],answerKind=c['answer_kind'],unit=c['unit'],required=c['required'],
-                visualVerifiability=c['visual_verifiability'],photoRequired=c['photo_required'])
-                for identity,c in zip(profile['checklist_ids'],profile['checklist'])]
+                 visualVerifiability=c['visual_verifiability'],photoRequired=c['photo_required'],
+                 **photo_policy_field(c, field='photoPolicy'))
+                 for identity,c in zip(profile['checklist_ids'],profile['checklist'])]
         else:
             operation=v.repo.add('operation_templates',site_id=site,system_id=system,code=f'catalog:{publication_id}:{item["item_id"]}',
                 title=root.title,description=instructions,maintenance_type_id=types[root.maintenance_type],is_active=True)
-            checks=[]
+            checks=[];check_metadata={}
             for position,c in enumerate(profile['checklist'],1):
                 check=v.repo.add('checklist_templates',site_id=site,operation_template_id=operation.operation_template_id,item_code=str(position),
                     template_version=1,prompt=c['text'],input_kind={'boolean':'checkbox','number':'number','text':'text'}[c['answer_kind']],
                     unit_code=c['unit'],is_required=c['required'],position=position)
                 checks.append(dict(id=str(check.checklist_template_id),text=c['text'],answerKind=c['answer_kind'],unit=c['unit'],required=c['required'],
-                    visualVerifiability=c['visual_verifiability'],photoRequired=c['photo_required']))
+                    visualVerifiability=c['visual_verifiability'],photoRequired=c['photo_required'],
+                    **photo_policy_field(c, field='photoPolicy')))
+                if c.get('photo_policy') is not None:
+                    check_metadata[str(check.checklist_template_id)] = dict(
+                        visual_verifiability=c['visual_verifiability'],photo_required=c['photo_required'],**photo_policy_field(c))
             duration=int((b-a).total_seconds()/60)
             namespace='catalog_svik:'+root.source_sha256
             rule=v.repo.add('maintenance_rules',site_id=site,system_id=system,operation_template_id=operation.operation_template_id,
@@ -239,7 +247,8 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
                 active_from=root.earliest_date,active_until=root.latest_date+timedelta(days=root.source_slot=='night'),publication_status='published',data_origin=origin,
                 schedule_parameters=dict(catalog_publication_id=str(publication_id),finite_occurrence=True,operation_namespace=namespace,
                     operation_metadata=dict(code=root.operation_code,title=root.title,instructions=instructions),norm_ref=root.norm_ref,norm_unit='person_hour',qualifications_confirmed=True,
-                    planning_duration_minutes=duration,duration_basis='approved:catalog-segments',checklist_ids=[c['id'] for c in checks]))
+                     planning_duration_minutes=duration,duration_basis='approved:catalog-segments',checklist_ids=[c['id'] for c in checks],
+                     **(dict(checklist_metadata=check_metadata) if check_metadata else {})))
             bindings=[]
             for asset in assets:bindings.append(v.repo.add('rule_equipment',site_id=site,system_id=system,maintenance_rule_id=rule.maintenance_rule_id,
                 equipment_id=UUID(asset['equipment_id']),valid_from=root.earliest_date,valid_to=root.latest_date+timedelta(days=root.source_slot=='night')))
@@ -276,6 +285,8 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
             notifications.append(dict(site_id=site,user_id=UUID(worker_id),work_order_id=task_id,event_key=f'{task_id}:1:assigned',message='Вам назначено ТО'))
         created.append(dict(site=site,pub=publication_id,item=item['item_id'],task=task_id,root=item['occurrence_id'],segments=json.dumps(item['segment_ids'])))
     v.session.flush()
+    from .task_instructions import freeze_published
+    freeze_published(v, [row["task"] for row in created])
     v.session.execute(text('INSERT INTO published_catalog_tasks(site_id,publication_id,item_id,work_order_id,occurrence_id,segment_ids) VALUES (:site,:pub,:item,:task,:root,CAST(:segments AS jsonb))'),created)
     if notifications:v.session.execute(insert(v.models['maintenance_notifications'].__table__).on_conflict_do_nothing(index_elements=['site_id','user_id','event_key']),notifications)
     return len(created)

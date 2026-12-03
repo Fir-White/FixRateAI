@@ -1,5 +1,5 @@
 import type { EquipmentBundle, TaskBundle, ComparisonBundle } from "./maintenance.demo";
-import type { Equipment, MaintenanceTask, CalendarOccurrence, CalendarPreview, ComparisonRun, PhotoReview, AssignmentContext, CrewSelection, CrewAssignmentCommand, PlanningRun } from "@/shared/types/domain";
+import type { Equipment, MaintenanceTask, CalendarOccurrence, CalendarPreview, ComparisonRun, PhotoReadiness, PhotoReview, AssignmentContext, CrewSelection, CrewAssignmentCommand, PlanningRun } from "@/shared/types/domain";
 import { request, DEMO_MODE } from "./request";
 export type { EquipmentBundle, TaskBundle, ComparisonBundle } from "./maintenance.demo";
 
@@ -32,6 +32,19 @@ export interface PhotoReviewOptions {
   provider?: string;
   model?: string;
   api_key?: string;
+}
+
+export interface DraftPhotoAdvice {
+  scope: "draft_advice";
+  taskId: string;
+  taskRevision: number;
+  executionId: string;
+  photoId: string;
+  status: PhotoReview["status"];
+  observation: string | null;
+  limitations: string[];
+  modelRef: string | null;
+  errorCode: string | null;
 }
 
 const base = "/api/v1/maintenance";
@@ -79,6 +92,13 @@ export const maintenanceApi = {
   cancel: (taskId:string,revision:number,reason:string) => request<TaskBundle>(`${base}/tasks/${id(taskId)}/cancel`,{method:"POST",body:JSON.stringify({expected_revision:revision,reason})}),
   saveReport: (taskId: string, revision: number, narrative: string, answers: Record<string, string | null>, protocol?:{actual:import("@/shared/types/domain").ActualExecution|null;readings:import("@/shared/types/domain").Reading[]}) => request<TaskBundle>(`${base}/tasks/${id(taskId)}/report`, {method: "PUT", body: JSON.stringify({expected_revision: revision, narrative, answers,...(protocol?{actual:protocol.actual?Object.fromEntries(Object.entries(protocol.actual).map(([k,v])=>[k,v||null])):null,readings:protocol.readings.filter(r=>r.value!==""&&r.measured_at!=="")}:{} )})}),
   submit: (taskId: string, revision: number) => request<TaskBundle>(`${base}/tasks/${id(taskId)}/submit`, {method: "POST", body: JSON.stringify({expected_revision: revision})}),
+  photoReadiness: (taskId: string, revision: number, executionId: string) =>
+    request<PhotoReadiness>(`/api/v1/assistant/workspace/tasks/${id(taskId)}/acceptance-evidence?expected_revision=${revision}&execution_id=${id(executionId)}`),
+  draftPhotoAdvice: (taskId: string, revision: number, executionId: string, photoId: string) =>
+    request<DraftPhotoAdvice>(`${base}/tasks/${id(taskId)}/draft-photo-advice`, {
+      method: "POST",
+      body: JSON.stringify({expected_revision: revision, execution_id: executionId, photo_id: photoId}),
+    }, {readOnly: true}),
   review: (taskId: string, revision: number, executionId: string, verdict: "accepted" | "rejected", reason: string, evidence?:{reviewed_ai_result_id?:string;additional_evidence_refs:string[]}) => request<TaskBundle>(`${base}/tasks/${id(taskId)}/review`, {method: "POST", body: JSON.stringify({expected_revision: revision, execution_id: executionId, verdict, reason,...evidence})}),
   forecast: (taskId: string, revision: number) => request<ComparisonBundle>(`${base}/tasks/${id(taskId)}/forecast`, {method: "POST", body: JSON.stringify({expected_revision: revision})}),
   getAiModels: () => request<AiModelsResponse>(`${base}/ai/models`),

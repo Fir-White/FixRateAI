@@ -13,11 +13,12 @@ import json
 from fastapi import Depends, HTTPException, UploadFile, File, Form
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, AwareDatetime, model_validator
-from sqlalchemy import select, text, delete, update
+from sqlalchemy import select, text, delete, update, or_
 from sqlalchemy.dialects.postgresql import insert
 from app.db.session import service_transaction
 from app.security.sessions import Principal, has_role
 from app.security.permissions import permission_profile, permits
+from .instruction_rag import ENTITY_TYPE as INSTRUCTION_EVENT
 
 PREFIX='/api/v1/maintenance'
 
@@ -73,8 +74,25 @@ def notify_event(v,order,event,roles):
             work_order_id=order.work_order_id,event_key=f'{order.work_order_id}:{order.revision}:{event}',
             message={'overdue':'Просрочено ТО','assigned':'Вам назначено ТО','rescheduled':'Изменено время назначенного ТО','rework':'Отчёт возвращён на доработку',
                       'submitted':'Фотоотчёт ожидает приёмки','accepted':'Работа принята',
-                      'order_updated':'Обновлены плановые данные назначенного ТО'}.get(event,event))
-            .on_conflict_do_nothing(index_elements=['site_id','user_id','event_key']))
+                       'order_updated':'Обновлены плановые данные назначенного ТО',
+                       'instructions_changed':'Изменены инструкции назначенного ТО'}.get(event,event))
+             .on_conflict_do_nothing(index_elements=['site_id','user_id','event_key']))
+
+
+def notification_scope(v):
+    from .component_replacement_reminders import NOTICE_PREFIX
+
+    table = v.models["maintenance_notifications"]
+    site_id, user_id = v.principal.site_id, v.principal.user_id
+    visible = table.event_key.not_like(f"{NOTICE_PREFIX}%")
+    if v.principal.role == "chief_engineer":
+        members, users, sites = (v.models[key] for key in ("site_memberships", "users", "sites"))
+        still_chief = select(1).select_from(members).join(users, users.user_id == members.user_id).join(
+            sites, sites.site_id == members.site_id,
+        ).where(members.site_id == site_id, members.user_id == user_id, members.role == "chief_engineer",
+                members.is_active, users.is_active, sites.is_active).exists()
+        visible = or_(visible, still_chief)
+    return table, (table.site_id == site_id, table.user_id == user_id, visible)
 
 
 def validate_execution(v,order,report,payload,submitting=False):
@@ -230,8 +248,9 @@ def register_analyst_routes(app,views,photo_path,editable):
                    change_type,payload,status,created_at,published_at
             FROM source_revision_events
             WHERE site_id=:site AND status=:status
+              AND entity_type<>:instruction
             ORDER BY created_at,event_id
-        """), {'site': v.principal.site_id, 'status': status}).mappings().all()
+        """), {'site': v.principal.site_id, 'status': status, 'instruction': INSTRUCTION_EVENT}).mappings().all()
         return [dict(row) for row in rows]
 
     @app.get(PREFIX+'/source/search')
@@ -261,8 +280,9 @@ def register_analyst_routes(app,views,photo_path,editable):
             SELECT event_id,site_id,source_sha256,source_revision,entity_type
             FROM source_revision_events
             WHERE site_id=:site AND event_id=:event AND status='pending'
+              AND entity_type<>:instruction
             FOR UPDATE
-        """), {'site': v.principal.site_id, 'event': event_id}).mappings().first()
+        """), {'site': v.principal.site_id, 'event': event_id, 'instruction': INSTRUCTION_EVENT}).mappings().first()
         if event is None:
             raise HTTPException(404, 'Событие не найдено или уже обработано')
         from .source_revision_worker import publish_event
@@ -277,20 +297,23 @@ def register_analyst_routes(app,views,photo_path,editable):
         return json.loads((Path(__file__).resolve().parents[1]/'data/checklist_catalog.json').read_text(encoding='utf-8'))
 
     @app.get(PREFIX+'/notifications')
-    def inbox(v=Depends(views)):
-        notifications = v.models['maintenance_notifications']
-        rows = v.session.scalars(select(notifications).where(
-            notifications.site_id == v.principal.site_id, notifications.user_id == v.principal.user_id,
-        ).order_by(notifications.created_at.desc()).limit(100)).all()
+    def inbox(response: Response, v=Depends(views)):
+        from .task_instructions import PROPOSAL_NOTICE_PREFIX
+        response.headers["Cache-Control"] = "private, no-store"
+        notifications, scope = notification_scope(v)
+        rows = v.session.scalars(select(notifications).where(*scope)
+            .order_by(notifications.created_at.desc()).limit(100)).all()
         return [dict(id=str(n.notification_id),message=n.message,taskId=str(n.work_order_id) if n.work_order_id else None,
-                     createdAt=n.created_at,readAt=n.read_at) for n in rows]
+                     createdAt=n.created_at,readAt=n.read_at, **(
+                         {"instructionProposalId": n.event_key.removeprefix(PROPOSAL_NOTICE_PREFIX)}
+                         if n.event_key.startswith(PROPOSAL_NOTICE_PREFIX) else {}
+                     )) for n in rows]
 
     @app.post(PREFIX+'/notifications/read-all')
     def read_all_notifications(v=Depends(views)):
-        notifications = v.models['maintenance_notifications']
+        notifications, scope = notification_scope(v)
         result = v.session.execute(update(notifications).where(
-            notifications.site_id == v.principal.site_id,
-            notifications.user_id == v.principal.user_id,
+            *scope,
             notifications.read_at.is_(None),
         ).values(read_at=datetime.now(timezone.utc)))
         v.session.commit()
@@ -298,23 +321,29 @@ def register_analyst_routes(app,views,photo_path,editable):
 
     @app.post(PREFIX+'/notifications/clear')
     def clear_notifications(v=Depends(views)):
-        notifications = v.models['maintenance_notifications']
-        result = v.session.execute(delete(notifications).where(
-            notifications.site_id == v.principal.site_id,
-            notifications.user_id == v.principal.user_id,
-        ))
+        notifications, scope = notification_scope(v)
+        result = v.session.execute(delete(notifications).where(*scope))
         v.session.commit()
         return {'cleared': True, 'count': result.rowcount}
 
     @app.post(PREFIX+'/notifications/{identity}/delete')
     def delete_notification(identity:UUID,v=Depends(views)):
-        row=v.one('maintenance_notifications',notification_id=identity,user_id=v.principal.user_id)
-        v.session.delete(row);v.session.commit();return {'deleted':True}
+        notifications, scope = notification_scope(v)
+        result = v.session.execute(delete(notifications).where(*scope, notifications.notification_id == identity))
+        if not result.rowcount:
+            raise HTTPException(404, "Ресурс не найден")
+        v.session.commit()
+        return {'deleted': True}
 
     @app.post(PREFIX+'/notifications/{identity}/read')
     def read_notification(identity:UUID,v=Depends(views)):
-        row=v.one('maintenance_notifications',notification_id=identity,user_id=v.principal.user_id)
-        row.read_at=datetime.now(timezone.utc);v.session.commit();return {'read':True}
+        notifications, scope = notification_scope(v)
+        result = v.session.execute(update(notifications).where(*scope, notifications.notification_id == identity)
+                                   .values(read_at=datetime.now(timezone.utc)))
+        if not result.rowcount:
+            raise HTTPException(404, "Ресурс не найден")
+        v.session.commit()
+        return {'read': True}
 
     @app.post(PREFIX+'/tasks/{task_id}/late-authorization')
     def late_authorization(task_id:UUID,payload:Reason,v=Depends(views)):

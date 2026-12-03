@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from app.assistant.task_execution import missing_report
 from app.security.permissions import permission_profile
-from app.storage import safe_storage_path
+from .photo_evidence import file_available, photo_requirements
 
 
 def inspect(views, task_id, revision, execution_id, storage_root):
@@ -21,13 +21,14 @@ def inspect(views, task_id, revision, execution_id, storage_root):
     material = report or dict(checklist=checklist, photos=[], actual={}, readings=[], acts=[])
     proof_files = views.rows('evidence_files', work_report_id=execution_id) if execution_id else []
     absent = {str(item.evidence_file_id) for item in proof_files
-              if not safe_storage_path(storage_root, item.storage_key).is_file()}
+              if not file_available(storage_root, item.storage_key)}
     material = {**material, 'photos': [p for p in material['photos'] if p['id'] not in absent],
                 'acts': [p for p in material['acts'] if p['id'] not in absent]}
-    gaps = missing_report({**task, 'actualRequired': bundle['actualRequired']}, material)
+    requirements, photo_gaps = photo_requirements(
+        checklist, (photo for photo in proof_files if str(photo.evidence_file_id) not in absent), task['equipmentIds'])
+    gaps = missing_report({**task, 'actualRequired': bundle['actualRequired']}, material, photo_gaps=photo_gaps)
     if report is None:
         gaps.insert(0, 'Фактический отчёт отсутствует')
-    gaps.extend(f'Файл {identity} зарегистрирован, но отсутствует в хранилище' for identity in sorted(absent))
 
     assignees = task['assignees']
     reports = sorted(views.rows('work_reports', work_order_id=task_id), key=lambda item: item.revision_no)
@@ -71,7 +72,8 @@ def inspect(views, task_id, revision, execution_id, storage_root):
                 submitted_at=report['submittedAt'] if report else None,
                 checklist=checklist, photos=[dict(id=p['id'], phase=p['phase'], view=p['viewKey'],
                                                checklist_item_id=p['checklistItemId']) for p in material['photos']],
-                missing_materials=gaps, acceptance_blocks=acceptance,
+                 missing_materials=gaps, acceptance_blocks=acceptance, photo_requirements=requirements, photo_issues=photo_gaps,
+                 unavailable_file_ids=sorted(absent),
                 saved_photo_analysis=bundle['photoAnalysisStatus'],
                 photo_classification=(bundle['review'] or {}).get('classification'),
                 ready=not gaps and not acceptance,linked_equipment=linked_equipment,assignees=assignees,

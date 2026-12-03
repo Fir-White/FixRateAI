@@ -54,6 +54,16 @@ it("shows a photo-analysis error when the engineer may analyze but cannot review
   expect(maintenanceApi.review).not.toHaveBeenCalled();
 });
 
+it("shows an explicit photo exemption instead of the retained legacy flag", async () => {
+  const data = bundle(["review"]);
+  data.execution!.checklist = [{ id:"point",text:"Осмотреть корпус",answerKind:"boolean",unit:null,required:true,
+    visualVerifiability:"visible",photoRequired:true,photoPolicy:{before:0,after:0},answer:"done" }];
+  const user = userEvent.setup();
+  setup(data);
+  await user.click(await screen.findByRole("button",{name:"Факты и документы"}));
+  expect(within(screen.getByRole("dialog")).getByText("Фото не требуются")).toBeVisible();
+});
+
 it("passes the provider, model and session key selected by the engineer to retry", async () => {
   const user = userEvent.setup();
   vi.mocked(maintenanceApi.photoReview).mockResolvedValue({ ...failedReview, status: "completed", elapsedMs: 1430 });

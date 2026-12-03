@@ -1136,7 +1136,13 @@ class DummyViews:
 
 
 class TestAuthenticatedBackendRAGRoute:
-    """Verifies that the server-authenticated FastAPI endpoint enforces Principal site and role."""
+    """Verify frozen corpus ACL and refusal in the endpoint without a site library."""
+
+    @pytest.fixture(autouse=True)
+    def empty_instruction_projection(self, monkeypatch):
+        from app.integration import instruction_rag
+
+        monkeypatch.setattr(instruction_rag, "instruction_chunks", lambda *_: [])
 
     def test_authenticated_endpoint_enforces_executor_role_denial(self):
         from fastapi.testclient import TestClient

@@ -1,6 +1,8 @@
 """Actor/site/role scoped preference and an immutable per-turn provider snapshot."""
 import os
 from dataclasses import replace
+from hashlib import sha256
+import json
 from fastapi import HTTPException
 from sqlalchemy import text
 from ml_service.app.providers.aitunnel import AITunnelConfig
@@ -52,3 +54,7 @@ def save(session,principal,selection,expected_revision):
 
 def snapshot(preference):
     return {**preference['selection'],'preference_revision':preference['revision']} if preference['selection'] else None
+
+
+def selection_token(preference):
+    return sha256(json.dumps([preference['revision'], preference['selection']], sort_keys=True).encode()).hexdigest()

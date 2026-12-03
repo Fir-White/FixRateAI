@@ -7,7 +7,9 @@ import {Callout} from '@/shared/ui/Callout';
 import {Icon} from '@/shared/ui/Icon';
 import {OrderTablePreview} from '@/shared/ui/OrderTablePreview';
 import type {WorksheetPreview} from '@/shared/api/orderTable';
+import type {WorkbookInstructionPreview,WorkbookOperationPreview} from '@/shared/api/workbooks';
 import {notifyOtherTabs} from '@/shared/session/SessionContext';
+import {InstructionXlsxDiff} from '../instructions/InstructionXlsxDiff';
 import {attachmentUrl,ChatPhoto} from './ChatPhoto';
 import './action-card.css';
 const labels:Record<string,string>={role:'Роль',user_id:'Сотрудник',is_active:'Доступ активен',file:'Файл',photo:'Фотография',payload:'Показание и основание',email:'Новый email',site_id:'Здание',preview_token:'Контроль предпросмотра',name:'Название',asset_code:'Инвентарный код',location:'Расположение',status:'Состояние',reason:'Причина',title:'Название плана',expected_revision:'Исходная версия',system_id:'Система',equipment_type_id:'Тип оборудования',equipment_id:'Оборудование',task_id:'Задание',identity:'План',serial_number:'Серийный номер',commissioned_on:'Дата ввода',start_at:'Начало',end_at:'Окончание',start_local:'Начало (время объекта)',end_local:'Окончание (время объекта)',executor_ids:'Исполнители',worker_ids:'Исполнители',comparability_confirmed:'Сопоставимость фото подтверждена',locked:'Закрепить',unlock:'Разрешить снятие закрепления',narrative:'Описание выполнения',verdict:'Решение',policy:'Условия расчёта',input:'Исходные данные',answers:'Ответы чек-листа',readings:'Показания',actual:'Фактическое выполнение',parent_equipment_id:'Родительское оборудование',properties:'Свойства',data_origin:'Происхождение',idempotency_key:'Ключ защиты от повтора'};
@@ -80,9 +82,20 @@ function protectedResource(data:unknown):{url:string;title:string}|null{
   }catch{return null;}
   return {url,title:typeof title==='string'&&title.trim()?title.trim().slice(0,200):'Открыть защищённый просмотр'};
 }
+function instructionDraftPath(action:ChatAction):string|null{
+  if(!['instruction_generate','workbook_instruction_apply'].includes(action.tool_name)||
+    action.status!=='succeeded'||action.result?.verification?.status!=='confirmed')return null;
+  const row=action.result.data as {document_id?:unknown;revision?:unknown;equipment_id?:unknown;operation_id?:unknown;operation_ids?:unknown}|undefined;
+  const operation=row?.operation_id ?? (Array.isArray(row?.operation_ids)?row.operation_ids[0]:null);
+  if(typeof row?.document_id!=='string'||typeof row.equipment_id!=='string'||typeof operation!=='string'||
+    typeof row.revision!=='number'||!Number.isSafeInteger(row.revision)||row.revision<1)return null;
+  return `/settings/equipment?${new URLSearchParams({
+    equipment:row.equipment_id,instruction_operation:operation,instruction:row.document_id,instruction_revision:String(row.revision),
+  })}`;
+}
 export const ActionCard=memo(function ActionCard({action:original,title,onChanged,attachments=[],timezone}:{action:ChatAction;title:string;onChanged:()=>void;attachments?:ChatAttachment[];timezone?:string}){
   const [resolved,setResolved]=useState<ChatAction|null>(null);
-  const phase=(status:ChatAction['status'])=>status==='proposed'?0:status==='executing'?1:2;
+  const phase=(status:ChatAction['status'])=>status==='proposed'?0:status==='executing'?1:status==='uncertain'?2:3;
   const action=resolved?.action_id===original.action_id&&phase(resolved.status)>phase(original.status)?resolved:original;
   const reportPhotos=action.tool_name==='report_attach_and_submit'&&!action.secret_fields?.length;
   const bindings=action.arguments.body?.photos;
@@ -97,13 +110,21 @@ export const ActionCard=memo(function ActionCard({action:original,title,onChange
   const expired=Date.parse(action.expires_at)<Date.now();
   const before=action.before_snapshot?.preview;
   const isAssignment=action.tool_name==='task_assign';
+  const isInstructionGeneration=action.tool_name==='instruction_generate';
+  const instructionPath=instructionDraftPath(action);
+  const isInstructionXlsx=action.tool_name==='workbook_instruction_apply';
+  const isOperationXlsx=action.tool_name==='workbook_operation_apply';
+  const operationChange=isOperationXlsx?(before as WorkbookOperationPreview|undefined)?.instructions:undefined;
+  const instructionDiff=operationChange?{instructions:operationChange}:
+    isInstructionXlsx?(before as WorkbookInstructionPreview|undefined)?.changes:undefined;
   const assignment=isAssignment?action.before_snapshot?.assignment:undefined;
   const assignmentBody=isAssignment?action.arguments.body:undefined;
   const assignmentTime=isAssignment?assignmentWindow(assignmentBody,assignment?.timezone??timezone):null;
   const assignmentReason=typeof assignmentBody?.reason==='string'?assignmentBody.reason:null;
   const worksheet=['order_table_apply','workbook_order_apply'].includes(action.tool_name)?before as WorksheetPreview|undefined:null;
   const move=worksheet?.requires_assigned_confirmation===true;
-  const fields=isAssignment?[]:Object.entries({...action.arguments.path,...action.arguments.query,...action.arguments.body}).filter(([k,v])=>!action.secret_fields?.includes(k)&&k!=='idempotency_key'&&!technicalFields.has(k)&&
+  const fields=isAssignment||isInstructionGeneration?[]:Object.entries({...action.arguments.path,...action.arguments.query,...action.arguments.body}).filter(([k,v])=>!action.secret_fields?.includes(k)&&k!=='idempotency_key'&&!technicalFields.has(k)&&
+    !((isInstructionXlsx||isOperationXlsx)&&k!=='reason')&&
     !(executorActions.has(action.tool_name)&&['task_id','expected_revision'].includes(k))&&
     !(worksheet&&['changes','preview_digest','confirm_assigned'].includes(k))&&
     !(reportPhotos&&['execution_id','photos'].includes(k))&&v!==null&&v!==undefined&&!(typeof v==='object'&&Object.keys(v).length===0));
@@ -112,12 +133,17 @@ export const ActionCard=memo(function ActionCard({action:original,title,onChange
   const resultData=action.result?.data as {task?:{id?:unknown};submission?:string} | undefined;
   const taskTarget=typeof action.arguments.path?.task_id==='string'?action.arguments.path.task_id:typeof resultData?.task?.id==='string'?resultData.task.id:null;
   const verification=action.result?.verification;
+  const savedOperation=isOperationXlsx&&action.status==='succeeded'&&verification?.status==='confirmed'?
+    action.result?.data as {equipment_id?:unknown;binding_id?:unknown}|undefined:undefined;
+  const operationPath=typeof savedOperation?.equipment_id==='string'&&typeof savedOperation.binding_id==='string'?
+    `/settings/equipment?${new URLSearchParams({equipment:savedOperation.equipment_id,operation_binding:savedOperation.binding_id})}`:null;
   const resource=action.status==='succeeded'?protectedResource(action.result?.data):null;
   const summaryRows=action.status==='succeeded'&&!reportPhotos?resultSummaryRows(action.result?.data):[];
   const stateLabel=action.status==='succeeded'&&verification?
     verification.status!=='confirmed'?'Действие завершилось. Результат требует проверки':
       reportPhotos&&resultData?.submission==='draft_incomplete'?'Отчёт не отправлен':
-      reportPhotos&&resultData?.submission==='submitted'?'Отчёт на проверке':'Выполнено и проверено':
+      reportPhotos&&resultData?.submission==='submitted'?'Отчёт на проверке':
+      isInstructionGeneration||isInstructionXlsx?'Черновик сохранён':'Выполнено и проверено':
     action.status==='proposed'&&expired?'Срок подтверждения истёк':states[action.status];
   const tone=action.status==='failed'?'danger':action.status==='stale'||action.status==='uncertain'||action.status==='proposed'&&expired||
     action.status==='succeeded'&&verification&&verification.status!=='confirmed'?'warning':
@@ -153,12 +179,22 @@ export const ActionCard=memo(function ActionCard({action:original,title,onChange
       {previewPhotos.map(({id,title})=><ChatPhoto key={id} url={attachmentUrl(id)} title={title}/>)}
     </div>}
     {worksheet&&<OrderTablePreview items={worksheet.items}/>}
+    {instructionDiff&&<InstructionXlsxDiff changes={instructionDiff}/>}
     {fields.length>0&&<dl className="assistant-action-fields">{fields.map(([key,v])=><div key={key}><dt>{labels[key]??key}</dt><dd>{attachments.find(a=>a.attachment_id===v)?.original_name??value(v)}</dd></div>)}</dl>}
-    {(typeof target==='string'||taskTarget)&&<div className="assistant-action-links">
+    {(typeof target==='string'||taskTarget||instructionPath||operationPath)&&<div className="assistant-action-links">
       {typeof target==='string'&&<Link to={`/equipment/${encodeURIComponent(target)}`}>Открыть оборудование</Link>}
       {taskTarget&&<Link to={`${executorActions.has(action.tool_name)?'/executor':''}/tasks/${encodeURIComponent(taskTarget)}`}>Открыть задание</Link>}
+      {instructionPath&&<Link to={instructionPath}>Открыть черновик инструкции</Link>}
+      {operationPath&&<Link to={operationPath}>Открыть версию регламента</Link>}
     </div>}
-    {action.status==='uncertain'&&<Callout tone="warning">Ответ после выполнения потерян. Проверьте состояние в системе перед новой командой. Повторное подтверждение не запустит действие ещё раз.</Callout>}
+    {action.status==='uncertain'&&<Callout tone="warning">
+      Ответ после выполнения потерян. Проверьте состояние в системе перед новой командой. Повторное подтверждение не запустит действие ещё раз.
+       {(isInstructionGeneration||isOperationXlsx)&&<div className="mt-2">
+         <Button variant="secondary" disabled={busy} onClick={()=>void run(true)}>
+           {busy?'Проверяем запись…':isOperationXlsx?'Проверить, сохранилась ли версия':'Проверить, сохранился ли черновик'}
+        </Button>
+      </div>}
+    </Callout>}
     {action.result?.message&&<p className="text-sm whitespace-pre-wrap">{action.result.message}</p>}
     {resource&&<a className="assistant-resource" href={resource.url} target="_blank" rel="noopener noreferrer">{resource.title}<span className="block text-xs text-muted">Защищённый просмотр · доступ проверяется при открытии</span></a>}
     {summaryRows.length>0&&<dl className="space-y-2 rounded-xl border border-line/70 bg-surface-elevated/40 p-3 text-sm">{summaryRows.map(([k,v])=><div key={k} className="grid min-w-0 gap-1 sm:grid-cols-[160px_minmax(0,1fr)]"><dt className="text-muted">{k}</dt><dd className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{v}</dd></div>)}</dl>}
@@ -166,7 +202,7 @@ export const ActionCard=memo(function ActionCard({action:original,title,onChange
       <summary>Технические детали</summary>
       <div>
         {Object.keys(action.arguments).length>0&&<><h4>Все параметры команды</h4><pre>{JSON.stringify(action.arguments,null,2)}</pre></>}
-        {!worksheet&&before!=null&&<><h4>Данные до изменения</h4><pre>{JSON.stringify(before,null,2)}</pre></>}
+         {!worksheet&&!instructionDiff&&before!=null&&<><h4>Данные до изменения</h4><pre>{JSON.stringify(before,null,2)}</pre></>}
         {assignment&&action.explanation&&<><h4>Текст предложения</h4><p className="whitespace-pre-wrap">{action.explanation}</p></>}
         {action.result?.data!==undefined&&<><h4>Результат действия</h4><pre>{JSON.stringify(action.result.data,null,2)}</pre></>}
       </div>

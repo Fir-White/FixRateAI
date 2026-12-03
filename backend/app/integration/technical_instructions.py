@@ -1,4 +1,5 @@
 """Technological instruction drafts, immutable revision content and source bytes."""
+from contextlib import nullcontext
 from dataclasses import asdict
 from hashlib import sha256
 import json
@@ -7,20 +8,23 @@ import re
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from fastapi import Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
+from fastapi import Depends, File, Form, HTTPException, Path, Query, Request, Response, UploadFile
 from pydantic import ValidationError
 from sqlalchemy import text
 
 from app.instruction_files import MAX_INSTRUCTION_BYTES, InstructionFileError, extract_instruction
 from app.schemas.technical_instructions import (
-    InstructionApproval, InstructionCreate, InstructionDetails, InstructionPage, InstructionRevision, InstructionUpload,
+    InstructionApproval, InstructionCreate, InstructionDetails, InstructionGenerate, InstructionPage, InstructionRevision,
+    InstructionUpload,
 )
+from .instruction_rag import LIBRARY_ROLES, enqueue_instruction
 from .management import PREFIX, _audit, _edit, _guard
 
 BASE = PREFIX + "/technical-instructions"
 REVISION = BASE + "/{document_id}/revisions/{revision}"
 MANAGE = "manage_instructions"
 CACHE = {"Cache-Control": "private, no-store"}
+GENERATED_GAP = "Уточнить у инженера: нет подтверждённых сведений для этого раздела."
 SUMMARY = """r.document_id,r.revision,r.title,r.description,r.document_type,r.equipment_id,
     r.model,r.manufacturer,r.edition_label,r.effective_from,r.source_ref,r.status,r.extraction_error,
     coalesce(r.original_name,origin.original_name) AS original_name,
@@ -93,23 +97,29 @@ def _extract(filename, blob, *, retain_original):
         return dict(title=None, parts=[], warnings=[], extraction_error=str(exc))
 
 
-def _persist(v, command, document_id=None, *, file=None):
+def document_key(v, request_id):
+    return uuid5(NAMESPACE_URL, f"fixrate:instruction:{v.principal.site_id}:{v.principal.user_id}:{request_id}")
+
+
+def _persist(v, command, document_id=None, *, file=None, generation=None, workbook_source=None, _locked=False):
     expected = getattr(command, "expected_revision", None)
     actor = v.principal.user_id
     create = document_id is None
     if create:
-        document_id = uuid5(NAMESPACE_URL, f"fixrate:instruction:{v.principal.site_id}:{actor}:{command.request_id}")
+        document_id = document_key(v, command.request_id)
     name, blob = file if file else (None, None)
     digest = sha256(blob).hexdigest() if blob is not None else None
-    fingerprint = sha256(json.dumps(
+    fingerprint = (generation or workbook_source)["request_hash"] if generation or workbook_source else sha256(json.dumps(
         [command.model_dump(mode="json", exclude={"request_id"}), name, digest],
         sort_keys=True, ensure_ascii=False,
     ).encode()).hexdigest()
     content = getattr(command, "content", None)
     extracted = (_extract(name, blob, retain_original=True) if file
                  else _extract("instruction.txt", content.encode(), retain_original=False) if content else None)
+    if generation:
+        extracted["warnings"].append("Проект подготовлен ИИ. Сверьте исходные документы и уточните незаполненные требования перед утверждением.")
 
-    with _edit(v, roles=("chief_engineer",), exact_roles=True, permission=MANAGE):
+    with (nullcontext() if _locked else _edit(v, roles=("chief_engineer",), exact_roles=True, permission=MANAGE)):
         latest = _lock_document(v, document_id, create=create)
         previous = v.session.execute(text("""
             SELECT request_hash,revision FROM technical_instruction_revisions
@@ -154,8 +164,11 @@ def _persist(v, command, document_id=None, *, file=None):
             INSERT INTO technical_instruction_operations(site_id,document_id,revision,operation_id)
             SELECT :site,:document,:revision,id FROM unnest(CAST(:operations AS uuid[])) AS ids(id)
         """), _params(v, document_id, revision=revision, operations=command.operation_ids))
-        _audit(v, "technical_instruction_documents", document_id, "upload" if file else "save_draft",
-               {"revision": revision, "operation_ids": [str(key) for key in command.operation_ids], "original_sha256": digest})
+        _audit(v, "technical_instruction_documents", document_id,
+               "generate_draft" if generation else "xlsx_draft" if workbook_source else "upload" if file else "save_draft",
+               {"revision": revision, "operation_ids": [str(key) for key in command.operation_ids], "original_sha256": digest,
+                **({"generation": generation["provenance"]} if generation else {}),
+                **({"workbook": workbook_source["provenance"]} if workbook_source else {})})
         return _read(v, document_id, revision), True
 
 
@@ -170,12 +183,17 @@ def _approve(v, document_id, expected):
             raise HTTPException(409, "Утвердить можно только черновик.")
         if not current["parts"] or current["extraction_error"]:
             raise HTTPException(422, "Отредактируйте текст инструкции перед утверждением.")
+        if all(part["text"] == GENERATED_GAP for part in current["parts"]):
+            raise HTTPException(422, "Заполните проект инструкции проверенными сведениями перед утверждением.")
+        from .task_instructions import instruction_lock
+        instruction_lock(v, write=True)
         v.session.execute(text("""
             UPDATE technical_instruction_revisions
             SET status='approved',approved_by=:actor,approved_at=now(),
                 effective_from=coalesce(effective_from,CAST(now() AT TIME ZONE :timezone AS date))
             WHERE site_id=:site AND document_id=:document AND revision=:revision
         """), _params(v, document_id, revision=expected, actor=v.principal.user_id, timezone=v.principal.timezone))
+        enqueue_instruction(v, document_id, expected)
         _audit(v, "technical_instruction_documents", document_id, "approve", {"revision": expected})
         return _read(v, document_id, expected)
 
@@ -187,6 +205,8 @@ def _archive(v, document_id, revision, expected):
         row = _read(v, document_id, revision)
         if row["status"] == "archived":
             return row
+        from .task_instructions import instruction_lock
+        instruction_lock(v, write=True)
         v.session.execute(text("""
             UPDATE technical_instruction_revisions SET status='archived'
             WHERE site_id=:site AND document_id=:document AND revision=:revision
@@ -199,7 +219,7 @@ def register_routes(app, views):
     @app.get(BASE, response_model=InstructionPage)
     def list_documents(response: Response, operation_id: UUID | None = None,
                        offset: int = Query(default=0, ge=0, le=1_000_000), v=Depends(views)):
-        _guard(v, "chief_engineer", "engineer", exact=True)
+        _guard(v, *LIBRARY_ROLES, exact=True)
         response.headers.update(CACHE)
         rows = v.session.execute(text(f"""
             SELECT {SUMMARY} FROM (
@@ -219,6 +239,14 @@ def register_routes(app, views):
     def create_document(command: InstructionCreate, response: Response, v=Depends(views)):
         _guard(v, "chief_engineer", permission=MANAGE, exact=True)
         result, created = _persist(v, command)
+        response.headers.update(CACHE)
+        response.status_code = 201 if created else 200
+        return result
+
+    @app.post(BASE + "/generate", response_model=InstructionDetails, status_code=201)
+    def generate_document(command: InstructionGenerate, request: Request, response: Response, v=Depends(views)):
+        from .instruction_generator import generate
+        result, created = generate(v, command, request)
         response.headers.update(CACHE)
         response.status_code = 201 if created else 200
         return result
@@ -248,7 +276,7 @@ def register_routes(app, views):
     @app.get(BASE + "/{document_id}/revisions", response_model=InstructionPage)
     def list_revisions(document_id: UUID, response: Response,
                        offset: int = Query(default=0, ge=0, le=1_000_000), v=Depends(views)):
-        _guard(v, "chief_engineer", "engineer", exact=True)
+        _guard(v, *LIBRARY_ROLES, exact=True)
         response.headers.update(CACHE)
         rows = v.session.execute(text(f"""
             SELECT {SUMMARY} FROM technical_instruction_revisions r {ORIGIN}
@@ -268,13 +296,13 @@ def register_routes(app, views):
 
     @app.get(REVISION, response_model=InstructionDetails)
     def get_revision(document_id: UUID, response: Response, revision: int = Path(ge=1), v=Depends(views)):
-        _guard(v, "chief_engineer", "engineer", exact=True)
+        _guard(v, *LIBRARY_ROLES, exact=True)
         response.headers.update(CACHE)
         return _read(v, document_id, revision)
 
     @app.get(REVISION + "/original")
     def download_original(document_id: UUID, revision: int = Path(ge=1), v=Depends(views)):
-        _guard(v, "chief_engineer", "engineer", exact=True)
+        _guard(v, *LIBRARY_ROLES, exact=True)
         row = _read(v, document_id, revision, original=True)
         if row["content"] is None:
             raise _not_found()

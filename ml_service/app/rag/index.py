@@ -4,6 +4,8 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
+from collections.abc import Iterable
+from itertools import chain
 from typing import Any
 
 from .extractor import normalize_search_text
@@ -171,7 +173,7 @@ class RAGIndex:
         self.latest_revisions.pop(doc_id, None)
         return True
 
-    def retrieve(self, query: RetrievalQuery) -> RetrievalResult:
+    def retrieve(self, query: RetrievalQuery, *, additional_chunks: Iterable[Chunk] = ()) -> RetrievalResult:
         """Executes full-text / lexical retrieval with synonym expansions, ACL checks, and anti-hallucination."""
         # 1. Prompt Injection Defense on input
         is_safe, safety_err = PromptInjectionDefense.check_query_safety(query.query)
@@ -211,8 +213,9 @@ class RAGIndex:
         has_unapproved_equipment = any(s in UNAPPROVED_EQUIPMENT_STEMS for s in q_stems)
         has_cabinet_intent = any(s in CONTROL_CABINET_STEMS for s in q_stems)
 
-        if has_unapproved_equipment and not has_cabinet_intent:
-            return AntiHallucinationGuardrail.evaluate(query, [])
+        # The frozen corpus doesn't cover these categories. Explicitly approved
+        # site instructions may cover them and pass the same ACL and ranking.
+        base_chunks = () if has_unapproved_equipment and not has_cabinet_intent else self.chunks.values()
 
         # 4. Extract foreign or model entity markers (e.g. Wilo, KSB, Danfoss, Grundfos, TRM, etc.)
         raw_entity_markers = re.findall(r"\b[a-zA-Z][a-zA-Z0-9\.\-]+\b", query.query.lower())
@@ -248,7 +251,7 @@ class RAGIndex:
         max_denied_score = 0.0
         max_allowed_score = 0.0
 
-        for cid, chunk in self.chunks.items():
+        for chunk in chain(base_chunks, additional_chunks):
             # Equipment class filter if specified
             if query.equipment_class and chunk.equipment_class and chunk.equipment_class != query.equipment_class:
                 continue
@@ -311,7 +314,7 @@ class RAGIndex:
 
             if stale_request_detected:
                 latest_rev = self.latest_revisions.get(chunk.document_id, chunk.source_revision)
-                registered_revs = self.document_revisions.get(chunk.document_id, set())
+                registered_revs = self.document_revisions.get(chunk.document_id, {chunk.source_revision})
 
                 # If specific revision was requested, verify if it was ever registered
                 if stale_rev_name and stale_rev_name not in registered_revs and not is_stale_chunk:

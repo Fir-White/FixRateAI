@@ -14,6 +14,7 @@ GATES = {
     "manage_instructions": ("chief_engineer",),
     "prepare_catalog": ("chief_engineer", "admin"),
     "edit_source_workbook": ("chief_engineer",),
+    "confirm_task_instructions": ("chief_engineer",),
     "site_access": ("chief_engineer", "admin"),
     "approve_exception": ("chief_engineer",),
 }
@@ -28,11 +29,16 @@ TOOL_PERMISSIONS = {
     **dict.fromkeys(("equipment_create", "equipment_edit", "equipment_retire", "component_install",
                      "component_edit", "component_replace"), "edit_equipment"),
     **dict.fromkeys(("regulation_create", "regulation_edit"), "edit_service"),
-    **dict.fromkeys(("instruction_create", "instruction_upload", "instruction_revise", "instruction_approve", "instruction_archive"),
+    **dict.fromkeys(("instruction_create", "instruction_upload", "instruction_revise", "instruction_approve", "instruction_archive",
+                     "instruction_generate"),
                     "manage_instructions"),
+    **dict.fromkeys(("task_instruction_change_preview", "task_instruction_change_confirm",
+                     "started_instruction_preview", "started_instruction_propose"), "confirm_task_instructions"),
     **dict.fromkeys(("catalog_import_preview", "catalog_import", "catalog_decision"), "prepare_catalog"),
     **dict.fromkeys(("workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
-                     "workbook_issued_orders", "workbook_order_rows", "workbook_order_preview", "workbook_order_apply"),
+                     "workbook_issued_orders", "workbook_order_rows", "workbook_order_preview", "workbook_order_apply",
+                     "instruction_xlsx_export", "workbook_instruction_preview", "workbook_instruction_apply",
+                     "operation_xlsx_export", "workbook_operation_preview", "workbook_operation_apply"),
                     "edit_source_workbook"),
 }
 
@@ -46,7 +52,7 @@ def permission_profile():
 
 def has_role(role, roles, *, exact=False, permission=None):
     """Keep compatibility by default; grant MVP extras only by explicit gate."""
-    if permission == "edit_source_workbook":
+    if permission in ("edit_source_workbook", "confirm_task_instructions"):
         return role in GATES[permission]
     if permission_profile() == "mvp" and role in ENGINEERING_ROLES:
         if permission is not None:

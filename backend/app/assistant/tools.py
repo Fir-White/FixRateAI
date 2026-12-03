@@ -79,6 +79,7 @@ TOOLS=(
  Tool('report_submit','Передать свой отчёт на проверку','POST',P+'/tasks/{task_id}/submit',('executor',),'write',before='task_read'),
  Tool('report_review','Принять отчёт или вернуть с причиной','POST',P+'/tasks/{task_id}/review',('chief_engineer',),'write',before='task_read'),
  Tool('photo_review','Проанализировать сохранённые фотографии отчёта','POST',P+'/tasks/{task_id}/photo-review',('engineer','chief_engineer'),'write',('assistant','photo'),'task_read',optional_secrets=('api_key',)),
+ Tool('draft_photo_advice','Осмотреть один выбранный снимок собственного черновика без изменений','POST',P+'/tasks/{task_id}/draft-photo-advice',('executor',),agents=('assistant',)),
  Tool('forecast_run','Рассчитать и сохранить прогноз задания','POST',P+'/tasks/{task_id}/forecast',OPERATE,'write',before='task_read',optional_secrets=('api_key',)),
  Tool('workforce_read','Команда, смены и квалификации','GET',P+'/management/workforce',(*PLAN,'director')),
  Tool('catalogs_list','Сохранённые Excel-каталоги','GET',P+'/catalog-imports',(*PLAN,'director')),
@@ -414,6 +415,57 @@ async def invoke(app,tool,args,headers):
     return payload
 
 async def preflight(app,tool,args,headers,*,assignment_summary=None):
+    if tool.name in ('started_instruction_propose','started_instruction_confirm'):
+        proposing=tool.name=='started_instruction_propose'
+        target='started_instruction_preview' if proposing else 'started_instruction_proposals'
+        read=next(t for t in TOOLS if t.name==target)
+        query={} if proposing else {'proposal_id':args['path']['proposal_id']}
+        path={'task_id':args['path']['task_id']}
+        preview=await invoke(app,read,validate_arguments(app,read,dict(path=path,query=query)),headers)
+        if not proposing:
+            preview=next(iter(preview['items']), {})
+        body=args['body']
+        eligible=(preview.get('can_apply') and preview.get('preview_digest')==body.get('preview_digest')
+                  if proposing else preview.get('status')=='pending')
+        if not eligible or any(preview.get(key)!=body.get(key) for key in ('expected_revision','execution_id')):
+            raise HTTPException(409,'Предложение, наряд или редакции изменились. Сверьте актуальные данные.')
+        return preview
+    if tool.name=='task_instruction_change_confirm':
+        preview_tool=next(t for t in TOOLS if t.name=='task_instruction_change_preview')
+        preview=await invoke(app,preview_tool,validate_arguments(app,preview_tool,dict(path=args['path'])),headers)
+        body=args['body']
+        if not preview['can_apply'] or any(preview[key]!=body[key] for key in ('expected_revision','preview_digest')):
+            raise HTTPException(409,'Инструкции или наряд изменились. Проверьте новый предпросмотр.')
+        return preview
+    if tool.name in ('workbook_instruction_apply','workbook_operation_apply'):
+        target='workbook_instruction_preview' if tool.name=='workbook_instruction_apply' else 'workbook_operation_preview'
+        preview_tool=next(t for t in TOOLS if t.name==target)
+        body=args['body']
+        preview=await invoke(app,preview_tool,validate_arguments(app,preview_tool,
+            dict(path=args['path'],body={key:body[key] for key in ('reason','effective_from') if key in body})),headers)
+        if preview['preview_digest']!=body['preview_digest']:
+            raise HTTPException(409,'Предпросмотр XLSX устарел. Проверьте книгу снова.')
+        return preview
+    if tool.name=='instruction_generate':
+        body=args['body']
+        path={'equipment_id':body['equipment_id']}
+        equipment_tool=next(t for t in TOOLS if t.name=='equipment_read')
+        rules_tool=next(t for t in TOOLS if t.name=='regulations_read')
+        equipment=await invoke(app,equipment_tool,validate_arguments(app,equipment_tool,dict(path=path)),headers)
+        rules=await invoke(app,rules_tool,validate_arguments(app,rules_tool,
+            dict(path=path,query={'include_effectivity':True})),headers)
+        matching=[r for r in rules if r['operation_id']==body['operation_id'] and r['operation_available']]
+        if not matching:
+            raise HTTPException(422,'Операция недоступна для указанного оборудования.')
+        first=max(matching,key=lambda r:(r['rule_version'],r['binding_id']))
+        preference_tool=next(t for t in TOOLS if t.name=='chat_model_preference')
+        model=await invoke(app,preference_tool,validate_arguments(app,preference_tool,
+            dict(query={'instruction_context':True})),headers)
+        return dict(operation_id=body['operation_id'],operation_title=first['title'],operation_code=first['code'],
+                    equipment_id=body['equipment_id'],equipment_name=equipment['name'],
+                    equipment_code=equipment['asset_code'],equipment_revision=equipment['revision'],
+                    model_selection=model['selection'],model_token=model['selection_token'],
+                    rule_revisions=sorted((r['binding_id'],r['revision'],r['rule_version']) for r in matching))
     if tool.name in ('order_table_apply','workbook_order_apply'):
         body=args['body']
         workbook=tool.name=='workbook_order_apply'

@@ -28,6 +28,7 @@ const legacyPermissions = {
   manage_instructions: ["chief_engineer"],
   prepare_catalog: ["chief_engineer","admin"],
   edit_source_workbook: ["chief_engineer"],
+  confirm_task_instructions: ["chief_engineer"],
   site_access: ["chief_engineer","admin"],
   approve_exception: ["chief_engineer"],
 } satisfies Record<string, Role[]>;

@@ -23,7 +23,7 @@ function TaskDocuments({ taskId, taskRevision }: { taskId: string; taskRevision:
   if (query.status === "error") return <ErrorState description={query.error} action={<Button onClick={() => setRetry(n => n + 1)}>Повторить</Button>}/>;
   return <div className="mt-3 space-y-3">
     {query.data.warning && <Callout tone="warning">{query.data.warning}</Callout>}
-    {query.data.scope === "frozen" && query.data.items.length > 0 && <p className="text-xs text-muted">Редакции на момент начала работы.</p>}
+    {query.data.scope === "frozen" && query.data.items.length > 0 && <p className="text-xs text-muted">Редакции, закреплённые за нарядом.</p>}
     <ul className="space-y-2">{query.data.items.map(item => <li key={item.document_id}>
       <Button variant="ghost" onClick={() => setSelected(previous => previous === item.document_id ? null : item.document_id)}
         aria-expanded={selected === item.document_id}>{item.title} · ред. {item.edition_label || item.revision}</Button>

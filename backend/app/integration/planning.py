@@ -175,7 +175,9 @@ def generate_tasks(v, year, month, key, token, forecaster, *, forecast_timeout_s
                     operation_version=op.version, norm_unit=op.norm_unit, planning_duration_minutes=op.planning_duration_minutes, duration_basis=op.duration_basis,
                     qualification_ids=[str(skill) for skill in op.qualification_ids], label="Создано из подтверждённого расчёта календаря",
                     planning_run_id=str(run_id), checklist=[dict(id=str(check.checklist_item_id), text=check.text, answerKind=check.answer_kind,
-                        unit=check.unit, required=check.required, visualVerifiability=check.visual_verifiability, photoRequired=check.photo_required) for check in op.checklist])
+                         unit=check.unit, required=check.required, visualVerifiability=check.visual_verifiability, photoRequired=check.photo_required,
+                         **({"photoPolicy": check.photo_policy.model_dump()} if check.photo_policy is not None else {}))
+                         for check in op.checklist])
                 order = v.repo.add("work_orders", work_order_id=uuid5(NAMESPACE, str(occurrence_id)), site_id=site.site_id,
                     system_id=binding_row.system_id, maintenance_rule_id=item.rule.rule_version_id, schedule_entry_id=entry.schedule_entry_id,
                     required_people_snapshot=op.crew_size, norm_hours_snapshot=op.raw_norm_value,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -172,7 +173,7 @@ class RAGService:
                 SELECT event_id, site_id, scope, source_revision, source_sha256,
                        entity_type, entity_id, change_type, payload, status
                 FROM source_revision_events
-                WHERE status = 'published'
+                WHERE status = 'published' AND entity_type <> 'technical_instruction'
                 ORDER BY source_revision, event_id
             """)).mappings().all()
 
@@ -191,6 +192,8 @@ class RAGService:
         requested_revision: str | None = None,
         top_k: int = 5,
         min_score: float = 0.05,
+        *,
+        additional_chunks: Iterable[Chunk] = (),
     ) -> RetrievalResult:
         """Queries the RAG index with CR-17 role checks, site ACL verification, and anti-hallucination."""
         if isinstance(query, str):
@@ -208,7 +211,7 @@ class RAGService:
         else:
             q_obj = query
 
-        return self.index.retrieve(q_obj)
+        return self.index.retrieve(q_obj, additional_chunks=additional_chunks)
 
     def sync_outbox(
         self,

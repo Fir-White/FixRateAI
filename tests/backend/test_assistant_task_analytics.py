@@ -190,6 +190,68 @@ def test_bounded_snapshot_fails_closed_and_query_count_does_not_scale(managed,cl
     assert response.status_code==413 and 'complete' not in response.json()
 
 
+def test_missing_materials_filters_before_limit_without_per_order_queries(managed):
+    (assigned,), _ = add_orders(managed, [dict(status='assigned')])
+    engine, _, admin, login, ids = managed
+    url = B + '/workspace/work-order-analytics'
+    params = dict(group_by='task', metric='missing_materials', limit=2)
+
+    def counted_selection():
+        statements = []
+
+        def capture(conn, cursor, statement, parameters, context, many):
+            if statement.lstrip().upper().startswith(('SELECT', 'WITH')):
+                statements.append(statement)
+
+        event.listen(engine, 'before_cursor_execute', capture)
+        try:
+            response = admin.chief.get(url, params=params)
+        finally:
+            event.remove(engine, 'before_cursor_execute', capture)
+        assert response.status_code == 200, response.text
+        assert sum('FROM work_orders w' in stmt for stmt in statements) == 1
+        return response.json(), len(statements)
+
+    small, small_queries = counted_selection()
+    assert small['eligible_groups'] == small['tied_groups'] == 1
+    with engine.begin() as db:
+        added = db.scalars(text("""
+            INSERT INTO work_orders(site_id,system_id,origin,status,required_people_snapshot,
+                                    norm_hours_snapshot,operation_snapshot,regulatory_deadline_at)
+            SELECT w.site_id,w.system_id,'manual','assigned',1,1,w.operation_snapshot,w.regulatory_deadline_at
+            FROM work_orders w CROSS JOIN generate_series(1,140)
+            WHERE w.work_order_id=:sample RETURNING work_order_id
+        """), {'sample': assigned}).all()
+        complete = db.scalar(text("""
+            INSERT INTO work_orders(site_id,system_id,origin,status,required_people_snapshot,
+                                    norm_hours_snapshot,operation_snapshot,regulatory_deadline_at)
+            SELECT site_id,system_id,'manual','in_progress',1,1,operation_snapshot,
+                   regulatory_deadline_at - interval '1 day' FROM work_orders
+            WHERE work_order_id=:sample RETURNING work_order_id
+        """), {'sample': assigned})
+        db.execute(text("""
+            INSERT INTO work_reports(site_id,work_order_id,submitted_by,checklist_snapshot)
+            VALUES (:site,:task,:chief,'[]')
+        """), dict(ids, task=complete))
+    large, large_queries = counted_selection()
+    assert large_queries == small_queries
+    assert large['eligible_groups'] == large['tied_groups'] == 141
+    assert [row['id'] for row in large['groups']] == sorted(map(str, [assigned, *added]))[:2]
+    print(f'missing materials: 1/142 candidates, 141 matching → {small_queries}/{large_queries} SQL statements, limit=2')
+
+    user, address = join(managed)
+    with engine.begin() as db:
+        db.execute(text("""
+            INSERT INTO work_assignments(site_id,work_order_id,user_id,assigned_by)
+            VALUES (:site,:task,:executor,:user)
+        """), dict(ids, task=assigned, executor=user))
+    with closing(login(address)) as executor:
+        result = executor.get(url, params=params)
+        assert result.status_code == 200, result.text
+        assert result.json()['eligible_groups'] == 1
+        assert [row['id'] for row in result.json()['groups']] == [str(assigned)]
+
+
 def test_chat_repeats_original_request_with_server_analysis_and_no_mutations(assistant_case,clock):
     engine,app,admin,_,ids=assistant_case;add_orders(assistant_case,[dict(),dict(status='in_review')])
     def fingerprint():

@@ -9,6 +9,7 @@ import { DEMO_MODE } from "@/shared/api/request";
 import { useApiQuery } from "@/shared/lib/useApiQuery";
 import { formatDate, todayAt } from "@/shared/lib/format";
 import { unitLabel } from "@/shared/lib/presentation";
+import { photoPolicyLabel } from "@/shared/lib/evidence";
 import { FormErrors, RuleSection, revealField, sectionErrors, type FieldError } from "@/features/settings/SectionForm";
 import { canOpenSection, hasPermission } from "@/shared/lib/roles";
 import { useSession } from "@/shared/session/SessionContext";
@@ -22,6 +23,7 @@ import { PageHeader } from "@/shared/ui/PageHeader";
 import { Callout } from "@/shared/ui/Callout";
 import { LoadingState, ErrorState } from "@/shared/ui/States";
 import { InstructionWorkspace } from "@/features/instructions/InstructionWorkspace";
+import { OperationXlsxEdit } from "@/features/instructions/InstructionXlsxEdit";
 
 export function ServiceSettingsPage() {
   return DEMO_MODE ? <ConnectionRequired title="Настройка обслуживания" description="Оборудование, регламенты и правила календаря." capabilities={["Создание оборудования и привязка операций", "Периодичность, нормативы и чек-листы", "Проверка исходных данных перед планированием"]}/> : <LiveServiceSettingsPage/>;
@@ -95,13 +97,24 @@ function ServiceList({equipmentId,catalog,today,mayEdit,mayPublish}: {equipmentI
   const [params,setParams]=useSearchParams();
   const mayReadInstructions=profile?.role==="chief_engineer"||profile?.role==="engineer";
   const mayManageInstructions=hasPermission(profile,"manage_instructions");
+  const mayEditWorkbook=hasPermission(profile,"edit_source_workbook");
   const instructionOperation=params.get("instruction_operation");
+  const xlsxBinding=params.get("operation_xlsx");
+  const viewedBinding=params.get("operation_binding");
   function openInstructions(operationId: string) {
     const next=new URLSearchParams(params);
     next.set("instruction_operation",operationId);
     next.delete("instruction");
     next.delete("instruction_revision");
+    next.delete("operation_xlsx");
+    next.delete("operation_binding");
     setParams(next);
+  }
+  function openOperation(binding: string|null, edit: boolean, replace=false) {
+    const next=new URLSearchParams(params);
+    for(const key of ["instruction_operation","instruction","instruction_revision","operation_xlsx","operation_binding"])next.delete(key);
+    if(binding)next.set(edit?"operation_xlsx":"operation_binding",binding);
+    setParams(next,{replace});
   }
   const [refresh,setRefresh]=useState(0);const [editing,setEditing]=useState<ServiceConfiguration|null|undefined>();
   const [notice,setNotice]=useState("");
@@ -110,34 +123,74 @@ function ServiceList({equipmentId,catalog,today,mayEdit,mayPublish}: {equipmentI
   if(query.status==="error") return <ErrorState description={query.error}/>;
   const [services,equipment]=query.data;
   const activeOperation=services.find(item=>item.operation_id===instructionOperation);
-  return <section aria-label="Правила обслуживания" className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-xl font-semibold">Правила обслуживания</h2>{mayEdit&&<Button variant="secondary" onClick={()=>{setEditing(null);setNotice("");}}>Добавить обслуживание</Button>}</div>
+  const xlsxRule=mayEditWorkbook&&editing===undefined?services.find(item=>item.binding_id===xlsxBinding&&(mayPublish||!item.enabled)):undefined;
+  const viewedRule=services.find(item=>item.binding_id===viewedBinding);
+  return <section aria-label="Правила обслуживания" className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-xl font-semibold">Правила обслуживания</h2>{mayEdit&&<Button variant="secondary" disabled={!!xlsxRule} onClick={()=>{setEditing(null);setNotice("");}}>Добавить обслуживание</Button>}</div>
     {notice&&<Callout tone="success">{notice}</Callout>}
     {!services.length&&<Callout>Для оборудования ещё не задано обслуживание. Добавьте операцию, длительность и периодичность.</Callout>}
-    <details className="fr-rule-section" open={editing===undefined||undefined}><summary><span>Регламенты оборудования · {services.length}</span><small>{editing===undefined ? "Выберите обслуживание для настройки" : "Другие правила доступны без закрытия редактора"}</small></summary><div className="space-y-3 pb-4">{services.map(item=><Card key={item.binding_id} className="space-y-2 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">{item.code} · {item.title}</h3><div className="flex flex-wrap gap-2">{mayReadInstructions&&item.operation_id&&<Button variant="secondary" onClick={()=>openInstructions(item.operation_id!)}>Инструкции</Button>}{mayEdit&&(mayPublish||!item.enabled)&&<Button variant="ghost" onClick={()=>{setEditing(item);setNotice("");}}>Настроить</Button>}</div></div><p className="text-sm text-muted">Версия {item.rule_version} · {item.enabled ? "Действует" : "Отключено"} · {item.crew_size} чел. · {item.duration_minutes??"не задано"} мин.</p><p className="text-sm">{item.source_text}</p></Card>)}</div></details>
+    <details className="fr-rule-section" open={editing===undefined||undefined}><summary><span>Регламенты оборудования · {services.length}</span><small>{editing===undefined ? "Выберите обслуживание для настройки" : "Другие правила доступны без закрытия редактора"}</small></summary><div className="space-y-3 pb-4">{services.map(item=><Card key={item.binding_id} className="space-y-2 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">{item.code} · {item.title}</h3><div className="flex flex-wrap gap-2">{mayReadInstructions&&item.operation_id&&<Button variant="secondary" disabled={!!xlsxRule} onClick={()=>openInstructions(item.operation_id!)}>Инструкции</Button>}{mayEditWorkbook&&item.binding_id&&item.pattern&&(mayPublish||!item.enabled)&&<Button variant="secondary" disabled={editing!==undefined||!!xlsxRule} onClick={()=>{setNotice("");openOperation(item.binding_id!,true);}}>Описание из XLSX</Button>}{mayEdit&&(mayPublish||!item.enabled)&&<Button variant="ghost" disabled={!!xlsxRule} onClick={()=>{setEditing(item);setNotice("");}}>Настроить</Button>}</div></div><p className="text-sm text-muted">Версия {item.rule_version} · {item.enabled ? "Действует" : "Отключено"} · {item.crew_size} чел. · {item.duration_minutes??"не задано"} мин.</p><p className="text-sm">{item.source_text}</p></Card>)}</div></details>
+    {xlsxRule?.binding_id&&<section aria-label="Правка описания операции" className="space-y-2">
+      <h3 className="text-lg font-semibold">{xlsxRule.title} · версия {xlsxRule.rule_version}</h3>
+      <OperationXlsxEdit key={xlsxRule.binding_id} equipmentId={equipmentId} bindingId={xlsxRule.binding_id}
+        minDate={xlsxRule.valid_from>today?xlsxRule.valid_from:today}
+        onClose={()=>openOperation(null,false,true)} onSaved={row=>{
+          openOperation(row.binding_id??null,false,true);
+          setNotice("Новая версия сохранена. Пересчитайте календарь; выданные наряды не изменились.");
+          setRefresh(n=>n+1);
+        }}/>
+    </section>}
+    {viewedRule&&<Card className="space-y-2 p-5" role="region" aria-label="Сохранённая версия регламента">
+      <h3 className="font-semibold">{viewedRule.title} · версия {viewedRule.rule_version}</h3>
+      <p className="text-sm text-muted">С {formatDate(viewedRule.valid_from)} · {viewedRule.enabled?"Включено":"Отключено"}</p>
+     <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{viewedRule.instructions}</p>
+      {viewedRule.checklist.some(item=>item.photo_policy!=null)&&<ul className="space-y-1 text-sm">
+        {viewedRule.checklist.map((item,index)=>item.photo_policy!=null&&<li key={index} className="[overflow-wrap:anywhere]">
+          {item.text} · {photoPolicyLabel(item.photo_policy)}{item.photo_policy.view_key&&` · Ракурс: ${item.photo_policy.view_key}`}
+          {item.photo_policy.view_note&&` · ${item.photo_policy.view_note}`}
+        </li>)}
+      </ul>}
+      <Button variant="ghost" onClick={()=>openOperation(null,false,true)}>Закрыть версию</Button>
+    </Card>}
+    {((!!viewedBinding&&!viewedRule)||(mayEditWorkbook&&!!xlsxBinding&&!xlsxRule&&editing===undefined))&&
+      <Callout>Версия не найдена в текущих регламентах. Выберите актуальную привязку выше.</Callout>}
     {mayReadInstructions&&activeOperation?.operation_id&&<InstructionWorkspace key={activeOperation.operation_id} operationId={activeOperation.operation_id}
       operationTitle={activeOperation.title} equipmentId={equipmentId} mayEdit={mayManageInstructions}
+      mayEditWorkbook={hasPermission(profile,"edit_source_workbook")}
       operations={catalog.operations.filter(item=>item.system_id===equipment.system_id).map(item=>({id:item.id,label:`${item.code} · ${item.title}`}))}/>}
     {editing!==undefined&&<ServiceEditor key={editing?.binding_id??"new"} initial={editing} today={today} catalog={catalog} systemId={equipment.system_id} mayPublish={mayPublish} onClose={()=>setEditing(undefined)} onSave={async body=>{
-      await managementApi.saveService(equipmentId,body,editing?.binding_id);setEditing(undefined);setNotice("Правило сохранено. Пересчитайте календарь, чтобы увидеть даты.");setRefresh(n=>n+1);
+       const saved=await managementApi.saveService(equipmentId,body,editing?.binding_id);
+       setEditing(undefined);setNotice("Правило сохранено. Пересчитайте календарь, чтобы увидеть даты.");setRefresh(n=>n+1);
+       if(saved.binding_id)openOperation(saved.binding_id,false);
     }}/>}
   </section>;
 }
 
+type PhotoMode = "legacy" | "none" | "minimums";
+type ChecklistDraft = ChecklistSetting & { draftPhotoMode?: PhotoMode };
+type ServiceDraft = Omit<ServiceConfiguration,"checklist"> & { checklist: ChecklistDraft[] };
+
 function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose,onSave}: {initial:ServiceConfiguration|null;today:string;catalog:ManagementCatalog;systemId:string;mayPublish:boolean;onClose:()=>void;onSave:(value:ServiceConfiguration)=>Promise<void>}) {
-  const [value,setValue]=useState<ServiceConfiguration>(initial ? {...initial,pattern:initial.pattern??patternDefaults(today),expected_revision:initial.revision} : {
+  const [value,setValue]=useState<ServiceDraft>(initial ? {...initial,pattern:initial.pattern??patternDefaults(today),expected_revision:initial.revision} : {
     code:"",title:"",instructions:"",maintenance_type:"ТО2",pattern:{...patternDefaults(today),quarter_policy:"rolling_months",annual_policy:"from_anchor",weekend_policy:"next_workday"},valid_from:today,valid_until:null,crew_size:1,norm_value:null,norm_unit:"unconfirmed",duration_minutes:null,qualification_ids:[],checklist:[newCheck()],allowed_lead_days:0,enabled:false,methodology_ref:"",measurement_requirements:[],required_acts:[],
   });
   const [busy,setBusy]=useState(false);const [error,setError]=useState("");
   const [errors,setErrors]=useState<FieldError[]>([]);const [dirty,setDirty]=useState(false);
   const formRef=useRef<HTMLFormElement>(null);
-  const set=(part:Partial<ServiceConfiguration>)=>{setDirty(true);setValue({...value,...part});};
+  const set=(part:Partial<ServiceDraft>)=>{setDirty(true);setValue(current=>({...current,...part}));};
   const periodSummary = `${value.basis==="after_accepted_completion" ? "От фактического выполнения принятой работы" : "Фиксированный календарь"} · ${value.pattern ? frequencyLabel[value.pattern.frequency] : "Правило не задано"} · с ${formatDate(value.pattern?.anchor_date??null)}`;
   return <section className="fr-settings-workspace" aria-label="Редактор обслуживания"><h3 className="text-xl font-semibold">{initial ? "Изменить обслуживание" : "Новое обслуживание"}</h3><p className="mt-2 text-sm text-muted">{value.code} · {value.title}</p><form ref={formRef} noValidate className="mt-4" onSubmit={async event=>{
     event.preventDefault();if(busy)return;
     const invalid=sectionErrors(event.currentTarget);setErrors(invalid);
     if(invalid.length){revealField(invalid[0].field);return;}
     if(value.pattern?.frequency==="dates"&&!value.pattern.dates.length){setError("Добавьте даты обслуживания.");const input=event.currentTarget.querySelector<HTMLElement>('[aria-label="Даты обслуживания: новая дата"]');if(input)revealField(input);return;}
-    setBusy(true);setError("");try{await onSave(value);}catch(failure){setError(failure instanceof Error?failure.message:"Ошибка сохранения");}finally{setBusy(false);}
+     const checklist=value.checklist.map(({draftPhotoMode, ...row})=>{
+       const policy=row.photo_policy;
+       return policy&&draftPhotoMode==="minimums" ? {...row,photo_policy:{before:policy.before,after:policy.after,
+         ...(policy.view_key?.trim()?{view_key:policy.view_key.trim()}:{}),
+         ...(policy.view_note?.trim()?{view_note:policy.view_note.trim()}:{}),
+       }} : row;
+     });
+     setBusy(true);setError("");try{await onSave({...value,checklist});}catch(failure){setError(failure instanceof Error?failure.message:"Ошибка сохранения");}finally{setBusy(false);}
   }}><FormErrors errors={errors}/><fieldset disabled={busy} className="fr-settings-grid"><div className="fr-settings-main">
     {initial&&<Callout>Изменение создаёт новую версию с выбранной даты. Сохранённые задания и история сохраняются; конфликтующие будущие задания нужно сначала отменить.</Callout>}
     <RuleSection title="Основное" summary={value.title||"Операция, название и период действия"} open errors={errors}>
@@ -187,15 +240,53 @@ function newCheck():ChecklistSetting {
   return {text:'Проверить оборудование',answer_kind:'boolean',unit:null,required:true,visual_verifiability:'not_verifiable',photo_required:false};
 }
 
-function ChecklistEditor({value,onChange}:{value:ChecklistSetting[];onChange:(value:ChecklistSetting[])=>void}) {
-  const edit=(index:number,part:Partial<ChecklistSetting>)=>onChange(value.map((row,i)=>i===index?{...row,...part}:row));
-  return <fieldset className="fr-checklist"><legend className="sr-only">Пункты чек-листа</legend>{value.map((row,index)=><details key={index} className="fr-checklist-row" open={index===0||undefined}><summary>{index+1}. {row.text||"Новый пункт"}<small>{row.answer_kind==="number" ? "Числовое показание" : row.answer_kind==="boolean" ? "Отметка выполнения" : "Текст"} · {row.required ? "Обязательный" : "Необязательный"}{row.photo_required ? " · Фото до и после" : ""}</small></summary><div className="fr-checklist-fields">
+function photoFieldSummary(row:ChecklistDraft) {
+  const policy=row.photo_policy;
+  if(!policy)return row.photo_required?" · Фото до и после":"";
+  if(row.draftPhotoMode==="minimums"&&(!Number.isFinite(policy.before)||!Number.isFinite(policy.after)||!(policy.before||policy.after)))
+    return " · Уточните минимум фото";
+  return ` · ${photoPolicyLabel(policy)}`;
+}
+
+function ChecklistEditor({value,onChange}:{value:ChecklistDraft[];onChange:(value:ChecklistDraft[])=>void}) {
+  const edit=(index:number,part:Partial<ChecklistDraft>)=>onChange(value.map((row,i)=>i===index?{...row,...part}:row));
+  return <fieldset className="fr-checklist"><legend className="sr-only">Пункты чек-листа</legend>{value.map((row,index)=><details key={index} className="fr-checklist-row" open={index===0||undefined}><summary>{index+1}. {row.text||"Новый пункт"}<small>{row.answer_kind==="number" ? "Числовое показание" : row.answer_kind==="boolean" ? "Отметка выполнения" : "Текст"} · {row.required ? "Обязательный" : "Необязательный"}{photoFieldSummary(row)}</small></summary><div className="fr-checklist-fields">
     <label className="block text-sm"><FieldCaption>Пункт {index+1}</FieldCaption><Input aria-label={`Пункт ${index+1}`} required maxLength={2000} value={row.text} onChange={e=>edit(index,{text:e.target.value})}/></label>
     <div className="grid gap-3 sm:grid-cols-3"><label className="text-sm"><FieldCaption>Вид ответа</FieldCaption><Select aria-label={`Вид ответа ${index+1}`} value={row.answer_kind} onChange={e=>edit(index,{answer_kind:e.target.value as ChecklistSetting['answer_kind']})}><option value="boolean">Отметка выполнения</option><option value="number">Числовое показание</option><option value="text">Текст</option></Select></label>
     <label className="text-sm"><FieldCaption>Единица показания</FieldCaption><Input aria-label={`Единица показания ${index+1}`} value={row.unit??''} onChange={e=>edit(index,{unit:e.target.value||null})}/></label>
     <label className="text-sm"><FieldCaption>Проверяемость по фото</FieldCaption><Select aria-label={`Проверяемость по фото ${index+1}`} value={row.visual_verifiability} onChange={e=>edit(index,{visual_verifiability:e.target.value as ChecklistSetting['visual_verifiability']})}><option value="not_verifiable">По фото не подтверждается</option><option value="partial">Частично видна</option><option value="visible">Результат виден</option></Select></label></div>
-    <div className="flex flex-wrap items-center gap-4 text-sm"><label className="flex items-center gap-2"><input type="checkbox" checked={row.required} onChange={e=>edit(index,{required:e.target.checked})}/>Обязательный пункт</label><label className="flex items-center gap-2"><input type="checkbox" checked={row.photo_required} onChange={e=>edit(index,{photo_required:e.target.checked})}/>Требуются фото до и после</label><Button type="button" variant="ghost" disabled={value.length===1} onClick={()=>onChange(value.filter((_,i)=>i!==index))}>Убрать пункт</Button></div>
+     <PhotoPolicyFields item={row} number={index+1} onChange={part=>edit(index,part)}/>
+     <div className="flex flex-wrap items-center gap-4 text-sm"><label className="flex items-center gap-2"><input type="checkbox" checked={row.required} onChange={e=>edit(index,{required:e.target.checked})}/>Обязательный пункт</label><Button type="button" variant="ghost" disabled={value.length===1} onClick={()=>onChange(value.filter((_,i)=>i!==index))}>Убрать пункт</Button></div>
   </div></details>)}<Button type="button" variant="secondary" disabled={value.length>=100} onClick={()=>onChange([...value,newCheck()])}>Добавить пункт чек-листа</Button></fieldset>;
+}
+
+function PhotoPolicyFields({item,number,onChange}:{item:ChecklistDraft;number:number;onChange:(part:Partial<ChecklistDraft>)=>void}) {
+  const policy=item.photo_policy;
+  const mode=item.draftPhotoMode??(policy==null?"legacy":policy.before||policy.after?"minimums":"none");
+  return <fieldset className="space-y-2 text-sm">
+    <label className="block"><FieldCaption>Фотофиксация</FieldCaption>
+      <Select aria-label={`Фотофиксация, пункт ${number}`} value={mode} onChange={e=>{
+        const next=e.target.value as PhotoMode;
+        onChange({draftPhotoMode:next,photo_policy:next==="legacy"?null:next==="none"?{before:0,after:0}:{before:NaN,after:0}});
+      }}><option value="legacy">Не настроено</option><option value="none">Не требуется</option><option value="minimums">Требуется</option></Select>
+    </label>
+    {mode==="legacy"&&<label className="flex items-center gap-2"><input type="checkbox" checked={item.photo_required} onChange={e=>onChange({photo_required:e.target.checked})}/>Требуются фото до и после по прежнему правилу</label>}
+    {mode==="minimums"&&policy&&<>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label><FieldCaption>Минимум фото до</FieldCaption><Input aria-label={`Минимум фото до, пункт ${number}`} type="number" inputMode="numeric" required min={policy.after>0?0:1} max={100} step={1}
+          value={Number.isFinite(policy.before)?policy.before:""} onChange={e=>onChange({draftPhotoMode:mode,photo_policy:{...policy,before:e.target.valueAsNumber}})}/></label>
+        <label><FieldCaption>Минимум фото после</FieldCaption><Input aria-label={`Минимум фото после, пункт ${number}`} type="number" inputMode="numeric" required min={0} max={100} step={1}
+          value={Number.isFinite(policy.after)?policy.after:""} onChange={e=>onChange({draftPhotoMode:mode,photo_policy:{...policy,after:e.target.valueAsNumber}})}/></label>
+      </div>
+      <p className="text-xs text-muted">Поставьте 0, если снимки этой фазы не нужны. Хотя бы один минимум должен быть больше 0.</p>
+      <details><summary className="cursor-pointer">Ракурс и пояснение</summary><div className="mt-2 grid gap-3 sm:grid-cols-2">
+        <label><FieldCaption>Ракурс</FieldCaption><Input aria-label={`Ракурс, пункт ${number}`} maxLength={200} value={policy.view_key??""} placeholder="Любой ракурс"
+          onChange={e=>onChange({draftPhotoMode:mode,photo_policy:{...policy,view_key:e.target.value}})}/></label>
+        <label><FieldCaption>Что должно быть видно</FieldCaption><Input aria-label={`Что должно быть видно, пункт ${number}`} maxLength={1000} value={policy.view_note??""}
+          onChange={e=>onChange({draftPhotoMode:mode,photo_policy:{...policy,view_note:e.target.value}})}/></label>
+      </div></details>
+    </>}
+  </fieldset>;
 }
 
 function ReferenceForms({catalog,onSaved}: {catalog:ManagementCatalog;onSaved:()=>void}) {

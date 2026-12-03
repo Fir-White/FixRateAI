@@ -154,7 +154,7 @@ def register_routes(app,views):
                                    second_equipment_code=second_equipment_code, tie_breaker=tie_breaker)
         except ValueError:
             raise HTTPException(422, 'Выберите допустимую группировку, метрику и периоды.') from None
-        return aggregate(v, query)
+        return aggregate(v, query, storage_root=app.state.settings.photo_storage_root)
 
     @app.get(BASE+'/tasks/{task_id}/acceptance-evidence')
     def acceptance_evidence(task_id: UUID, expected_revision: int=Query(...,ge=1),

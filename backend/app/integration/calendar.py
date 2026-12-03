@@ -6,6 +6,7 @@ import json
 from pydantic import ValidationError
 
 from app.scheduling import CalendarGenerationRequest, generate_month
+from .photo_evidence import photo_policy_field
 
 
 def configured_pattern(rule):
@@ -113,7 +114,8 @@ def _binding_payload(v, binding, rule, equipment, site):
                 answer_kind={"checkbox": "boolean", "number": "number", "text": "text"}[check.input_kind],
                 unit=check.unit_code, required=check.is_required,
                 visual_verifiability=parameters.get('checklist_metadata',{}).get(str(check.checklist_template_id),{}).get('visual_verifiability','not_verifiable'),
-                photo_required=parameters.get('checklist_metadata',{}).get(str(check.checklist_template_id),{}).get('photo_required',False))
+                 photo_required=parameters.get('checklist_metadata',{}).get(str(check.checklist_template_id),{}).get('photo_required',False),
+                 **photo_policy_field(parameters.get('checklist_metadata',{}).get(str(check.checklist_template_id),{})))
                 for check in checks],
             status="approved", source_ref=rule.source_ref),
         rule=dict(schema_version="maintenance-0.1", data_origin=origin, rule_version_id=rule.maintenance_rule_id,

@@ -216,6 +216,27 @@ export interface PlanningRun {
 
 export type VisualVerifiability = "visible" | "partial" | "not_verifiable";
 
+export interface PhotoPolicy {
+  before: number;
+  after: number;
+  view_key?: string | null;
+  view_note?: string | null;
+}
+
+export type PhotoPhase = "before" | "after";
+export type PhotoRequirement = { checklist_item_id: string; ready: boolean } & (
+  | { mode: "legacy" | "unconfigured" | "none" }
+  | { mode: "minimums"; counts: Record<PhotoPhase, number>; minimums: Record<PhotoPhase, number>;
+      view_key: string | null; phase_conflicts: PhotoPhase[]; item_conflict?: boolean }
+);
+
+export interface PhotoReadiness {
+  revision: number;
+  execution_id: string | null;
+  photo_requirements: PhotoRequirement[];
+  photo_issues: string[];
+}
+
 export interface ChecklistItem {
   id: string;
   text: string;
@@ -224,6 +245,7 @@ export interface ChecklistItem {
   required: boolean;
   visualVerifiability: VisualVerifiability;
   photoRequired: boolean;
+  photoPolicy?: PhotoPolicy | null;
   answer: string | null;
 }
 

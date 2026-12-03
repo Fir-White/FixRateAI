@@ -1,5 +1,16 @@
 """Evidence labels describe photo suitability, never final acceptance."""
+from collections import defaultdict
 from decimal import Decimal,InvalidOperation
+
+from app.config import ROOT
+from app.storage import safe_storage_path
+
+PHOTO_PHASES = ("before", "after")
+
+
+def photo_policy_field(metadata, *, field="photo_policy"):
+    policy = metadata.get("photo_policy")
+    return {field: policy} if policy is not None else {}
 
 def classify_evidence(result,manual_evidence_required=False):
     visible=[i for i in result.item_results if i.verdict!='not_verifiable']
@@ -32,29 +43,108 @@ def has_photo_pair(photos):
     return any((item,equipment,view,'after') in keys for item,equipment,view,stage in keys if stage=='before')
 
 
-def validate_submission_evidence(checklist_snapshot, answers, photos, order_equipment_ids):
-    """Enforce required answers and per-item equipment/view-matched before/after photo pairs."""
+def evidence_path(storage_root, storage_key):
+    if storage_key == "database/demo/demo-photo.png":
+        return ROOT / "data/demo/demo-photo.png"
+    return safe_storage_path(storage_root, storage_key)
+
+
+def file_available(storage_root, storage_key):
+    try:
+        return evidence_path(storage_root, storage_key).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def photo_requirements(checklist, photos, order_equipment_ids):
+    """Check only available files from the current attempt, without relying on CV."""
+    equipment_ids = {str(identity) for identity in order_equipment_ids}
+    items = {item["id"]: item for item in checklist}
+    pairs = defaultdict(set)
+    phase_by_sha = defaultdict(set)
+    slots_by_sha = defaultdict(set)
+    errors = []
+    quantitative = any(
+        item.get("photoPolicy") is not None and any(item["photoPolicy"][phase] for phase in PHOTO_PHASES)
+        for item in checklist
+    )
+
+    for photo in photos:
+        if photo.stage not in PHOTO_PHASES:
+            continue
+        equipment = str(photo.equipment_id)
+        if equipment not in equipment_ids:
+            if equipment_ids and not errors:
+                errors.append("Фотография относится к другому оборудованию")
+            continue
+        item_id = str(photo.checklist_item_id)
+        view = (photo.view_key or "").strip()
+        if not view or item_id not in items:
+            continue
+        pairs[item_id, equipment, view].add(photo.stage)
+        if not quantitative:
+            continue
+        sha = (photo.sha256 or "").strip()
+        if not sha:
+            continue
+        phase_by_sha[sha].add(photo.stage)
+        policy = items[item_id].get("photoPolicy")
+        if policy and policy[photo.stage] > 0 and (not policy.get("view_key") or policy["view_key"] == view):
+            slots_by_sha[sha].add((item_id, photo.stage))
+
+    paired_items = {item_id for (item_id, _, _), phases in pairs.items() if set(PHOTO_PHASES) <= phases}
+    counts = defaultdict(int)
+    phase_conflicts = defaultdict(set)
+    item_conflicts = set()
+    for sha, slots in slots_by_sha.items():
+        if len(phase_by_sha[sha]) > 1:
+            for item_id, _ in slots:
+                phase_conflicts[item_id].update(phase_by_sha[sha])
+        elif len(slots) > 1:
+            item_conflicts.update(item_id for item_id, _ in slots)
+        else:
+            counts[next(iter(slots))] += 1
+
+    results = []
+    for index, item in enumerate(checklist, 1):
+        item_id = item["id"]
+        policy = item.get("photoPolicy")
+        if policy is None:
+            required = item.get("photoRequired", False)
+            ready = not required or item_id in paired_items
+            result = dict(mode="legacy" if required else "unconfigured", ready=ready)
+            if not ready:
+                errors.append(f"Пункт {index} — фото до и после с одного ракурса")
+        elif not any(policy[phase] for phase in PHOTO_PHASES):
+            result = dict(mode="none", ready=True)
+        else:
+            minimums = {phase: policy[phase] for phase in PHOTO_PHASES}
+            actual = {phase: counts[item_id, phase] for phase in PHOTO_PHASES}
+            view = policy.get("view_key")
+            deficits = [f"«{label}» {actual[phase]}/{minimums[phase]}"
+                        for phase, label in zip(PHOTO_PHASES, ("до", "после")) if actual[phase] < minimums[phase]]
+            conflicts = [phase for phase in PHOTO_PHASES if phase in phase_conflicts[item_id]]
+            result = dict(mode="minimums", ready=not deficits, counts=actual, minimums=minimums,
+                          view_key=view, phase_conflicts=conflicts, item_conflict=item_id in item_conflicts)
+            if deficits:
+                explanation = f"Пункт {index} — не хватает уникальных фото: {', '.join(deficits)}"
+                if view:
+                    explanation += f" (ракурс «{view}»)"
+                if conflicts:
+                    explanation += ". Переснимите фото «до» и «после»: одинаковый файл отмечен обеими фазами"
+                if item_id in item_conflicts:
+                    explanation += ". Один и тот же файл отмечен в разных пунктах; нужны отдельные кадры"
+                errors.append(explanation)
+        results.append(dict(checklist_item_id=item_id, **result))
+    return results, errors
+
+
+def validate_submission_evidence(checklist_snapshot, answers, photo_errors):
     from fastapi import HTTPException
 
-    valid_item_ids = {item["id"] for item in checklist_snapshot}
-    for p in photos:
-        if p.stage in ("before", "after") and order_equipment_ids and (
-            p.equipment_id is None or p.equipment_id not in order_equipment_ids
-        ):
-            raise HTTPException(422, "Фотография относится к другому оборудованию")
     for item in checklist_snapshot:
         answer = answers.get(item["id"])
         if item["required"] and (not answer or (item["answerKind"] == "boolean" and answer != "done")):
             raise HTTPException(422, "Заполните все обязательные пункты чек-листа")
-        if item["photoRequired"]:
-            pairs = {
-                (p.stage, (p.view_key or "").strip(), p.equipment_id)
-                for p in photos
-                if str(p.checklist_item_id) == item["id"]
-                and str(p.checklist_item_id) in valid_item_ids
-                and (p.view_key or "").strip()
-                and p.equipment_id is not None
-                and p.equipment_id in order_equipment_ids
-            }
-            if not any(("after", key, eq_id) in pairs for stage, key, eq_id in pairs if stage == "before"):
-                raise HTTPException(422, "Требуется пара фото до/после одного ракурса")
+    if photo_errors:
+        raise HTTPException(422, photo_errors[0])

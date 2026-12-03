@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from pydantic import ValidationError
 from app.schemas.publication import RegulationExecutionProfile
+from .photo_evidence import photo_policy_field
 
 
 def choices(facts):
@@ -23,8 +24,10 @@ def choices(facts):
         metadata=p.get('checklist_metadata',{})
         checklist=[dict(text=c['prompt'],answer_kind={'checkbox':'boolean','number':'number','text':'text','photo':'boolean'}[c['input_kind']],
             unit=c['unit_code'],required=c['is_required'],visual_verifiability=metadata.get(str(c['checklist_template_id']),{}).get('visual_verifiability','not_verifiable'),
-            photo_required=metadata.get(str(c['checklist_template_id']),{}).get('photo_required',c['input_kind']=='photo'),
-            source_item_key=metadata.get(str(c['checklist_template_id']),{}).get('source_item_key'),source_refs=metadata.get(str(c['checklist_template_id']),{}).get('source_refs',[])) for c in selected]
+             photo_required=metadata.get(str(c['checklist_template_id']),{}).get('photo_required',c['input_kind']=='photo'),
+             source_item_key=metadata.get(str(c['checklist_template_id']),{}).get('source_item_key'),
+             source_refs=metadata.get(str(c['checklist_template_id']),{}).get('source_refs',[]),
+             **photo_policy_field(metadata.get(str(c['checklist_template_id']),{}))) for c in selected]
         result.append(dict(binding_id=str(fact['binding']['binding_id']),rule_id=str(rule['maintenance_rule_id']),regulation_id=str(rule['regulation_edition_id']),
             equipment_id=str(fact['equipment']['equipment_id']),equipment_name=fact['equipment']['name'],
             operation_id=str(op['operation_template_id']),code=meta.get('code',op['code']),title=meta.get('title',op['title']),

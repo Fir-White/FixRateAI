@@ -41,7 +41,9 @@ END_STATUSES = {'completed', 'partial', 'blocked', 'awaiting_confirmation', 'can
 def exposure(tool):
     if tool.mode == 'read' and tool.name in CORE | DISCOVERABLE_READS | FACT_READS:
         return 'read'
-    if tool.name in SUPPORTED and not tool.secrets and not tool.optional_secrets:
+    if tool.name in SUPPORTED - {'instruction_generate', 'workbook_instruction_apply', 'workbook_operation_apply',
+                                'task_instruction_change_confirm', 'started_instruction_propose',
+                                'started_instruction_confirm'} and not tool.secrets and not tool.optional_secrets:
         return 'confirmation'
     return 'unavailable'
 

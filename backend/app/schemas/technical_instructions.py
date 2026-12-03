@@ -54,6 +54,14 @@ class InstructionApproval(BaseModel):
     expected_revision: int = Field(ge=1)
 
 
+class InstructionGenerate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID
+    equipment_id: UUID
+    request_id: UUID
+    expected_model: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
 class InstructionSummary(BaseModel):
     document_id: UUID
     revision: int

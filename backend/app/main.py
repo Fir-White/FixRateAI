@@ -227,19 +227,27 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
             from app.assistant.graph_actions import build_graph as build_action_graph
             from app.assistant.graph_agent import build_graph as build_turn_graph
             from app.assistant.graph_persistence import open_saver
+            from app.integration.component_replacement_reminders import run_component_replacement_reminders
             from app.integration.scheduler import run as run_scheduler
-            scheduler=asyncio.create_task(run_scheduler(app)) if os.environ.get("MAINTENANCE_SCHEDULER","true").lower()=="true" and engine is None else None
             try:
                 with open_saver(app.state.engine) as saver:
                     app.state.assistant_turn_graph = build_turn_graph(saver)
                     app.state.assistant_action_graph = build_action_graph(saver)
-                    yield
+                    jobs = []
+                    if engine is None:
+                        maintenance = os.environ.get("MAINTENANCE_SCHEDULER", "true")
+                        if maintenance.lower() == "true":
+                            jobs.append(asyncio.create_task(run_scheduler(app)))
+                        if os.environ.get("COMPONENT_REPLACEMENT_NOTIFICATIONS", maintenance).lower() == "true":
+                            jobs.append(asyncio.create_task(run_component_replacement_reminders(app)))
+                    try:
+                        yield
+                    finally:
+                        for job in jobs:
+                            job.cancel()
+                        await asyncio.gather(*jobs, return_exceptions=True)
             finally:
                 if app.state.optimizer: app.state.optimizer.stop()
-                if scheduler:
-                    scheduler.cancel()
-                    try: await scheduler
-                    except asyncio.CancelledError: pass
         finally:
             if hasattr(app.state, "models"):
                 app.state.models.registry.dispose()
@@ -636,9 +644,9 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
             approved=v.one("schedule_plans",schedule_plan_id=entry.schedule_plan_id)
             if approved.status!="approved": raise HTTPException(409,"PLAN_NOT_APPROVED: месячный план должен утвердить главный инженер")
         reports = v.rows("work_reports", work_order_id=task_id)
-        from app.integration.task_instructions import freeze_for_start
+        from app.integration.task_instructions import freeze_for_issue
         if not reports:
-            freeze_for_start(v, order)
+            freeze_for_issue(v, order)
         v.repo.add("work_reports", site_id=v.principal.site_id, work_order_id=task_id,
                    revision_no=max((r.revision_no for r in reports), default=0)+1, submitted_by=v.principal.user_id,
                    checklist_snapshot=checklist)
@@ -851,16 +859,13 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
         return consumption_row(new)
 
     storage = runtime_settings.photo_storage_root
+    from app.integration.photo_evidence import evidence_path, file_available, photo_requirements, validate_submission_evidence
 
     def photo_path(photo):
-        # Source demo photo is read-only and served only through the same access check.
-        if photo.storage_key == "database/demo/demo-photo.png":
-            return ROOT / "data/demo/demo-photo.png"
         try:
-            path = safe_storage_path(storage, photo.storage_key)
+            return evidence_path(storage, photo.storage_key)
         except ValueError:
             raise HTTPException(404, "Файл не найден")
-        return path
 
     def photo_mime(order, report, checklist_item_id, view_key, data, filename, content_type):
         if str(checklist_item_id) not in {i["id"] for i in report.checklist_snapshot} or not view_key.strip() or len(view_key) > 200:
@@ -941,16 +946,19 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
             raise HTTPException(404, "Файл отсутствует в хранилище")
         return FileResponse(path, media_type=photo.mime_type, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
-    def validate_submission(v, order, report):
-        from app.integration.photo_evidence import validate_submission_evidence
+    def submission_photos(v, order, report):
+        photos = v.rows("evidence_files", work_report_id=report.work_report_id)
+        available = [p for p in photos if file_available(storage, p.storage_key)]
+        missing_ids = {str(p.evidence_file_id) for p in photos} - {str(p.evidence_file_id) for p in available}
+        equipment_ids = {row.equipment_id for row in v.rows("work_order_equipment", work_order_id=order.work_order_id)}
+        _, gaps = photo_requirements(report.checklist_snapshot, available, equipment_ids)
+        return available, missing_ids, gaps
 
+    def validate_submission(v, order, report, photo_gaps):
         answers = {str(a.checklist_template_id): a.response_value.get("answer")
                    for a in v.rows("checklist_results", work_report_id=report.work_report_id)}
-        photos = v.rows("evidence_files", work_report_id=report.work_report_id)
-        order_equipment_ids = {row.equipment_id for row in v.rows("work_order_equipment", work_order_id=order.work_order_id)}
-        validate_submission_evidence(report.checklist_snapshot, answers, photos, order_equipment_ids)
+        validate_submission_evidence(report.checklist_snapshot, answers, photo_gaps)
         validate_execution(v,order,report,None,submitting=True)
-        return photos
 
     def mark_submitted(v, order, report, photos, background_tasks):
         report.status, report.submitted_at = "submitted", datetime.now(timezone.utc)
@@ -968,7 +976,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     @app.post(prefix + "/tasks/{task_id}/submit")
     def submit(task_id: UUID, payload: Revision, v=Depends(views), background_tasks:BackgroundTasks=None):
         order, report = editable(v, task_id, payload.expected_revision)
-        photos = validate_submission(v, order, report)
+        photos, _, photo_gaps = submission_photos(v, order, report)
+        validate_submission(v, order, report, photo_gaps)
         order.revision += 1
         mark_submitted(v, order, report, photos, background_tasks)
         result = v.bundle(order)
@@ -1014,17 +1023,16 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
             order.revision += 1
             v.session.flush()
             audit(v, order, "upload_photo")
-            photos = v.rows("evidence_files", work_report_id=report.work_report_id)
-            missing_ids = {str(photo.evidence_file_id) for photo in photos
-                           if photo.stage in ("before", "after", "other") and not photo_path(photo).is_file()}
+            photos, missing_ids, photo_gaps = submission_photos(v, order, report)
             bundle = v.bundle(order)
             material = bundle['execution']
             material = {**material, **{key: [item for item in material[key] if item['id'] not in missing_ids]
                                       for key in ('photos', 'acts')}}
-            gaps = missing_report({**bundle['task'], 'actualRequired': bundle['actualRequired']}, material)
+            gaps = missing_report({**bundle['task'], 'actualRequired': bundle['actualRequired']},
+                                  material, photo_gaps=photo_gaps)
             block = None
             try:
-                validate_submission(v, order, report)
+                validate_submission(v, order, report, photo_gaps)
             except HTTPException as exc:
                 if exc.status_code != 422:
                     raise
@@ -1107,6 +1115,10 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_workbook_editor(app, views, db)
     from app.integration.workbook_order_changes import register_routes as register_workbook_order_changes
     register_workbook_order_changes(app, views)
+    from app.integration.workbook_instruction_changes import register_routes as register_workbook_instruction_changes
+    register_workbook_instruction_changes(app, views)
+    from app.integration.workbook_operation_changes import register_routes as register_workbook_operation_changes
+    register_workbook_operation_changes(app, views)
     from app.integration.catalog_decisions import register_routes as register_catalog_decisions
     register_catalog_decisions(app, views)
     from app.integration.draft_plans import register_routes as register_draft_plans

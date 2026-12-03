@@ -1,6 +1,6 @@
 import { AttemptHistory, ExecutionProtocol } from "@/features/analyst/AnalystPanels";
 import { ChiefActions,ActsPanel } from "@/features/analyst/AnalystPanels";
-import { canOperate } from "@/shared/lib/roles";
+import { canOperate, hasPermission } from "@/shared/lib/roles";
 import { FieldCaption } from "@/shared/ui/Form";
 import { useState } from "react";
 import { useSession } from "@/shared/session/SessionContext";
@@ -21,6 +21,7 @@ import { ChecklistSummary } from "@/entities/execution/ChecklistSummary";
 import { Callout } from "@/shared/ui/Callout";
 import { InfoItem, InfoList } from "@/shared/ui/InfoList";
 import { CrewSelectionPanel } from "@/features/assignment/CrewSelectionPanel";
+import { TaskInstructionChange } from "@/features/instructions/TaskInstructionChange";
 import {
   EngineerDecisionBadge,
   OriginBadge,
@@ -39,6 +40,7 @@ export function TaskDetailPage() {
   const [showCrewSelection, setShowCrewSelection] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const [assignedTaskId, setAssignedTaskId] = useState<string | null>(null);
+  const [instructionsSavedFor, setInstructionsSavedFor] = useState<string | null>(null);
   const [showCancellation,setShowCancellation]=useState(false);
   const [cancelReason,setCancelReason]=useState("");
   const query = useApiQuery(() => maintenanceApi.getTask(taskId), [taskId, refreshToken]);
@@ -170,6 +172,16 @@ export function TaskDetailPage() {
             </InfoList>
           </Card>
 
+          {instructionsSavedFor === task.id && <Callout tone="success">Редакции обновлены. Исполнители получили уведомление.</Callout>}
+          {!DEMO_MODE && task.state === "assigned" && hasPermission(profile, "confirm_task_instructions") &&
+            <TaskInstructionChange key={`${task.id}:${task.revision}`} taskId={task.id} onSaved={() => {
+              setInstructionsSavedFor(task.id);
+              setRefreshToken(value => value + 1);
+            }}/>}
+          {!DEMO_MODE && profile?.role === "chief_engineer" && hasPermission(profile, "confirm_task_instructions") &&
+            task.state === "in_progress" && execution?.state === "draft" &&
+            <TaskInstructionChange key={`${profile.siteId}:${profile.userId}:${task.id}:${task.revision}:${execution.id}`}
+              taskId={task.id} mode="started"/>}
           {execution ? (
             <Card>
               <CardHeader

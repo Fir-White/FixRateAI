@@ -467,6 +467,17 @@
         "photo_required": {
           "title": "Photo Required",
           "type": "boolean"
+        },
+        "photo_policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhotoPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1573,6 +1584,57 @@
         "created_at"
       ],
       "title": "OrchestrationDecision",
+      "type": "object"
+    },
+    "PhotoPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Before",
+          "type": "integer"
+        },
+        "after": {
+          "maximum": 100,
+          "minimum": 0,
+          "title": "After",
+          "type": "integer"
+        },
+        "view_key": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "View Key"
+        },
+        "view_note": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "View Note"
+        }
+      },
+      "required": [
+        "before",
+        "after"
+      ],
+      "title": "PhotoPolicy",
       "type": "object"
     },
     "PhotoReport": {

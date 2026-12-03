@@ -58,6 +58,15 @@ describe("photo assessment", () => {
     expect(screen.queryByText("Работа принята")).not.toBeInTheDocument();
   });
 
+  it("states that a single described frame cannot be compared", () => {
+    render(<PhotoReviewCard review={{ ...review, status: "uncertain", classification: "manual_review",
+      items: [{ ...review.items[0], verdict: "uncertain", beforePhotoId: null, afterPhotoId: "after",
+        assessment: { ...visual, conclusion: "insufficient_evidence", summary: "Видна рамка прибора." } }],
+    }} formatDateTime={value => value}/>);
+    expect(screen.getByText(/Фото «до» отсутствует. Сравнение невозможно/)).toBeVisible();
+    expect(screen.getByText(/Видна рамка прибора/)).toBeVisible();
+  });
+
   it("marks legacy saved CLIP results honestly without showing delta scores", () => {
     render(
       <PhotoReviewCard

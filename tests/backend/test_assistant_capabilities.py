@@ -40,6 +40,7 @@ def test_entire_authenticated_business_api_is_accounted_for(assistant_case):
     assert permitted.isdisjoint(available(app,'dispatcher'))
     assert 'operation_edit' in available(app,'chief_engineer') and 'operation_edit' not in available(app,'executor')
     assert 'photo_upload' in available(app,'executor') and 'photo_upload' not in available(app,'director')
+    assert 'draft_photo_advice' in available(app,'executor') and 'draft_photo_advice' not in available(app,'engineer')
     from scripts.assistant_capabilities import manifest
     assert json.loads((Path(__file__).resolve().parents[2]/'contracts/assistant-tools.json').read_text(encoding='utf-8'))==manifest(app)
 

@@ -41,13 +41,16 @@ def prepared_common(managed,*,mixed=False,place=True,**configuration):
 
 @pytest.mark.parametrize('mixed',[False,True])
 def test_approved_common_publication_reuses_real_rules_and_freezes_exact_procedures(managed,mixed):
-    engine,_,_,_,ids=managed;admin,record,proposal,body,_,configured=prepared_common(managed,mixed=mixed)
+    photo_policy = dict(before=1, after=0, view_key='front')
+    engine,_,_,_,ids=managed;admin,record,proposal,body,_,configured=prepared_common(
+        managed,mixed=mixed,checklist=[dict(text='Inspect pump',photo_policy=photo_policy)])
     assert proposal['can_approve'] and proposal['summary']['regulation_occurrences']==1
     assert proposal['summary']['added_tasks']==(2 if mixed else 1)
     changes=admin.get(PATH+proposal['proposal_id']+'/changes').json()['items']
     reg=next(i for i in changes if i.get('source_kind')=='regulation')
     assert reg['row_number'] is None and reg['execution']['binding_id']==configured['binding_id']
     assert reg['execution']['instructions']=='Inspect configured pump'
+    assert reg['execution']['checklist'][0]['photo_policy']==photo_policy
     before=active_counts(engine);proposal=approve(admin,proposal)
     assert active_counts(engine)==before
     response=admin.chief.post(PATH+proposal['proposal_id']+'/publish',json=publishing(proposal))
@@ -58,6 +61,7 @@ def test_approved_common_publication_reuses_real_rules_and_freezes_exact_procedu
         assert str(order['binding_id'])==configured['binding_id'] and str(order['source_date'])=='2027-01-10'
         frozen=order['operation_snapshot'];assert frozen['checklist'][0]['id']==reg['execution']['checklist_ids'][0]
         assert frozen['checklist'][0]['text']=='Inspect pump' and frozen['engineer_note']=='TEST ONLY inspect identification first'
+        assert frozen['checklist'][0]['photoPolicy']==photo_policy
         assert frozen['source_row'] is None and frozen['publication_source_kind']=='regulation'
         assert frozen['measurement_requirements']==[] and frozen['required_acts']==[]
         assert Decimal(order['norm_hours_snapshot'])==2 and len(frozen['qualification_ids'])==0

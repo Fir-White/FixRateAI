@@ -1,9 +1,10 @@
 import { useRef,useState } from 'react';
-import { publicationApi as api,type ExecutionProfile,type PublicationProposal,type PublicationChange,type RegulationSupplement } from '@/shared/api/publication';
+import { publicationApi as api,type ExecutionCheck,type ExecutionProfile,type PublicationProposal,type PublicationChange,type RegulationSupplement } from '@/shared/api/publication';
 import { PolicySummary } from './PolicyFields';
 import type { DraftRecord } from '@/shared/api/draftPlans';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
 import { formatDateTime } from '@/shared/lib/format';
+import { photoPolicyLabel } from '@/shared/lib/evidence';
 import { Button } from '@/shared/ui/Button';
 import { FieldCaption,Input,Select,Textarea } from '@/shared/ui/Form';
 import { ErrorState,LoadingState } from '@/shared/ui/States';
@@ -15,6 +16,9 @@ import { buttonClassName } from '@/shared/ui/Button';
 const states={prepared:'Ожидает утверждения',approved:'Утверждено',rejected:'Отклонено',published:'Опубликовано'};
 const empty=(row_number:number):ExecutionProfile=>({row_number,instructions:'',safety_notes:'',methodology_ref:'',engineer_note:'',checklist:[]});
 const failure=(e:unknown)=>e instanceof Error?e.message:'Не удалось выполнить действие';
+const photoNote=({photo_policy:policy,photo_required}:ExecutionCheck)=>policy
+  ? ` · ${photoPolicyLabel(policy)}${policy.view_key?` · Ракурс: ${policy.view_key}`:''}${policy.view_note?` · ${policy.view_note}`:''}`
+  : photo_required?' · Фото до и после':'';
 
 export default function PublicationPanel({record,mayEdit,mayApprove,timezone}:{record:DraftRecord;mayEdit:boolean;mayApprove:boolean;timezone:string}) {
   const [editing,setEditing]=useState(false),[profiles,setProfiles]=useState<Record<number,ExecutionProfile>>({}),[reason,setReason]=useState(''),[scope,setScope]=useState('');
@@ -55,7 +59,7 @@ function Regulations({id,revision,values,onChange}:{id:string;revision:number;va
   return <section className="min-w-0 space-y-3" aria-label="Регламенты к публикации"><h5 className="font-semibold">Действующие регламенты</h5><p className="text-sm">Привязок: {query.data.total}. Уточнены меры безопасности: {Object.values(values).filter(x=>x.safety_notes.trim()).length}. Дополнения относятся к этому выпуску; исходные регламенты сохраняются.</p>
     <ul className="space-y-2">{query.data.items.map(x=><li key={x.binding_id}><Button variant={selected===x.binding_id?'primary':'secondary'} className="max-w-full whitespace-normal break-words text-left" onClick={()=>{setSelected(x.binding_id);setCheckOffset(0);}}>{x.code} · {x.title} · {x.equipment_name}</Button></li>)}</ul><PlanningPages offset={offset} total={query.data.total} onPage={n=>{setOffset(n);setSelected(null);}}/>
     {row&&value&&<div className="min-w-0 space-y-3 rounded-xl border border-line p-4" aria-label="Процедура действующего регламента"><p className="font-semibold">{row.code} · {row.title}</p><p className="whitespace-pre-wrap break-words text-sm">{row.instructions||'В источнике не указана инструкция'}</p><p className="break-words text-sm">Методика: {row.methodology_ref||'Требует уточнения источника'}</p>
-      <ul className="space-y-2 text-sm">{row.checklist.slice(checkOffset,checkOffset+25).map((c,i)=><li key={checkOffset+i}>{checkOffset+i+1}. {c.text}{c.unit&&` (${c.unit})`}{c.required?' · Обязательный ответ':''}{c.photo_required?' · Фото до и после':''}</li>)}</ul><PlanningPages offset={checkOffset} total={row.checklist.length} onPage={setCheckOffset}/>
+      <ul className="space-y-2 text-sm">{row.checklist.slice(checkOffset,checkOffset+25).map((c,i)=><li key={checkOffset+i} className="[overflow-wrap:anywhere]">{checkOffset+i+1}. {c.text}{c.unit&&` (${c.unit})`}{c.required?' · Обязательный ответ':''}{photoNote(c)}</li>)}</ul><PlanningPages offset={checkOffset} total={row.checklist.length} onPage={setCheckOffset}/>
       {!row.source_complete&&<Callout tone="danger">Чек-лист источника неполный. Уточните утверждённый регламент и пересчитайте план.</Callout>}
       <label className="block"><FieldCaption>Меры безопасности для регламента</FieldCaption><Textarea aria-label="Меры безопасности для регламента" maxLength={5000} value={value.safety_notes} onChange={e=>onChange({...value,safety_notes:e.target.value})}/></label><label className="block"><FieldCaption>Примечание инженера для регламента</FieldCaption><Textarea aria-label="Примечание инженера для регламента" maxLength={2000} value={value.engineer_note} onChange={e=>onChange({...value,engineer_note:e.target.value})}/></label>
       <Button variant="secondary" disabled={!value.safety_notes.trim()||!row.source_complete} onClick={()=>onChange(value)}>Подтвердить дополнения к регламенту</Button><details><summary className="text-sm">Версия и происхождение</summary><p className="mt-2 break-words text-xs">Правило {row.rule_id} · редакция {row.regulation_id} · привязка {row.binding_id}</p></details>
@@ -121,6 +125,6 @@ function Changes({proposal,timezone}:{proposal:string;timezone:string}) {
   if(query.status==='loading')return <LoadingState/>;if(query.status==='error')return <ErrorState description={query.error}/>;
   const item:PublicationChange|undefined=query.data.items.find(i=>i.item_id===selected);
   return <div className="min-w-0 space-y-3"><h5 className="font-semibold">Изменения рабочего графика</h5><ul className="space-y-3" aria-label="Изменения публикации">{query.data.items.map(item=><li className="break-words rounded-xl border border-line p-3" key={item.item_id}><p className="font-semibold">Добавить: {item.operation_code} · {item.title}</p><p className="text-sm">{item.person_hours} чел.-ч · {item.start_at?formatDateTime(item.start_at,timezone):'Не размещено'} — {formatDateTime(item.end_at,timezone)}</p><p className="text-sm">{item.equipment_ids.map(id=>query.data.equipment_labels[id]??'Оборудование').join(', ')}</p><p className="text-sm">{item.worker_ids.map(id=>query.data.worker_labels[id]??'Сотрудник').join(', ')}</p><Button variant="ghost" onClick={()=>{setSelected(item.item_id===selected?null:item.item_id);setCheckOffset(0);}}>Проверить инструкцию и чек-лист</Button></li>)}</ul><PlanningPages offset={offset} total={query.data.total} onPage={n=>{setOffset(n);setSelected(null);}}/>
-    {item&&<section className="min-w-0 space-y-2 text-sm" aria-label="Утверждаемая инструкция"><p className="whitespace-pre-wrap">{item.execution.instructions}</p><p className="whitespace-pre-wrap">Безопасность: {item.execution.safety_notes}</p><p className="whitespace-pre-wrap">Методика: {item.execution.methodology_ref}</p><p className="whitespace-pre-wrap">Примечание: {item.execution.engineer_note||'Нет'}</p><ul>{item.execution.checklist.slice(checkOffset,checkOffset+25).map((c,i)=><li key={checkOffset+i}>{checkOffset+i+1}. {c.text}{c.unit&&` (${c.unit})`}{c.photo_required?' · Фото до и после':''}</li>)}</ul><PlanningPages offset={checkOffset} total={item.execution.checklist.length} onPage={setCheckOffset}/></section>}
+    {item&&<section className="min-w-0 space-y-2 text-sm" aria-label="Утверждаемая инструкция"><p className="whitespace-pre-wrap">{item.execution.instructions}</p><p className="whitespace-pre-wrap">Безопасность: {item.execution.safety_notes}</p><p className="whitespace-pre-wrap">Методика: {item.execution.methodology_ref}</p><p className="whitespace-pre-wrap">Примечание: {item.execution.engineer_note||'Нет'}</p><ul>{item.execution.checklist.slice(checkOffset,checkOffset+25).map((c,i)=><li key={checkOffset+i} className="[overflow-wrap:anywhere]">{checkOffset+i+1}. {c.text}{c.unit&&` (${c.unit})`}{photoNote(c)}</li>)}</ul><PlanningPages offset={checkOffset} total={item.execution.checklist.length} onPage={setCheckOffset}/></section>}
   </div>;
 }

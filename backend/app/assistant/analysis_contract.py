@@ -176,6 +176,9 @@ class TaskAcceptanceReceipt(AnalyticsModel):
     saved_reports: list[dict] = Field(default_factory=list)
     submission_blocks: list[str] = Field(default_factory=list)
     submission_ready: bool | None = None
+    photo_requirements: list[dict] = Field(default_factory=list)
+    photo_issues: list[str] = Field(default_factory=list)
+    unavailable_file_ids: list[UUID] = Field(default_factory=list)
 
     @model_validator(mode='after')
     def consistent(self):

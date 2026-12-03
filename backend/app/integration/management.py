@@ -3,6 +3,7 @@
 Equipment CRUD and user/profile/role capabilities adapt new_backend c559d27.
 The existing opaque session, site scope, CSRF and revision protocol remain shared.
 """
+from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta, timezone
@@ -30,6 +31,7 @@ from app.scheduling.shifts import expand_shift,employment_availability
 from app.security.permissions import permission_profile, permits
 from .assignments import _lock
 from .calendar import _json_value, configured_pattern, checklist_for_rule
+from .photo_evidence import photo_policy_field
 
 PREFIX='/api/v1/maintenance'
 
@@ -183,7 +185,8 @@ def service_configurations(v,equipment_id,*,include_effectivity=False):
             checklist=[dict(source_item_key=parameters.get('checklist_metadata',{}).get(str(r.checklist_template_id),{}).get('source_item_key'),source_refs=parameters.get('checklist_metadata',{}).get(str(r.checklist_template_id),{}).get('source_refs',[]),text=r.prompt,answer_kind={'checkbox':'boolean','number':'number','text':'text','photo':'boolean'}[r.input_kind],
                 unit=r.unit_code,required=r.is_required,
                 visual_verifiability=parameters.get('checklist_metadata',{}).get(str(r.checklist_template_id),{}).get('visual_verifiability','not_verifiable'),
-                photo_required=parameters.get('checklist_metadata',{}).get(str(r.checklist_template_id),{}).get('photo_required',r.input_kind=='photo'))
+                 photo_required=parameters.get('checklist_metadata',{}).get(str(r.checklist_template_id),{}).get('photo_required',r.input_kind=='photo'),
+                 **photo_policy_field(parameters.get('checklist_metadata',{}).get(str(r.checklist_template_id),{})))
                 for r in checklist_for_rule(v,op.operation_template_id,parameters)],
              enabled=rule.publication_status=='published',source_text=rule.source_text,methodology_ref=parameters.get('methodology_ref'),measurement_requirements=parameters.get('measurement_requirements',[]),required_acts=parameters.get('required_acts',[])))
         if include_effectivity:
@@ -194,6 +197,39 @@ def service_configurations(v,equipment_id,*,include_effectivity=False):
                             effective_from=max(binding.valid_from, rule.active_from, edition.effective_from),
                             effective_until=min(ends, default=None))
     return rows
+
+
+def _retained_photo_policies(v, old_rule, incoming):
+    if old_rule is None or all('photo_policy' in item.model_fields_set for item in incoming):
+        return {}
+    params = old_rule.schedule_parameters
+    metadata = params.get('checklist_metadata', {})
+    if not any(row.get('photo_policy') is not None for row in metadata.values()):
+        return {}
+
+    def key(source, prompt, kind, unit):
+        return ('source', source) if source else ('checklist', prompt, kind, unit)
+
+    previous = defaultdict(list)
+    for item in checklist_for_rule(v, old_rule.operation_template_id, params):
+        meta = metadata.get(str(item.checklist_template_id), {})
+        kind = {'checkbox': 'boolean', 'number': 'number', 'text': 'text', 'photo': 'boolean'}[item.input_kind]
+        previous[key(meta.get('source_item_key'), item.prompt, kind, item.unit_code)].append(meta.get('photo_policy'))
+    next_items = defaultdict(list)
+    for index, item in enumerate(incoming, 1):
+        next_items[key(item.source_item_key, item.text, item.answer_kind, item.unit)].append((index, item))
+
+    retained = {}
+    for identity, policies in previous.items():
+        if not any(policy is not None for policy in policies):
+            continue
+        matches = next_items.get(identity, [])
+        if matches and all('photo_policy' in item.model_fields_set for _, item in matches):
+            continue
+        if len(matches) != 1 or len(policies) != 1:
+            raise HTTPException(409, 'Нельзя однозначно перенести фотополитику. Укажите её явно для изменённого чек-листа.')
+        retained[matches[0][0]] = policies[0]
+    return retained
 
 
 def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
@@ -252,6 +288,7 @@ def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
             old.rule.schedule_parameters=dict(old.rule.schedule_parameters,checklist_ids=[str(c.checklist_template_id) for c in checks.values()])
         if v.one('maintenance_types',maintenance_type_id=op.maintenance_type_id).name!=data.maintenance_type:
             raise HTTPException(422,'Для изменения вида ТО создайте отдельную операцию')
+        retained_policies = _retained_photo_policies(v, old.rule if old else None, data.checklist)
         for skill in data.qualification_ids: v.one('skills',skill_id=skill)
         document=v.repo.add('regulation_documents',site_id=eq.site_id,title=data.title,
             source_kind='demo' if eq.properties.get('data_origin')=='synthetic_demo' else 'internal')
@@ -264,6 +301,9 @@ def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
                 unit_code=item.unit,is_required=item.required,position=index)
             checks.append(str(check.checklist_template_id))
             check_metadata[str(check.checklist_template_id)]=dict(visual_verifiability=item.visual_verifiability,photo_required=item.photo_required,source_item_key=item.source_item_key,source_refs=item.source_refs)
+            policy = item.photo_policy.model_dump() if item.photo_policy is not None else retained_policies.get(index)
+            if policy is not None:
+                check_metadata[str(check.checklist_template_id)]['photo_policy'] = policy
         parameters=dict(methodology_ref=data.methodology_ref,measurement_requirements=[json.loads(r.model_dump_json()) for r in data.measurement_requirements],required_acts=data.required_acts,calendar_pattern=json.loads(data.pattern.model_dump_json()),norm_unit=data.norm_unit,
             calendar_basis=data.basis,
             planning_duration_minutes=data.duration_minutes,duration_basis='configured:explicit-duration',

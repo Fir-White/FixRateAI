@@ -71,6 +71,25 @@ class WorkbookOrderRows(StoredWorkbookVersion):
     offset: int = Field(default=0, ge=0, le=1_000_000)
 
 
+class WorkbookInstructionChange(StoredWorkbookVersion):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class WorkbookOperationChange(WorkbookInstructionChange):
+    effective_from: date
+
+
+class OperationXlsx(Arguments):
+    equipment_id: UUID
+    binding_id: UUID
+
+
+class InstructionXlsx(Arguments):
+    document_id: UUID
+    revision: int = Field(ge=1, le=2_147_483_647)
+    operation_id: UUID
+
+
 class WorkbookUpload(Arguments):
     operation: Literal['upload']
     attachment_id: UUID
@@ -142,6 +161,19 @@ class WorkOrder(Arguments):
     task_id: UUID
 
 
+class TaskInstructionChange(WorkOrder):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class StartedInstructionConsent(WorkOrder):
+    proposal_id: UUID
+
+
+class StartedInstructionDocument(StartedInstructionConsent):
+    document_id: UUID
+    side: Literal["before", "after"]
+
+
 class WorkOrderInstructionSearch(Arguments):
     query: str = Field(min_length=1, max_length=300)
     task_id: UUID | None = Field(default=None, description="Можно опустить для задания, выбранного в этом диалоге.")
@@ -154,6 +186,12 @@ class ProposedReport(ReportAttachAndSubmit):
 class ReportPhotos(WorkOrder):
     phases: list[Literal['before', 'after']] = Field(default_factory=lambda: ['before', 'after'], min_length=1, max_length=2)
     compare_with_attachment: bool = Field(default=False, description='Только если пользователь явно просит сопоставить сообщение со снимками отчёта.')
+
+
+class DraftPhotoAdvice(WorkOrder):
+    expected_revision: int = Field(gt=0)
+    execution_id: UUID
+    photo_id: UUID
 
 
 class ProposedPhotoReview(WorkOrder):
@@ -194,6 +232,10 @@ class ProposedCatalogDraft(Arguments):
 
 class Equipment(Arguments):
     equipment_id: UUID
+
+
+class InstructionDraft(Equipment):
+    operation_id: UUID
 
 
 class EquipmentSearch(Arguments):
@@ -415,6 +457,8 @@ def _filename_photo_labels(files):
 
 
 def _required_photo_point(report):
+    if any(row.get('photoPolicy') is not None for row in report['checklist']):
+        return None  # New policies need explicit item, phases and angle; never infer a legacy pair.
     required = [row['id'] for row in report['checklist'] if row['photoRequired']]
     return required[0] if len(required) == 1 else None
 
@@ -434,11 +478,54 @@ class ToolSession:
         self.registry = available(app, principal.role, 'assistant')
         engineer = has_role(principal.role, ('engineer',), exact=True)
         self.definition = dict(COMMON) if engineer or principal.role == 'executor' else {}
+        if 'components_read' in self.registry:
+            self.definition['read_equipment_components'] = (Equipment,
+                'Читать установленные и снятые детали выбранного оборудования, остаток подтверждённого ресурса '
+                'и расчётную дату его исчерпания. Не прогноз отказа; без достаточных данных дата неизвестна.')
+        if 'draft_photo_advice' in self.registry:
+            self.definition['inspect_draft_photo'] = (DraftPhotoAdvice,
+                'Только по явной просьбе автора осмотреть конкретный сохранённый кадр несданного отчёта. '
+                'Прочитайте наряд и передайте его ревизию, ID попытки и выбранного фото; если кадр неясен, уточните. '
+                'Один кадр, только локальная модель. Не меняет отчёт, комплектность и приёмку.')
         if 'task_instructions' in self.registry:
             self.definition['search_work_order_instructions'] = (WorkOrderInstructionSearch,
                 'Искать утверждённую редакцию технологической инструкции для наряда. '
                 'Передайте ключевой раздел, термин либо артикул. В чате из наряда task_id можно не передавать. '
-                'Вызывайте для вопросов о подготовке, ходе работы, безопасности, измерениях и требованиях.')
+                  'Вызывайте для вопросов о подготовке, ходе работы, безопасности, измерениях и требованиях.')
+        if 'task_instruction_change_confirm' in self.registry:
+            self.definition.update({
+                'preview_task_instruction_change': (WorkOrder,
+                    'Сравнить закреплённые и актуальные утверждённые инструкции для назначенного, ещё не начатого наряда. Только чтение.'),
+                'propose_task_instruction_change': (TaskInstructionChange,
+                    'Только по явной просьбе заменить инструкции точного назначенного наряда и с указанным человеком основанием. '
+                    'Не используйте для начатой работы, подмены нормы или чек-листа. Без клика ничего не меняется.'),
+            })
+        if 'started_instruction_propose' in self.registry:
+            self.definition.update({
+                'preview_started_instruction_change': (WorkOrder,
+                    'Сверить действующие и новые инструкции начатого наряда без изменения отчёта.'),
+                'propose_started_instruction_change': (TaskInstructionChange,
+                    'По явной просьбе главного инженера подготовить карточку отправки предложения автору черновика. '
+                    'Укажите наряд и причину человека. Не заменяет инструкции.'),
+            })
+        if 'started_instruction_proposals' in self.registry:
+            self.definition['read_started_instruction_proposals'] = (WorkOrder,
+                'Прочитать сохранённые предложения по инструкциям этого наряда и их состояние, без изменений.')
+            self.definition['read_started_instruction_document'] = (StartedInstructionDocument,
+                'Читать точный текст документа на стороне before или after сохранённого предложения, не действующую редакцию по умолчанию.')
+        if 'started_instruction_confirm' in self.registry:
+            self.definition['propose_started_instruction_consent'] = (StartedInstructionConsent,
+                'По явной просьбе автора подготовить карточку согласия на точное сохранённое предложение. '
+                'Сначала прочитайте предложения. Без подтверждения человеком редакция не меняется.')
+        if 'instruction_generate' in self.registry:
+            self.definition.update({
+                'find_instruction_operations': (Equipment,
+                    'Прочитать коды и идентификаторы операций для известного оборудования перед подготовкой проекта.'),
+                'propose_instruction_draft': (InstructionDraft,
+                    'Только по явной просьбе создать проект технологической инструкции с ИИ. Передайте точную операцию '
+                    'и оборудование из серверного чтения или ссылки. Готовит карточку подтверждения без вызова генератора; '
+                    'после подтверждения сохранится только черновик. Не утверждает инструкцию.'),
+            })
         if permits(principal.role, 'order_table'):
             self.definition.update(WORKSHEET)
         if 'workbooks_list' in self.registry:
@@ -453,6 +540,23 @@ class ToolSession:
                 'find_workbook_order_rows': (WorkbookOrderRows, 'Найти строки листа изменений в сохранённой версии и увидеть, к каким нарядам они относятся.'),
                 'preview_workbook_order': (StoredWorkbookRow, 'Проверить изменения указанной строки листа «Изменения нарядов» сохранённой версии. Не изменяет наряд.'),
                 'propose_workbook_order': (StoredWorkbookRow, 'Только по явной просьбе применить изменения к выпущенному наряду. Передайте точные книгу, версию, строку и основание. Создаёт карточку с проверенным diff, а не меняет данные.'),
+            })
+        if 'workbook_instruction_apply' in self.registry:
+            self.definition.update({
+                'download_instruction_xlsx': (InstructionXlsx,
+                    'Дать ссылку на XLSX указанной редакции инструкции для правки. Нужны точные ID документа и операции.'),
+                'propose_workbook_instruction': (WorkbookInstructionChange,
+                    'По явной просьбе проверить «Правка инструкции» в конкретной сохранённой версии XLSX и подготовить '
+                    'карточку с полным сравнением. Требует основание. После подтверждения создаёт только черновик.'),
+            })
+        if 'workbook_operation_apply' in self.registry:
+            self.definition.update({
+                'download_operation_xlsx': (OperationXlsx,
+                    'Выгрузить XLSX для правки описания настроенной операции по точной привязке оборудования.'),
+                'propose_workbook_operation': (WorkbookOperationChange,
+                    'Только по явной просьбе изменить описание операции из конкретной сохранённой версии книги. '
+                    'Укажите дату вступления в силу и основание человека; не угадывайте дату. '
+                    'Проверяет конфликт нарядов и показывает правку. До подтверждения регламент не меняется.'),
             })
         if not any(row['mime_type'] == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
                    for row in files):
@@ -607,7 +711,7 @@ class ToolSession:
         result = await self.backend('workbook_download', path=args.model_dump(mode='json'))
         return Observation(result, resources=(result['resource'],), final_answer='Указанная версия XLSX доступна по ссылке.')
 
-    async def _propose_workbook(self, name, arguments, note):
+    async def _propose_change(self, name, arguments, note=''):
         if self.proposal:
             raise HTTPException(409, 'В этом ответе уже подготовлена карточка. Другие изменения запросите отдельно.')
         with self.app.state.factory() as session:
@@ -634,7 +738,7 @@ class ToolSession:
             body.update(expected_version=command.version, idempotency_key=str(uuid4()))
         else:
             tool, path = 'workbook_catalog', dict(book_id=str(command.book_id), version=command.version)
-        return await self._propose_workbook(tool, dict(path=path, body=body), 'Сверьте книгу, версию и приложенный файл.')
+        return await self._propose_change(tool, dict(path=path, body=body), 'Сверьте книгу, версию и приложенный файл.')
 
     async def preview_workbook_order(self, args):
         return await self.backend('workbook_order_preview',
@@ -652,10 +756,37 @@ class ToolSession:
         preview = await self.preview_workbook_order(args)
         if not preview['can_apply']:
             return preview
-        return await self._propose_workbook('workbook_order_apply', dict(
+        return await self._propose_change('workbook_order_apply', dict(
             path=args.model_dump(mode='json', include={'book_id', 'version'}),
             body=dict(row_number=args.row_number, reason=args.reason, preview_digest=preview['preview_digest'],
                       idempotency_key=str(uuid4()), confirm_assigned=preview['requires_assigned_confirmation'])), '')
+
+    async def download_instruction_xlsx(self, args):
+        result = await self.backend(
+            'instruction_xlsx_export', path=args.model_dump(mode='json', include={'document_id', 'revision'}),
+            query={'operation_id': str(args.operation_id)},
+        )
+        return Observation(result, resources=(result['resource'],), final_answer='Редакция инструкции в XLSX доступна по ссылке.')
+
+    async def propose_workbook_instruction(self, args):
+        path = args.model_dump(mode='json', include={'book_id', 'version'})
+        body = {'reason': args.reason}
+        preview = await self.backend('workbook_instruction_preview', path=path, body=body)
+        return await self._propose_change('workbook_instruction_apply', dict(
+            path=path, body={**body, 'preview_digest': preview['preview_digest'], 'request_id': str(uuid4())},
+        ), '')
+
+    async def download_operation_xlsx(self, args):
+        result = await self.backend('operation_xlsx_export', path=args.model_dump(mode='json'))
+        return Observation(result, resources=(result['resource'],), final_answer='Файл для правки описания доступен по ссылке.')
+
+    async def propose_workbook_operation(self, args):
+        path = args.model_dump(mode='json', include={'book_id', 'version'})
+        body = args.model_dump(mode='json', include={'reason', 'effective_from'})
+        preview = await self.backend('workbook_operation_preview', path=path, body=body)
+        return await self._propose_change('workbook_operation_apply', dict(
+            path=path, body={**body, 'preview_digest': preview['preview_digest'], 'request_id': str(uuid4())},
+        ), '')
 
     async def read_work_order(self, args):
         data = await self.backend('task_read', path=dict(task_id=args.task_id))
@@ -676,7 +807,9 @@ class ToolSession:
                 data['readiness'] = dict(status='stale')
             else:
                 data['readiness'] = {key: readiness[key] for key in ('revision', 'execution_id', 'ready',
-                    'submission_ready', 'missing_materials', 'acceptance_blocks', 'submission_blocks')}
+                     'submission_ready', 'missing_materials', 'acceptance_blocks', 'submission_blocks')}
+                if 'photo_requirements' in readiness:
+                    data['readiness']['photo_requirements'] = readiness['photo_requirements']
         return data
 
     async def search_work_order_instructions(self, args):
@@ -684,7 +817,83 @@ class ToolSession:
         if task_id is None:
             raise HTTPException(422, 'Сначала найдите нужный наряд.')
         result = await self.backend('rag_search', query=dict(task_id=str(task_id), q=args.query, limit=4))
-        return {key: result[key] for key in ('status', 'citations', 'limitations')}
+        return {key: result[key] for key in ('status', 'citations', 'limitations', 'operation_context') if key in result}
+
+    async def inspect_draft_photo(self, args):
+        value = await self.backend('draft_photo_advice', path=dict(task_id=args.task_id),
+                                   body=args.model_dump(mode='json', exclude={'task_id'}))
+        self.scope['tasks'].add(str(args.task_id))
+        note = value['observation'] or ('Локальная модель недоступна.' if value['status'] == 'unavailable'
+                                       else 'Не удалось получить наблюдение по этому кадру.')
+        return Observation({key: value[key] for key in ('scope', 'taskId', 'taskRevision', 'executionId', 'photoId', 'status')},
+                           final_answer=f"Подсказка по одному кадру: {note}\n\n{value['limitations'][0]}")
+
+    async def preview_task_instruction_change(self, args):
+        return await self.backend('task_instruction_change_preview', path=dict(task_id=str(args.task_id)))
+
+    async def propose_task_instruction_change(self, args):
+        preview = await self.preview_task_instruction_change(args)
+        return await self._propose_change('task_instruction_change_confirm', dict(
+            path=dict(task_id=str(args.task_id)), body=dict(
+                expected_revision=preview['expected_revision'], preview_digest=preview['preview_digest'],
+                request_id=str(uuid4()), reason=args.reason.strip(),
+            ),
+        ))
+
+    async def preview_started_instruction_change(self, args):
+        value = await self.backend('started_instruction_preview', path=dict(task_id=str(args.task_id)))
+        self.scope['tasks'].add(str(args.task_id))
+        return value
+
+    async def read_started_instruction_proposals(self, args):
+        value = await self.backend('started_instruction_proposals', path=dict(task_id=str(args.task_id)))
+        self.scope['tasks'].add(str(args.task_id))
+        return value
+
+    async def read_started_instruction_document(self, args):
+        value = await self.backend('task_instruction_read', path=dict(task_id=str(args.task_id), document_id=str(args.document_id)),
+                                   query=dict(proposal_id=str(args.proposal_id), side=args.side))
+        self.scope['tasks'].add(str(args.task_id))
+        return value
+
+    async def propose_started_instruction_change(self, args):
+        preview = await self.preview_started_instruction_change(args)
+        return await self._propose_change('started_instruction_propose', dict(
+            path=dict(task_id=str(args.task_id)),
+            body={**{key: preview[key] for key in ('expected_revision', 'execution_id', 'preview_digest')},
+                  'request_id':str(uuid4()), 'reason':args.reason.strip()},
+        ))
+
+    async def propose_started_instruction_consent(self, args):
+        path = dict(task_id=str(args.task_id), proposal_id=str(args.proposal_id))
+        result = await self.backend('started_instruction_proposals', path=dict(task_id=path['task_id']),
+                                    query=dict(proposal_id=path['proposal_id']))
+        proposal = next(iter(result['items']), None)
+        if not proposal:
+            raise HTTPException(404, 'Предложение не найдено.')
+        self.scope['tasks'].add(path['task_id'])
+        return await self._propose_change('started_instruction_confirm', dict(
+            path=path, body={key: proposal[key] for key in ('expected_revision', 'execution_id')},
+        ))
+
+    async def find_instruction_operations(self, args):
+        rows = await self.backend('regulations_read', path=args.model_dump(mode='json'), query={'include_effectivity': True})
+        operations = {row['operation_id']: {key: row[key] for key in ('operation_id', 'title', 'code')}
+                      for row in rows if row['operation_available']}
+        return dict(items=list(operations.values())[:25], total=len(operations))
+
+    async def propose_instruction_draft(self, args):
+        if self.proposal:
+            raise HTTPException(409, 'В этом ответе уже подготовлена карточка. Другие изменения запросите отдельно.')
+        arguments = dict(body=dict(args.model_dump(mode='json'), request_id=str(uuid4())))
+        with self.app.state.factory() as session:
+            action = await service.propose(
+                self.app, session, self.principal, self.thread, self.registry['instruction_generate'],
+                arguments, '', self.headers, self.turn_id,
+            )
+        self.proposal = action['action_id']
+        return Observation(dict(status='awaiting_confirmation', action_id=str(self.proposal)),
+                           final_answer='Проверьте оборудование и операцию в карточке. Черновик ещё не создан.')
 
     def general_report_target(self):
         if (self.thread.get('subject_task_id') or 'propose_report_attach_and_submit' not in self.definition
@@ -834,6 +1043,12 @@ class ToolSession:
         if has_role(self.principal.role, ('engineer',), exact=True):
             data['latestAcceptedService'] = await self.read_equipment_service_history(args)
         return data
+
+    async def read_equipment_components(self, args):
+        data = await self.backend('components_read', path=dict(equipment_id=args.equipment_id))
+        self.scope['equipment'].add(str(args.equipment_id))
+        return dict(visibility=self.visibility, items=[{key: value for key, value in row.items() if key != 'readings'}
+                                                       for row in data])
 
     async def read_regulations(self, args):
         data = await self.backend('regulations_read', path=dict(equipment_id=args.equipment_id),

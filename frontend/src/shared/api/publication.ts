@@ -1,7 +1,7 @@
 import { request } from './request';
 import type { DraftPolicy,PlanIssue,PlanValidation } from './draftPlans';
 
-export interface ExecutionCheck {text:string;answer_kind:'boolean'|'number'|'text';unit?:string|null;required:boolean;visual_verifiability:'visible'|'partial'|'not_verifiable';photo_required:boolean}
+export interface ExecutionCheck {text:string;answer_kind:'boolean'|'number'|'text';unit?:string|null;required:boolean;visual_verifiability:'visible'|'partial'|'not_verifiable';photo_required:boolean;photo_policy?:import('@/shared/types/domain').PhotoPolicy|null}
 export interface ExecutionProfile {row_number:number;instructions:string;safety_notes:string;methodology_ref:string;engineer_note:string;checklist:ExecutionCheck[]}
 export interface RegulationSupplement {binding_id:string;safety_notes:string;engineer_note:string}
 export interface RegulationProfileChoice {binding_id:string;rule_id:string;regulation_id:string;equipment_id:string;equipment_name:string;code:string;title:string;instructions:string;methodology_ref:string;safety_notes:string;checklist:ExecutionCheck[];source_complete:boolean}

@@ -49,6 +49,7 @@ export interface ChecklistSetting {
   source_item_key?:string|null;source_refs?:string[];
   text:string;answer_kind:"boolean"|"number"|"text";unit:string|null;required:boolean;
   visual_verifiability:"visible"|"partial"|"not_verifiable";photo_required:boolean;
+  photo_policy?: import("./domain").PhotoPolicy | null;
 }
 export interface ShiftRule {
   shift_rule_id?: string; label: string; pattern: CalendarPattern; valid_from: string; valid_until: string | null;

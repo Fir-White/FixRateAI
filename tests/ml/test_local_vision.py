@@ -100,6 +100,67 @@ def test_hidden_work_does_not_call_model(canonical_photo_review_request):
     assert result.status=="not_verifiable" and client.calls==0
 
 
+@pytest.mark.parametrize("phase", ["before", "after"])
+def test_required_single_photo_is_analyzed_but_does_not_satisfy_pair(canonical_photo_review_request, monkeypatch, phase):
+    client = LocalVisionClient(CONFIG)
+    request = canonical_photo_review_request
+    assert request.operation.checklist[0].photo_required
+    frame = next(p for p in request.photos if p.phase == phase)
+    storage = photos(request)
+    request = request.model_copy(update={"photos": [frame]})
+
+    def response(path, payload=None):
+        if path == "/api/tags":
+            return {"models": [{"name": CONFIG.model, "digest": CONFIG.digest}]}
+        assert len(payload["messages"][-1]["images"]) == 1
+        return dict(done=True, done_reason="stop", model=CONFIG.model, message=dict(content=json.dumps({
+            "description": 'Видна рамка шкалы и метка "М-01": корпус без трещин.',
+            "visible_defects": [], "uncertain_features": [],
+        })))
+
+    monkeypatch.setattr(client, "request", response)
+    result = review_local_photos(request, storage.__getitem__, config=CONFIG, client=client,
+                                comparability_confirmed=lambda *_: True)
+    assert result.status == "uncertain" and result.model_ref == CONFIG.model_ref
+    item, = result.item_results
+    assert item.verdict == "uncertain"
+    assert item.before_photo_id == (frame.photo_id if phase == "before" else None)
+    assert item.after_photo_id == (frame.photo_id if phase == "after" else None)
+    assert 'Видна рамка шкалы и метка "М-01": корпус без трещин.' in item.observation and "пара" in item.observation
+    assert item.visual_assessment.evidence_class == "manual_review"
+    assert item.visual_assessment.conclusion == "insufficient_evidence"
+    assert item.visual_assessment.visible_changes == []
+
+
+@pytest.mark.parametrize("contaminated", [
+    pytest.param({"description": '"Виден корпус.", "defects_or_doubts": []} {"question":"Опиши кратко кадр."}'},
+                 id="live-provider-shape"),
+    pytest.param({"description": 'Виден корпус.", "defects_or_doubts": []'}, id="partial-json"),
+    pytest.param({"uncertain_features": [{"question": "Опиши кадр."}]}, id="nested-field"),
+])
+def test_structured_provider_text_does_not_become_draft_advice(canonical_photo_review_request, monkeypatch, contaminated):
+    client = LocalVisionClient(CONFIG)
+    request = canonical_photo_review_request
+    request = request.model_copy(update={
+        "photos": request.photos[:1],
+        "report": request.report.model_copy(update={"state": "draft", "submitted_at": None}),
+    })
+    observation = dict(description="Виден корпус.", visible_defects=[], uncertain_features=[])
+    observation.update(contaminated)
+
+    def response(path, payload=None):
+        if path == "/api/tags":
+            return {"models": [{"name": CONFIG.model, "digest": CONFIG.digest}]}
+        assert path == "/api/chat" and len(payload["messages"][-1]["images"]) == 1
+        return dict(done=True, done_reason="stop", model=CONFIG.model,
+                    message=dict(content=json.dumps(observation)))
+
+    monkeypatch.setattr(client, "request", response)
+    result = review_local_photos(request, lambda _: make_test_jpeg("dirty"), config=CONFIG, client=client)
+    assert (result.status, result.error_code) == ("failed", "LOCAL_VISION_INVALID_RESPONSE")
+    assert not result.item_results and result.model_ref is None
+
+
 @pytest.mark.parametrize("url", ["https://api.example.test","http://example.test","http://vision.evil.test",
     "http://user:pass@127.0.0.1:11434","http://localhost:11434/path","http://localhost:11434?redirect=cloud"])
 def test_external_endpoints_are_rejected(monkeypatch,url):
