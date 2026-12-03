@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.FixRate.Workspace" parent="Theme.FixRate">
+        <item name="android:windowSplashScreenBackground">#020706</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_fixrate_launcher</item>
+    </style>
+</resources>

@@ -7,8 +7,9 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:icon="@mipmap/ic_fixrate"
+        android:icon="@mipmap/ic_fixrate_launcher"
         android:label="FixRate"
+        android:roundIcon="@mipmap/ic_fixrate_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.FixRate"
         android:usesCleartextTraffic="${allowLocalHttp}">
@@ -20,7 +21,11 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/capture_paths" />
         </provider>
         <activity android:name=".MainActivity" android:exported="${debugOfflineEntry}" />
-        <activity android:name=".WebWorkspaceActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+        <activity
+            android:name=".WebWorkspaceActivity"
+            android:exported="true"
+            android:theme="@style/Theme.FixRate.Workspace"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

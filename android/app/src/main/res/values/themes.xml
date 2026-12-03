@@ -5,4 +5,5 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:fontFamily">sans</item>
     </style>
+    <style name="Theme.FixRate.Workspace" parent="Theme.FixRate" />
 </resources>
