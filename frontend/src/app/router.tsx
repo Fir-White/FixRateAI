@@ -4,8 +4,10 @@ import { lazyPage, pageModule } from "./pageModule";
 import { createRoutesFromElements, matchRoutes, Navigate, Route, useLocation, useRoutes } from "react-router-dom";
 import { RequireRole, RequireSession } from "@/app/guards";
 import { LoadingState } from "@/shared/ui/States";
+import { WorkspaceStartup } from "@/shared/ui/WorkspaceStartup";
 import { AppShell } from "@/layouts/AppShell";
 import { ExecutorLayout } from "@/layouts/ExecutorLayout";
+import { MORE_PATH, PHONE_ROLES } from "@/layouts/navigation";
 import { LoginPage } from "@/pages/LoginPage";
 import { RegistrationPage } from "@/pages/RegistrationPage";
 const SetupPage = lazy(() => import("@/pages/SetupPage").then(module => ({ default: module.SetupPage })));
@@ -34,7 +36,7 @@ const WorkforceSettingsPage = lazyPage(pageLoaders.WorkforceSettingsPage);
 const ProfilePage = lazyPage(pageLoaders.ProfilePage);
 const PersonalShiftsPage = lazyPage(pageLoaders.PersonalShiftsPage);
 
-const WorkspaceLayout = lazyPage(pageModule(() => import("@/layouts/WorkspaceLayout").then(module => ({ default: module.WorkspaceLayout }))), "Загрузка рабочего пространства");
+const WorkspaceLayout = lazyPage(pageModule(() => import("@/layouts/WorkspaceLayout").then(module => ({ default: module.WorkspaceLayout }))), <WorkspaceStartup />);
 const AuthLayout = lazy(() => import("@/pages/AuthLayout").then(module => ({ default: module.AuthLayout })));
 
 function WorkspaceAccess() {
@@ -52,7 +54,7 @@ function WorkspaceAccess() {
 
 const routes = createRoutesFromElements(
   <>
-    <Route element={<Suspense fallback={<div className="auth-pending"><LoadingState label="Загрузка входа" /></div>}><AuthLayout /></Suspense>}>
+    <Route element={<Suspense fallback={<WorkspaceStartup />}><AuthLayout /></Suspense>}>
       <Route path="/setup" element={<Suspense fallback={<LoadingState />}><SetupPage /></Suspense>} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegistrationPage />} />
@@ -65,6 +67,7 @@ const routes = createRoutesFromElements(
         <Route element={<AppShell />}>
           <Route path="/assistant" element={<AssistantPage />} />
           <Route path="/profile" element={<ProfilePage />} />
+          <Route path={MORE_PATH} handle={{ roles: PHONE_ROLES }} element={null} />
           <Route path="/director" handle={{ roles: ["director"] }} element={<DispatcherPage />} />
           <Route path="/executive" element={<Navigate to="/director" replace />} />
           <Route path="/chief-engineer" handle={{ roles: ["chief_engineer"] }} element={<DispatcherPage />} />

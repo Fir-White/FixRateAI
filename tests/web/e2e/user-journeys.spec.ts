@@ -72,8 +72,13 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       return route.fulfill({ json: [] });
     });
     await page.goto("/executor");
-    if (width < 1100) await page.getByRole("button", { name: "Открыть меню" }).click();
-    await page.getByRole("navigation", { name: "Основная навигация" }).getByRole("link", { name: "Мои отчёты" }).click();
+    if (width < 900) {
+      await page.getByRole("navigation", { name: "Быстрые разделы" }).getByRole("link", { name: "Ещё" }).click();
+      await page.getByRole("navigation", { name: "Разделы FixRate" }).getByRole("link", { name: /^Мои отчёты/ }).click();
+    } else {
+      if (width < 1100) await page.getByRole("button", { name: "Открыть меню" }).click();
+      await page.getByRole("navigation", { name: "Основная навигация" }).getByRole("link", { name: "Мои отчёты" }).click();
+    }
     const report = page.getByRole("link", { name: job.title });
     await expect(report).toHaveAttribute("href", `/executor/tasks/${job.id}`);
     await expect(page.getByText("Очистка сетчатого фильтра")).toHaveCount(0);
@@ -83,7 +88,11 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: info.outputPath(`executor-reports-${width}.png`) });
     await page.goBack();
-    await expect(page.getByRole("heading", { name: "С чего начнём рабочий день?" })).toBeVisible();
+    if (width < 900) {
+      await expect(page.getByRole("heading", { name: "Ещё", exact:true })).toBeVisible();
+      await page.goBack();
+    }
+    await expect(page.getByRole("heading", { name: width < 900 ? "Мой день" : "С чего начнём рабочий день?" })).toBeVisible();
   });
 }
 

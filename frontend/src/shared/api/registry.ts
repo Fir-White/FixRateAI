@@ -1,4 +1,5 @@
 import { request } from './request';
+import { downloadBlob } from '../lib/workspaceDownload';
 import type { Building, ComponentInput, EquipmentRegistry, InstalledComponent, SystemGroup } from '../types/registry';
 const base = '/api/v1/maintenance';
 const send = <T>(path: string, method: string, body: unknown) => request<T>(base + path, { method, body: JSON.stringify(body) });
@@ -14,7 +15,7 @@ export const registryApi = {
   downloadExcel: async (template = false) => {
     const response = await fetch(base+'/registry/excel'+(template?'?template=true':''), {credentials:'same-origin'});
     if(!response.ok) throw new Error('Не удалось скачать Excel');
-    const url = URL.createObjectURL(await response.blob()); const link = document.createElement('a'); link.href=url; link.download=template?'fixrate-registry-template.xlsx':'fixrate-registry.xlsx';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    downloadBlob(await response.blob(), template ? 'fixrate-registry-template.xlsx' : 'fixrate-registry.xlsx');
   },
   install: (id: string, body: ComponentInput) => send<InstalledComponent>(`/equipment/${encodeURIComponent(id)}/components`, 'POST', body),
   updateComponent: (id: string, body: Pick<ComponentInput,'name'|'part_number'|'serial_number'|'resource_limit'|'resource_basis'> & {expected_revision:number}) => send<InstalledComponent>(`/registry/components/${encodeURIComponent(id)}`, 'PATCH', body),

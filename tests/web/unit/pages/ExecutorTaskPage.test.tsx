@@ -5,6 +5,7 @@ import { ExecutorTaskPage } from "@/pages/ExecutorTaskPage";
 import { maintenanceApi, type TaskBundle } from "@/shared/api/maintenance";
 import { request } from "@/shared/api/request";
 import { demoTasks } from "@/shared/mocks/data";
+import * as workspace from "@/shared/lib/workspaceReport";
 
 vi.mock("@/shared/api/request", async importOriginal => ({
   ...await importOriginal<typeof import("@/shared/api/request")>(),
@@ -59,6 +60,96 @@ it("reads the two pinned proposal texts and preserves an unsaved draft on a reje
   } finally {
     vi.mocked(request).mockReset().mockResolvedValue([]);
   }
+});
+
+it("opens native recovery for the exact report when an online revision conflicts", async () => {
+  const hasWorkspace = vi.spyOn(workspace,"hasWorkspaceReports").mockReturnValue(true);
+  const bridge = vi.spyOn(workspace,"workspaceReportCall");
+  const task = { ...demoTasks[0], id:"task", revision:8, state:"in_progress" as const, assignees:[{executorId:"executor",name:"Исполнитель",qualifications:[]}] };
+  const execution = { id:"attempt", taskId:"task", attemptNumber:1, state:"draft" as const, narrative:"", submittedAt:null, checklist:[], photos:[] };
+  vi.mocked(maintenanceApi.getExecutorTask).mockResolvedValue({task,execution,allowedActions:["edit_report"],review:null,decision:null});
+  bridge.mockImplementation(async action=>action==="prepare"
+    ? {task:{...task,revision:7},execution,draft:{baseRevision:7,executionId:"attempt",narrative:"Локальная правка"}}
+    : null as never);
+  try {
+    render(<MemoryRouter initialEntries={["/executor/tasks/task"]}><Routes><Route path="/executor/tasks/:taskId" element={<ExecutorTaskPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button",{name:"Открыть локальный черновик"}));
+    await waitFor(()=>expect(bridge).toHaveBeenCalledWith("openRecovery",{taskId:"task"}));
+    expect(maintenanceApi.saveReport).not.toHaveBeenCalled();
+  } finally { hasWorkspace.mockRestore(); bridge.mockRestore(); }
+});
+
+it("does not start native capture while an attachment still needs retry", async () => {
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = () => "blob:preview"; static revokeObjectURL = () => {}; });
+  const hasWorkspace = vi.spyOn(workspace,"hasWorkspaceReports").mockReturnValue(true);
+  const bridge = vi.spyOn(workspace,"workspaceReportCall");
+  const task = { ...demoTasks[0], id:"task", revision:8, state:"in_progress" as const, assignees:[{executorId:"executor",name:"Исполнитель",qualifications:[]}] };
+  const execution = { id:"attempt", taskId:"task", attemptNumber:1, state:"draft" as const, narrative:"", submittedAt:null, photos:[],
+    checklist:[{id:"item",text:"Осмотр",answerKind:"text" as const,answer:"Да",unit:null,required:true,photoRequired:true,visualVerifiability:"visible" as const}] };
+  vi.mocked(maintenanceApi.getExecutorTask).mockResolvedValue({task,execution,allowedActions:["edit_report","upload_photo"],review:null,decision:null});
+  bridge.mockImplementation(async action=>{
+    if(action==="photo")throw new Error("Файл не записан на телефон");
+    return {task,execution};
+  });
+  try {
+    render(<MemoryRouter initialEntries={["/executor/tasks/task"]}><Routes><Route path="/executor/tasks/:taskId" element={<ExecutorTaskPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button",{name:"Добавить фотографии"}));
+    fireEvent.change(screen.getByLabelText("Фото до: Осмотр"),{target:{files:[new File(["photo"],"before.png",{type:"image/png"})]}});
+    await screen.findByText("Файл не записан на телефон");
+    expect(screen.getByRole("button",{name:"Снять фото до: Осмотр"})).toBeDisabled();
+    expect(screen.getByRole("button",{name:/^Повторить$/})).toBeEnabled();
+  } finally { hasWorkspace.mockRestore(); bridge.mockRestore(); }
+});
+
+it("confirms an instruction on a clean online Android draft and reloads the bridge revision", async () => {
+  const hasWorkspace = vi.spyOn(workspace,"hasWorkspaceReports").mockReturnValue(true);
+  const bridge = vi.spyOn(workspace,"workspaceReportCall");
+  const task = { ...demoTasks[0], id:"task", revision:2, state:"in_progress" as const, assignees:[{executorId:"executor",name:"Исполнитель",qualifications:[]}] };
+  const execution = { id:"attempt", taskId:"task", attemptNumber:1, state:"draft" as const, narrative:"", submittedAt:null, checklist:[], photos:[] };
+  const bundle = {task,execution,allowedActions:["edit_report"] as TaskBundle["allowedActions"],review:null,decision:null};
+  vi.mocked(maintenanceApi.getExecutorTask).mockResolvedValue(bundle);
+  bridge.mockResolvedValue({task,execution});
+  const proposal = {proposal_id:"change-native",task_id:"task",execution_id:"attempt",expected_revision:2,status:"pending",reason:"Уточнение работ",before:[],after:[]};
+  vi.mocked(request).mockImplementation(async (path,options)=>{
+    if(options?.method==="POST"&&path.endsWith("/proposals/change-native/confirm")){
+      const updated={...task,revision:3};
+      vi.mocked(maintenanceApi.getExecutorTask).mockResolvedValue({...bundle,task:updated});
+      bridge.mockResolvedValue({task:updated,execution});
+      return {...proposal,status:"confirmed",revision:3};
+    }
+    return path.includes("/proposals")?{items:[proposal]}:[];
+  });
+  try {
+    render(<MemoryRouter initialEntries={["/executor/tasks/task?instruction_proposal=change-native"]}><Routes><Route path="/executor/tasks/:taskId" element={<ExecutorTaskPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByLabelText("Я сверил действующие и предлагаемые редакции"));
+    fireEvent.click(screen.getByRole("button",{name:"Подтвердить предложение"}));
+    await waitFor(()=>expect(bridge.mock.calls.filter(([action])=>action==="prepare")).toHaveLength(2));
+    expect(bridge.mock.calls.some(([action])=>action==="save")).toBe(false);
+  } finally { hasWorkspace.mockRestore(); bridge.mockRestore(); vi.mocked(request).mockReset().mockResolvedValue([]); }
+});
+
+it("keeps local photos in their original pair and opens the saved image without claiming server upload", async () => {
+  const hasWorkspace = vi.spyOn(workspace,"hasWorkspaceReports").mockReturnValue(true);
+  const bridge = vi.spyOn(workspace,"workspaceReportCall");
+  const task = { ...demoTasks[0], id:"task", revision:8, state:"in_progress" as const, assignees:[{executorId:"executor",name:"Исполнитель",qualifications:[]}] };
+  const execution = { id:"attempt", taskId:"task", attemptNumber:1, state:"draft" as const, narrative:"", submittedAt:null, photos:[],
+    checklist:[{id:"item",text:"Осмотр",answerKind:"text" as const,answer:"Да",unit:null,required:true,photoRequired:true,visualVerifiability:"visible" as const}] };
+  const entry = {task,execution,draft:{baseRevision:8,executionId:"attempt",photos:[
+    {id:"local-before",itemId:"item",phase:"before",viewKey:"Сбоку"},
+    {id:"local-after",itemId:"item",phase:"after",viewKey:"Сбоку"},
+  ]}};
+  vi.mocked(maintenanceApi.getExecutorTask).mockResolvedValue({task,execution,allowedActions:["edit_report","upload_photo","submit"],review:null,decision:null});
+  bridge.mockImplementation(async action=>action==="prepare"?entry:"data:image/jpeg;base64,AQID" as never);
+  try {
+    render(<MemoryRouter initialEntries={["/executor/tasks/task"]}><Routes><Route path="/executor/tasks/:taskId" element={<ExecutorTaskPage />} /></Routes></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button",{name:"Добавить фотографии"}));
+    expect(await screen.findByText("Пара на телефоне")).toBeVisible();
+    expect(screen.getByText("0 фото на сервере")).toBeVisible();
+    expect(screen.getByLabelText("Фото после: Осмотр · Сбоку")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"Открыть фото до на телефоне"}));
+    expect(await screen.findByRole("img",{name:"Фото до · Сбоку"})).toHaveAttribute("src","data:image/jpeg;base64,AQID");
+    expect(bridge).toHaveBeenCalledWith("previewPhoto",{taskId:"task",photoId:"local-before"});
+  } finally { hasWorkspace.mockRestore(); bridge.mockRestore(); }
 });
 
 it("keeps the draft and latest photo revision available to document uploads without remounting the editor", async () => {

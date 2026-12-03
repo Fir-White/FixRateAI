@@ -63,7 +63,10 @@ for (const { role, width } of [{ role: 'engineer', width: 1440 }, { role: 'execu
           && next.trace.some((step: { source?: string }) => step.source === 'chat_subject')
           && next.trace.some((step: { images?: number }) => step.images === 1);
       }, { timeout: 90_000 }).toBe(true);
-      await expect(taskChat.getByRole('link', { name: 'demo-photo.png' })).toBeVisible();
+      await taskChat.getByRole('button', { name: 'Открыть фото: demo-photo.png' }).click();
+      const evidence = taskChat.getByRole('dialog', { name: 'demo-photo.png', exact: true });
+      await expect(evidence.getByRole('img', { name: 'demo-photo.png' })).toBeVisible();
+      await expect.poll(() => evidence.getByRole('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
     }
   });
 }

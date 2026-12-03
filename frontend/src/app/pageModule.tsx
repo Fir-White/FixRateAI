@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState, type ComponentType } from "react";
+import { Suspense, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { LoadingState } from "@/shared/ui/States";
 
 export type PageLoader = (() => Promise<{ default: ComponentType }>) & { peek: () => ComponentType | undefined };
@@ -15,8 +15,7 @@ export function pageModule(load: () => Promise<{ default: ComponentType }>): Pag
   return loader;
 }
 
-export function lazyPage(load: PageLoader, label = "Загрузка страницы") {
-  const fallback = <LoadingState label={label} />;
+export function lazyPage(load: PageLoader, fallback: ReactNode = <LoadingState label="Загрузка страницы" />) {
   return function RoutePage() {
     const [Ready, setReady] = useState(() => load.peek());
     const [failure, setFailure] = useState<{ error: unknown }>();

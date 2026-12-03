@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChecklistItem, EvidencePhoto, PhotoPhase, PhotoReadiness, PhotoRequirement } from "@/shared/types/domain";
-import { pairEvidence, photoPolicyLabel, photoRequirementProgress } from "@/shared/lib/evidence";
+import { photoPolicyLabel, photoRequirementProgress } from "@/shared/lib/evidence";
 import { viewLabel } from "@/shared/lib/presentation";
 import { pluralize } from "@/shared/lib/format";
 import { maintenanceApi } from "@/shared/api/maintenance";
@@ -12,6 +12,9 @@ import { EvidenceGallery, EvidencePhotoView } from "./EvidenceGallery";
 import "./photo-evidence-upload.css";
 
 export interface PhotoUploadRequest { file: File; itemId: string; phase: PhotoPhase; viewKey: string }
+export interface LocalEvidence { id: string; itemId: string; phase: PhotoPhase; viewKey: string }
+type CapturePhoto = (itemId: string, phase: PhotoPhase, viewKey: string) => void;
+const noLocalPhotos: LocalEvidence[] = [];
 interface QueuedPhoto extends PhotoUploadRequest { id: number; status: "queued" | "uploading" | "error"; error?: string }
 interface DraftPhotoContext { taskId: string; revision: number; executionId: string }
 type AdviceState = { scope: string; photoId: string } & (
@@ -35,13 +38,30 @@ function FilePreview({ file }: { file: File }) {
   return url ? <img src={url} alt="" className="fr-photo-local-preview" /> : null;
 }
 
-function DropZone({ phase, item, viewKey, disabled, compact, onFiles }: {
-  phase: PhotoPhase; item: ChecklistItem; viewKey: string; disabled: boolean; compact: boolean;
+function DropZone({ phase, item, viewKey, disabled, captureDisabled, compact, directCapture, onFiles, onCapture }: {
+  phase: PhotoPhase; item: ChecklistItem; viewKey: string; disabled: boolean; captureDisabled: boolean; compact: boolean; directCapture: boolean;
   onFiles: (files: File[], itemId: string, phase: PhotoPhase, viewKey: string) => void;
+  onCapture?: CapturePhoto;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
   const depth = useRef(0);
   const [dragging, setDragging] = useState(false);
+  if (directCapture) return <div className="fr-photo-field-actions">
+    <Button disabled={disabled||captureDisabled} aria-label={`Снять фото ${phaseLabel(phase)}: ${item.text}`}
+      onClick={()=>onCapture ? onCapture(item.id,phase,viewKey) : camera.current?.click()}>
+      <Icon name="camera" size={18} />Снять фото {phaseLabel(phase)}
+    </Button>
+    <Button variant="secondary" disabled={disabled} aria-label={`Прикрепить фото ${phaseLabel(phase)}: ${item.text}`} onClick={()=>input.current?.click()}>
+      <Icon name="upload" size={18} />Выбрать снимок
+    </Button>
+    <input ref={camera} className="sr-only" tabIndex={-1} aria-label={`Камера: фото ${phaseLabel(phase)} · ${item.text}`}
+      type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={disabled}
+      onChange={event=>{onFiles(Array.from(event.currentTarget.files??[]),item.id,phase,viewKey);event.currentTarget.value="";}} />
+    <input ref={input} className="sr-only" tabIndex={-1} aria-label={`Фото ${phaseLabel(phase)}: ${item.text}${viewKey === "front" ? "" : ` · ${viewLabel(viewKey)}`}`}
+      type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={disabled}
+      onChange={event=>{onFiles(Array.from(event.currentTarget.files??[]),item.id,phase,viewKey);event.currentTarget.value="";}} />
+  </div>;
   return <div className={`fr-photo-drop${compact ? " is-compact" : ""}${dragging ? " is-dragging" : ""}`} data-disabled={disabled || undefined}
     onDragEnter={event => { event.preventDefault(); if (!disabled && ++depth.current === 1) setDragging(true); }}
     onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = disabled ? "none" : "copy"; }}
@@ -76,46 +96,57 @@ function FrameAdvice({ photo, description, controls }: { photo: EvidencePhoto; d
   </section>;
 }
 
-function PhotoItem({ item, number, photos, queue, disabled, result, legacyComplete, advice, onFiles, onRetry, onRemove }: {
-  item: ChecklistItem; number: number; photos: EvidencePhoto[]; queue: QueuedPhoto[]; disabled: boolean;
-  result?: PhotoRequirement; legacyComplete?: boolean;
+function PhotoItem({ item, number, photos, localPhotos, queue, disabled, directCapture, result, legacyComplete, uploadedPair, advice, onFiles, onRetry, onRemove,
+  onCapture, onPreview, onRemoveLocal }: {
+  item: ChecklistItem; number: number; photos: EvidencePhoto[]; localPhotos: LocalEvidence[]; queue: QueuedPhoto[]; disabled: boolean; directCapture: boolean;
+  result?: PhotoRequirement; legacyComplete?: boolean; uploadedPair?: boolean;
   advice?: AdviceControls;
   onFiles: (files: File[], itemId: string, phase: PhotoPhase, viewKey: string) => void;
   onRetry: (id: number) => void; onRemove: (id: number) => void;
+  onCapture?: CapturePhoto; onPreview?: (photo: LocalEvidence) => void; onRemoveLocal?: (id: string) => void;
 }) {
-  const ownPhotos = photos.filter(photo => photo.checklistItemId === item.id);
-  const ownQueue = queue.filter(row => row.itemId === item.id);
-  const existing = pairEvidence(ownPhotos).pairs;
+  const saved = localPhotos.filter(photo => photo.itemId === item.id);
+  const server = photos.filter(photo => photo.checklistItemId === item.id && (photo.phase==="before"||photo.phase==="after"));
   const policy = item.photoPolicy;
-  const viewKeys = [...new Set([...(policy?.view_key ? [policy.view_key] : []), ...existing.map(pair => pair.viewKey), ...ownQueue.map(row => row.viewKey)])];
+  const viewKeys = [...new Set([...(policy?.view_key ? [policy.view_key] : []),
+    ...[...server, ...saved, ...queue.filter(row => row.itemId === item.id)].map(row => row.viewKey)])];
   if (!viewKeys.length) viewKeys.push("front");
   const [extraOpen, setExtraOpen] = useState(false);
   const [extraView, setExtraView] = useState("");
   const complete = result?.ready ?? legacyComplete;
   const renderView = (viewKey: string, extra = false) => <div key={viewKey} className="fr-photo-view">
-    {!extra && (viewKeys.length > 1 || policy?.view_key) && <p className="fr-photo-view-label [overflow-wrap:anywhere]">
+    {!extra && (viewKeys.length > 1 || viewKey !== "front" || policy?.view_key) && <p className="fr-photo-view-label [overflow-wrap:anywhere]">
       Ракурс · {viewLabel(viewKey)}{policy?.view_key === viewKey ? " · по регламенту" : ""}
     </p>}
     <div className="fr-photo-pair-inputs">{(["before", "after"] as const).map(phase => {
-      const uploaded = ownPhotos.filter(photo => photo.viewKey === viewKey && photo.phase === phase);
-      const pending = ownQueue.filter(row => row.viewKey === viewKey && row.phase === phase);
+      const uploaded = server.filter(photo => photo.viewKey === viewKey && photo.phase === phase);
+      const onDevice = saved.filter(photo => photo.viewKey === viewKey && photo.phase === phase);
+      const pending = queue.filter(row => row.itemId === item.id && row.viewKey === viewKey && row.phase === phase);
       return <div key={phase} className="fr-photo-phase">
         <div className="fr-photo-phase-heading"><span>{phase === "before" ? "01 / До выполнения" : "02 / После выполнения"}</span>{uploaded.length > 0 && <span><Icon name="check" size={14} />{uploaded.length} загружено</span>}</div>
         {uploaded.map((photo, index) => <EvidencePhotoView key={photo.id} photo={photo} label={phase === "before" ? "До выполнения" : "После выполнения"}>
           {advice && photo.status === "uploaded" && photo.viewKey && <FrameAdvice photo={photo} controls={advice}
             description={`фото ${phaseLabel(phase)} ${index + 1} · ${item.text} · ${viewLabel(viewKey)}`} />}
         </EvidencePhotoView>)}
+        {onDevice.map(photo=><div key={photo.id} className="fr-photo-queued">
+          <div><strong>На телефоне · не отправлено</strong><div className="fr-photo-queue-actions">
+            <Button variant="secondary" size="sm" onClick={()=>onPreview?.(photo)}>Открыть фото {phaseLabel(phase)} на телефоне</Button>
+            {onRemoveLocal&&<Button variant="ghost" size="sm" disabled={disabled} onClick={()=>onRemoveLocal(photo.id)}>Убрать фото</Button>}
+          </div></div>
+        </div>)}
         {pending.map(row => <div key={row.id} className="fr-photo-queued">
           <FilePreview file={row.file} /><div><strong>{row.file.name}</strong><span>{row.status === "uploading" ? "Загружаем…" : row.status === "error" ? "Не загружено" : "В очереди"}</span>
           {row.status === "error" && <p role="alert">{row.error}</p>}
           {row.status !== "uploading" && <div className="fr-photo-queue-actions">{row.status === "error" && <Button variant="secondary" size="sm" disabled={disabled} onClick={() => onRetry(row.id)}>Повторить</Button>}<Button variant="ghost" size="sm" disabled={disabled} onClick={() => onRemove(row.id)}>Убрать из очереди</Button></div>}</div>
         </div>)}
-        <DropZone phase={phase} item={item} viewKey={viewKey} compact={uploaded.length > 0 || pending.length > 0} disabled={disabled || !viewKey.trim()} onFiles={onFiles} />
+        <DropZone phase={phase} item={item} viewKey={viewKey} compact={uploaded.length > 0 || onDevice.length > 0 || pending.length > 0}
+          disabled={disabled || !viewKey.trim()} captureDisabled={!!onCapture&&queue.length>0}
+          directCapture={directCapture} onFiles={onFiles} onCapture={onCapture} />
       </div>;
     })}</div>
   </div>;
-  return <section className="fr-photo-item" aria-label={`Фотографии: ${item.text}`}>
-    <header><span className="fr-photo-item-number">{String(number).padStart(2, "0")}</span><h3>{item.text}</h3><span className={complete ? "fr-photo-item-complete" : "fr-photo-item-requirement"}>{policy ? photoPolicyLabel(policy) : item.photoRequired ? complete ? "Пара загружена" : "Нужны фото до и после" : "Необязательно"}</span></header>
+  return <section id={`execution-photo-${item.id}`} tabIndex={-1} className="fr-photo-item" aria-label={`Фотографии: ${item.text}`}>
+    <header><span className="fr-photo-item-number">{String(number).padStart(2, "0")}</span><h3>{item.text}</h3><span className={complete ? "fr-photo-item-complete" : "fr-photo-item-requirement"}>{policy ? photoPolicyLabel(policy) : item.photoRequired ? complete ? uploadedPair || result?.ready ? "Пара загружена" : "Пара на телефоне" : "Нужны фото до и после" : "Необязательно"}</span></header>
     {policy?.view_note && <p className="text-sm [overflow-wrap:anywhere]">{policy.view_note}</p>}
     {result?.mode === "minimums" && <div className="flex flex-wrap gap-x-4 text-sm" aria-live="polite">
       {result.minimums.before > 0 && <span>До: {result.counts.before} из {result.minimums.before} засчитано</span>}
@@ -130,13 +161,20 @@ function PhotoItem({ item, number, photos, queue, disabled, result, legacyComple
   </section>;
 }
 
-export function PhotoEvidenceUpload({ checklist, photos, disabled, onUpload, onPendingChange, serverCheck, serverRequired = false, draft }: {
-  checklist: ChecklistItem[]; photos: EvidencePhoto[]; disabled: boolean;
-  onUpload: (request: PhotoUploadRequest) => Promise<void>;
-  onPendingChange?: (count: number) => void;
+export function PhotoEvidenceUpload({ checklist, photos, disabled, onUpload, onPendingChange, localMode = false, directCapture = false,
+  localPhotos = noLocalPhotos, onCapture, onPreview, onRemoveLocal, serverCheck, serverRequired = false, draft }: {
   serverCheck?: PhotoReadiness | null;
   serverRequired?: boolean;
   draft?: DraftPhotoContext;
+  checklist: ChecklistItem[]; photos: EvidencePhoto[]; disabled: boolean;
+  onUpload: (request: PhotoUploadRequest) => Promise<void>;
+  onPendingChange?: (count: number) => void;
+  localMode?: boolean;
+  directCapture?: boolean;
+  localPhotos?: LocalEvidence[];
+  onCapture?: CapturePhoto;
+  onPreview?: (photo: LocalEvidence) => void;
+  onRemoveLocal?: (id: string) => void;
 }) {
   const [queue, setQueue] = useState<QueuedPhoto[]>([]);
   const queueRef = useRef<QueuedPhoto[]>([]);
@@ -197,9 +235,11 @@ export function PhotoEvidenceUpload({ checklist, photos, disabled, onUpload, onP
         try {
           await callback.current(next);
           updateQueue(rows => rows.filter(row => row.id !== next.id));
-          if (mounted.current) setFeedback(`Загружено: ${next.file.name}`);
+          if (mounted.current) setFeedback(`${localMode ? "Сохранено на телефоне" : "Загружено"}: ${next.file.name}`);
         } catch (error) {
-          updateQueue(rows => rows.map(row => row.id === next.id ? { ...row, status: "error", error: error instanceof Error ? error.message : "Не удалось загрузить фото" } : row));
+          const message = error instanceof TypeError ? "Нет связи. Снимок остался в этом окне. Повторите загрузку, когда появится интернет."
+            : error instanceof Error ? error.message : "Не удалось загрузить фото. Попробуйте ещё раз.";
+          updateQueue(rows => rows.map(row => row.id === next.id ? { ...row, status: "error", error: message } : row));
           break;
         }
       }
@@ -224,13 +264,16 @@ export function PhotoEvidenceUpload({ checklist, photos, disabled, onUpload, onP
   }));
   const required = entries.filter(row => row.minimum > 0);
   const optional = entries.filter(row => row.minimum === 0);
-  const legacy = serverRequired ? null : photoRequirementProgress(checklist, photos);
+  const legacy = serverRequired ? null : photoRequirementProgress(checklist, photos, localPhotos);
   const legacyById = new Map(legacy?.items.map(row => [row.item.id, row.complete]));
+  const uploadedById = new Map(legacy && (localPhotos.length ? photoRequirementProgress(checklist, photos) : legacy).items.map(row => [row.item.id, row.complete]) || undefined);
   const checked = new Map((serverCheck?.photo_requirements ?? []).map(row => [row.checklist_item_id, row]));
   const total = required.reduce((sum,row) => sum+row.minimum,0);
   const adviceControls = draft ? { state: currentAdvice, disabled: adviceDisabled, check: checkFrame } : undefined;
   const renderItem = ({item,number}:typeof entries[number]) => <PhotoItem key={item.id} item={item} number={number} photos={photos} queue={queue}
-    disabled={disabled} result={checked.get(item.id)} legacyComplete={legacyById.get(item.id)} advice={adviceControls} onFiles={addFiles} onRetry={retry} onRemove={remove} />;
+    disabled={disabled} result={checked.get(item.id)} legacyComplete={legacyById.get(item.id)} uploadedPair={uploadedById.get(item.id)}
+    advice={adviceControls} onFiles={addFiles} onRetry={retry} onRemove={remove} localPhotos={localPhotos}
+    directCapture={directCapture} onCapture={onCapture} onPreview={onPreview} onRemoveLocal={onRemoveLocal} />;
   const known = new Set(checklist.map(item => item.id));
   const other = photos.filter(photo => !known.has(photo.checklistItemId) || (photo.phase !== "before" && photo.phase !== "after"));
   return <div className="fr-photo-upload">
@@ -239,7 +282,7 @@ export function PhotoEvidenceUpload({ checklist, photos, disabled, onUpload, onP
       {legacy && total > 0 && <span>{legacy.covered} / {legacy.minimum}<small>обязательных фото</small></span>}
     </div>
     {issues.length > 0 && <div className="fr-photo-errors" role="alert">{issues.map((issue, index) => <p key={index}>{issue}</p>)}</div>}
-    <p role="status" className="fr-photo-upload-status">{queue.length ? `Файлов в очереди: ${queue.length}.${queue.some(row => row.status === "error") ? " Загрузка приостановлена. Повторите ошибочный файл или уберите его из очереди." : " Фотографии загружаются автоматически."}` : feedback}</p>
+    <p role="status" className="fr-photo-upload-status">{queue.length ? `Файлов в очереди: ${queue.length}.${queue.some(row => row.status === "error") ? " Обработка приостановлена. Повторите ошибочный файл или уберите его из очереди." : localMode ? " Сохраняем снимки на телефоне." : " Фотографии загружаются автоматически."}` : feedback}</p>
     {required.map(renderItem)}
     {optional.length > 0 && <details className="fr-photo-optional"><summary>Фото к другим пунктам · необязательно ({optional.length})</summary>{optional.map(renderItem)}</details>}
     {other.length > 0 && <EvidenceGallery photos={other} />}

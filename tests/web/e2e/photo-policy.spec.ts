@@ -170,7 +170,7 @@ for (const width of [1440, 390]) {
       }});
       expect(actual.status(), await actual.text()).toBe(200);
       await executor.reload();
-      const photoStep = executor.getByRole("button",{name:"Добавить фотографии",exact:true});
+      const photoStep = executor.getByRole("button",{name:width===390?"Фото":"Добавить фотографии",exact:true});
       const at = performance.now();
       await photoStep.click();
       await expect(executor.getByText("До: 0 из 2 засчитано")).toBeVisible();
@@ -286,7 +286,7 @@ for (const width of [1440, 390]) {
       await expect.poll(() => executor.evaluate(() => scrollY)).toBeGreaterThan(0);
       await expect(executor.locator(".evidence-photo img")).toHaveCount(2);
       await expect(executor.getByText("До: 1 из 2 засчитано")).toBeVisible();
-      await executor.getByRole("button",{name:"Итоговый отчёт",exact:true}).click();
+      await executor.getByRole("button",{name:width===390?"Отчёт":"Итоговый отчёт",exact:true}).click();
       await expect(executor.getByRole("button",{name:"Сдать работу",exact:true})).toBeDisabled();
       const narrative = executor.getByLabel("Что выполнено и какие замечания остались");
       await narrative.fill("Маркировка сверена");
@@ -294,7 +294,7 @@ for (const width of [1440, 390]) {
       await upload("before-b.png",second,2);
       await expect(executor.getByText("До: 2 из 2 засчитано")).toBeVisible();
       expect(await executor.evaluate(()=>document.documentElement.scrollWidth > innerWidth)).toBe(false);
-      await executor.getByRole("button",{name:"Итоговый отчёт",exact:true}).click();
+      await executor.getByRole("button",{name:width===390?"Отчёт":"Итоговый отчёт",exact:true}).click();
       await expect(narrative).toHaveValue("Маркировка сверена");
       await executor.getByRole("button",{name:"Сдать работу",exact:true}).click();
       const submitting = executor.waitForResponse(r=>r.request().method()==="POST"&&r.url().endsWith(`/tasks/${taskId}/submit`));

@@ -59,3 +59,6 @@
   .fr-content-v2 .fr-photo-drop .fr-photo-drop-desktop { display: none; }
   .fr-content-v2 .fr-photo-drop .fr-photo-drop-mobile { display: block; }
 }
+.fr-photo-field-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.fr-photo-field-actions > button { flex: 1 1 130px; min-height: 46px; }
+.fr-photo-field-actions > input { overflow: hidden; }

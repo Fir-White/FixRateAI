@@ -21,11 +21,23 @@ export function pairEvidence(photos: EvidencePhoto[]): { pairs: EvidencePair[]; 
 }
 
 /** The report snapshot requires one same-view before/after pair per photoRequired item. */
-export function photoRequirementProgress(checklist: ChecklistItem[], photos: EvidencePhoto[]) {
-  const { pairs } = pairEvidence(photos);
+export function photoRequirementProgress(checklist: ChecklistItem[], photos: EvidencePhoto[],
+  local: readonly { itemId: string; phase: "before" | "after"; viewKey: string }[] = []) {
+  const views = new Map<string, Map<string, number>>();
+  const cover = (itemId: string, viewKey: string, phase: string) => {
+    if (phase !== "before" && phase !== "after") return;
+    let item = views.get(itemId);
+    if (!item) views.set(itemId, item = new Map());
+    item.set(viewKey, (item.get(viewKey) ?? 0) | (phase === "before" ? 1 : 2));
+  };
+  for (const photo of photos) cover(photo.checklistItemId,photo.viewKey,photo.phase);
+  for (const photo of local) cover(photo.itemId,photo.viewKey,photo.phase);
   const items = checklist.filter(item => item.photoPolicy == null && item.photoRequired).map(item => {
-    const coverage = pairs.filter(pair => pair.checklistItemId === item.id)
-      .reduce((best, pair) => Math.max(best, Number(pair.before.length > 0) + Number(pair.after.length > 0)), 0);
+    let coverage = 0;
+    for (const phase of views.get(item.id)?.values() ?? []) {
+      coverage = phase === 3 ? 2 : 1;
+      if (coverage === 2) break;
+    }
     return { item, coverage, complete: coverage === 2 };
   });
   return { items, minimum: items.length * 2, covered: items.reduce((sum, item) => sum + item.coverage, 0), ready: items.every(item => item.complete) };

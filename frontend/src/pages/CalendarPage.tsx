@@ -27,8 +27,16 @@ import {CalendarBoard,OCCURRENCE_LABELS,type CalendarView} from "@/features/cale
 import type {CalendarOccurrence,CalendarPreview,CalendarPreviewOccurrence} from "@/shared/types/domain";
 import "@/features/calendar/calendar.css";
 import "@/features/calendar/calendar-v2.css";
+import { FIELD_MEDIA } from "@/features/executor/fieldViewport";
+import { FieldCalendar } from "@/features/executor/FieldCalendar";
 
 export function CalendarPage() {
+  const {profile}=useSession();
+  const field=useMediaQuery(FIELD_MEDIA);
+  return field&&profile?.role==="executor" ? <FieldCalendar timezone={profile.timezone??"Asia/Yekaterinburg"}/> : <OperationsCalendar/>;
+}
+
+function OperationsCalendar() {
  const cache=useApiQueryCache();
  const {profile}=useSession();const [params]=useSearchParams();
  const timezone=profile?.timezone??"Asia/Yekaterinburg",today=DEMO_MODE?DEMO_DATE:todayAt(timezone);

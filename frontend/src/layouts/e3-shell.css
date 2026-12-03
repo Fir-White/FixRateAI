@@ -79,6 +79,72 @@
   padding: clamp(18px, 2vw, 30px) var(--e3-gutter) 48px;
 }
 .e3-shell .ops-main--assistant { max-width: none; padding: 0 24px; }
+.e3-shell[data-bottom-navigation] { --e3-bottom-height: calc(65px + env(safe-area-inset-bottom, 0px)); }
+.e3-shell[data-bottom-navigation] .ops-main { padding-bottom: calc(var(--e3-bottom-height) + 24px); }
+.e3-bottom-navigation {
+  position: fixed;
+  z-index: 28;
+  inset: auto 0 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  min-height: var(--e3-bottom-height);
+  padding: 4px max(4px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom, 0px)) max(4px, env(safe-area-inset-left));
+  border-top: 1px solid var(--color-line);
+  background: var(--color-canvas);
+}
+.e3-bottom-navigation > :is(a, button) {
+  display: flex;
+  min-height: 56px;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-radius: 8px;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.e3-bottom-icon { display: grid; width: 44px; height: 28px; place-items: center; border-radius: 16px; }
+.e3-bottom-navigation > :is([aria-current="page"], [data-current="true"]) { color: var(--color-accent); font-weight: 600; }
+.e3-bottom-navigation > :is([aria-current="page"], [data-current="true"]) .e3-bottom-icon {
+  background: color-mix(in srgb, var(--color-accent) 13%, var(--color-surface));
+}
+.e3-bottom-navigation > :focus-visible { outline: 2px solid var(--color-accent); outline-offset: -3px; }
+.e3-more { max-width: 560px; margin-inline: auto; }
+.e3-more h1 { margin: 0; font-size: 24px; font-weight: 650; line-height: 1.2; }
+.e3-more-profile { display: grid; justify-items: center; gap: 6px; padding: 18px 8px 22px; text-align: center; overflow-wrap: anywhere; }
+.e3-more-avatar {
+  display: grid; place-items: center; width: 76px; aspect-ratio: 1; margin-bottom: 3px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 32%, var(--color-line)); border-radius: 50%;
+  background: radial-gradient(circle at 35% 20%, color-mix(in srgb, var(--color-accent) 25%, var(--color-surface)), var(--color-surface));
+  color: var(--color-accent); font-size: 27px; font-weight: 650;
+}
+.e3-more-profile strong { font-size: 20px; font-weight: 650; }
+.e3-more-profile p { margin: 0; color: var(--color-muted); font-size: 13px; }
+.e3-more-groups { display: grid; gap: 15px; }
+.e3-more-groups h2 { margin: 0 0 6px 12px; color: var(--color-muted); font-size: 12px; font-weight: 600; }
+.e3-more-groups ul { overflow: hidden; list-style: none; margin: 0; padding: 0; border: 1px solid var(--color-line); border-radius: 16px; background: var(--color-surface); }
+.e3-more-groups li + li { border-top: 1px solid var(--color-line); }
+.e3-more-groups a {
+  display: grid; grid-template-columns: 38px minmax(0, 1fr) 17px; align-items: center; gap: 12px;
+  min-height: 62px; padding: 8px 13px; color: var(--color-ink);
+}
+.e3-more-groups a:hover { background: var(--color-surface-hover); }
+.e3-more-groups a:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -3px; }
+.e3-more-icon {
+  display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px;
+  color: var(--color-accent); background: color-mix(in srgb, currentColor 13%, var(--color-surface-raised));
+}
+.e3-more-groups section:nth-child(3n+2) .e3-more-icon { color: #8fb7f1; }
+.e3-more-groups section:nth-child(3n) .e3-more-icon { color: #efc888; }
+.e3-more-label { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.e3-more-label strong { font-size: 15px; font-weight: 600; }
+.e3-more-label small { color: var(--color-muted); font-size: 12px; }
+.e3-more-chevron { color: var(--color-muted); }
+.e3-shell:has(.ops-main :is(input:not([type=checkbox],[type=radio],[type=file],[type=button]), textarea, [contenteditable=true]):focus) .e3-bottom-navigation { visibility: hidden; }
 .e3-shell:has(.ops-main--assistant) .e3-context { min-height: 0; }
 .e3-shell:has(.ops-main--assistant) .e3-context > :is(.e3-context-date, .e3-context-role) { display: none; }
 

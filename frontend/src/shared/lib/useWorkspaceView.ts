@@ -25,7 +25,8 @@ export function useWorkspaceView(rootRef: RefObject<HTMLDivElement | null>, scop
     const navKey = workspaceKey(scope, "sidebar.scroll");
     const empty: View = { page: { x: 0, y: 0 }, scrolls: {}, details: {} };
     const saved = readWorkspaceValue<View | null>(key, null, (value): value is View => validView(value), true);
-    let pending = navigation === "POP" && saved !== null;
+    const tab = location.state?.restoreWorkspaceView === true;
+    let pending = (navigation === "POP" || tab) && saved !== null;
     let last: View = { ...empty, page: { x: window.scrollX, y: window.scrollY } };
     let nav = readWorkspaceValue(navKey, { x: 0, y: 0 }, position, true);
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -99,6 +100,7 @@ export function useWorkspaceView(rootRef: RefObject<HTMLDivElement | null>, scop
       mutation = new MutationObserver(scheduleRestore); mutation.observe(root, { subtree: true, childList: true });
       restore();
     } else {
+      if (tab && !saved && (window.scrollX || window.scrollY)) window.scrollTo(0,0);
       const element = root.querySelector<HTMLElement>('[data-scroll-key="sidebar"]');
       if (element) { element.scrollLeft = nav.x; element.scrollTop = nav.y; }
       last = snapshot();
@@ -127,5 +129,5 @@ export function useWorkspaceView(rootRef: RefObject<HTMLDivElement | null>, scop
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [rootRef, scope, location.pathname, location.search, location.hash, navigation]);
+  }, [rootRef, scope, location.pathname, location.search, location.hash, location.state, navigation]);
 }

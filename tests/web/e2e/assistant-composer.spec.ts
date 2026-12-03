@@ -66,6 +66,12 @@ for(const width of [1440,390,320])test(`history controls and message attachments
   }
   await page.screenshot({path:info.outputPath(`welcome-${width}.png`)});
   await page.goto(width===390?'/executor':'/chief-engineer');
+  if(width===390){
+    await expect(page.getByRole('heading',{name:'Мой день'})).toBeVisible();
+    await expect(input).toHaveCount(0);
+    await page.getByRole('navigation',{name:'Быстрые разделы'}).getByRole('link',{name:'Ещё',exact:true}).click();
+    await page.getByRole('region',{name:'Помощник',exact:true}).getByRole('link',{name:/^ИИ-помощник/}).click();
+  }
   await input.fill('QA draft with a workday attachment');
   const attachmentControl = page.locator('.assistant-attach');
   const chooser = await context.newCDPSession(page);

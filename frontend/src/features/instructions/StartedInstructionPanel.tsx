@@ -11,6 +11,7 @@ type Scope = { taskId: string; revision: number; executionId: string };
 type PanelProps = Scope & {
   editable: boolean;
   busy: boolean;
+  confirmationBlocked?: string;
   onConfirm: (proposal: StartedInstructionProposal) => Promise<void>;
 };
 const statusLabel = { pending: "Ожидает согласия", stale: "Устарело", confirmed: "Подтверждено" };
@@ -61,14 +62,14 @@ function Proposals({ taskId, revision, proposalId, select, ...props }: PanelProp
   </div>;
 }
 
-function Comparison({ taskId, executionId, revision, editable, busy, onConfirm, proposal }: PanelProps & {proposal: StartedInstructionProposal}) {
+function Comparison({ taskId, executionId, revision, editable, busy, confirmationBlocked, onConfirm, proposal }: PanelProps & {proposal: StartedInstructionProposal}) {
   const [reviewed, setReviewed] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [error, setError] = useState("");
   const current = editable && proposal.execution_id === executionId && proposal.expected_revision === revision;
   const pending = proposal.status === "pending" && current;
   async function confirm() {
-    if (!pending || !reviewed || blocked || busy) return;
+    if (!pending || !reviewed || blocked || busy || confirmationBlocked) return;
     setError("");
     try { await onConfirm(proposal); }
     catch (failure) {
@@ -90,11 +91,12 @@ function Comparison({ taskId, executionId, revision, editable, busy, onConfirm, 
     {proposal.status === "confirmed" ? <p role="status">Новые инструкции подтверждены. Черновик не изменён.</p>
       : pending ? <>
         <p className="text-sm text-muted">До согласия действует прежний набор. Согласие не сохраняет и не сдаёт отчёт.</p>
+        {confirmationBlocked && <p role="status" className="text-sm text-muted">{confirmationBlocked}</p>}
         <label className="flex items-start gap-2 text-sm">
-          <input type="checkbox" checked={reviewed} disabled={busy || blocked} onChange={event => setReviewed(event.target.checked)}/>
+          <input type="checkbox" checked={reviewed} disabled={busy || blocked || Boolean(confirmationBlocked)} onChange={event => setReviewed(event.target.checked)}/>
           Я сверил действующие и предлагаемые редакции
         </label>
-        <Button disabled={!reviewed || busy || blocked} onClick={() => void confirm()}>Подтвердить предложение</Button>
+        <Button disabled={!reviewed || busy || blocked || Boolean(confirmationBlocked)} onClick={() => void confirm()}>Подтвердить предложение</Button>
       </> : <p role="status" className="text-sm">Предложение устарело или относится к другой попытке. Подтверждение недоступно.</p>}
     {error && <p role="alert" className="text-sm [overflow-wrap:anywhere]">{error}</p>}
   </div>;

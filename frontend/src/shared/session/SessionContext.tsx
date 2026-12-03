@@ -12,6 +12,7 @@ import type { Role, SessionProfile } from "@/shared/types/domain";
 import { request, DEMO_MODE, ApiError } from "@/shared/api/request";
 import { invalidateApiQueries } from "@/shared/lib/apiQueryCache";
 import { clearAiKey } from "@/shared/lib/aiCredentials";
+import { hasWorkspaceReports, readWorkspaceProfile } from "@/shared/lib/workspaceReport";
 
 const STORAGE_KEY = "fixrate.demo.role";
 const SESSION_EVENT_KEY = "fixrate.session.changed.v1";
@@ -118,7 +119,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setProfile(result.profile);
       } catch (error) {
         if (!active || version !== authVersion.current) return;
-        if (initial) { if (error instanceof ApiError && error.status === 401) clearAiKey(); profileRef.current = null; setProfile(null); }
+        if (initial) {
+          if (error instanceof ApiError && error.status === 401) clearAiKey();
+          const offline = error instanceof TypeError && hasWorkspaceReports()
+            ? await readWorkspaceProfile().catch(() => null) : null;
+          if (!active || version !== authVersion.current) return;
+          profileRef.current = offline;
+          setProfile(offline);
+        }
         else if (error instanceof ApiError && error.status === 401 && profileRef.current) {
           clearAiKey();
           profileRef.current = null;
