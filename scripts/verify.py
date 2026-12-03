@@ -32,7 +32,8 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pg-bin", type=Path, default=Path("C:/Program Files/PostgreSQL/16/bin") if os.name == "nt" else Path("/usr/lib/postgresql/16/bin"))
+    parser.add_argument("--pg-bin", type=Path, default=Path("C:/Program Files/PostgreSQL/18/bin") if os.name == "nt" else Path("/usr/lib/postgresql/18/bin"),
+                        help="Directory with PostgreSQL 18 executables")
     parser.add_argument("--output", type=Path, help="New reports directory; defaults to reports/verification/<run-id>")
     parser.add_argument("--browser", action="store_true", help="Also run built-SPA browser tests")
     parser.add_argument('--backend-only',action='store_true',help='Run Python/API/contracts checks without installing or building the frontend')

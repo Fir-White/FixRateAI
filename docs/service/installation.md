@@ -64,7 +64,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\FixRateAI-Setup.ps1 -Actio
 powershell -NoProfile -ExecutionPolicy Bypass -File .\FixRateAI-Setup.ps1 -Action install -OpenBrowser
 ```
 
-Windows default: `%LOCALAPPDATA%\FixRateAI`; параметры `-InstallDir`, `-Port`, `-PublicHost fixrate.example.org`. Для настройки прав каталога установщик не требует повышения прав: он меняет только права доступа, не политику аудита. Текущий пользователь должен иметь доступ к уже настроенному Docker Desktop. Если Docker отсутствует, `-InstallPrerequisites` предлагает официальный winget-пакет с отдельным подтверждением INSTALL. Неготовая WSL2/виртуализация/необходимость перезагрузки прекращают установку с инструкцией повторного запуска. Глобальная execution policy не меняется.
+Windows default: `%LOCALAPPDATA%\FixRateAI`; параметры `-InstallDir`, `-Port`, `-PublicHost fixrate.example.org`. Если Docker отсутствует, `-InstallPrerequisites` предлагает официальный winget-пакет с отдельным подтверждением INSTALL. Неготовая WSL2/виртуализация/необходимость перезагрузки прекращают установку с инструкцией повторного запуска. Глобальная execution policy не меняется.
 
 ```bash
 bash fixrate-install.sh doctor
@@ -160,11 +160,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\FixRateAI-Setup.ps1 -Actio
 bash fixrate-install.sh restore --install-dir /srv/fixrate-test --backup-path /safe/backup --confirm-data-replacement
 ```
 
-Целевая установка должна быть предварительно создана. Restore сохраняет её инфраструктурные порты и пароль роли БД, использует образы/Compose из backup, проверяет архивы и останавливает потребителей.
-
-На Windows и Linux дамп разворачивается в чистой БД из `template0`. До восстановления файлов и запуска сервисов установщик сверяет полный журнал миграций (имена и SHA‑256) с образом и объявленной схемой backup. После проверки и восстановления файлов установщик переключает имена БД одной транзакцией. Прежняя БД остаётся под именем `fixrate_before_restore_*`. Ошибка проверки не переключает БД и не запускает сервисы. Учитывайте место для двух БД и для оставшихся после неуспешных попыток `fixrate_restore_*`; установщик не удаляет их автоматически.
-
-Файлы и PostgreSQL не образуют единой атомарной транзакции. Если восстановление не дошло до запуска сервисов, они остаются остановленными; backup сохраняется для повторного восстановления. Для отката частично применённого обновления используйте только новый установщик с проверкой чистой БД: прежний Windows-вариант восстанавливал дамп поверх существующей схемы.
+Целевая установка должна быть предварительно создана. Restore сохраняет её инфраструктурные порты/новый пароль роли БД, выбирает образы/Compose из backup, проверяет файлы, останавливает потребителей и восстанавливает БД одной транзакцией, затем хранилище. При ошибке файлов сервисы остаются остановленными; backup сохраняется для повторного восстановления. Единой атомарной транзакции PostgreSQL+filesystem не обещается. Проверяйте восстановление только на отдельной копии до согласования процедуры для рабочей среды.
 
 Backup содержит инфраструктурные секреты: нужны закрытые права и принятая политика шифрования/переноса. Автоматическое удалённое encrypted хранилище и RPO/RTO не реализованы. Пользовательские команды не делают down --volumes; это есть только в очистке доказанно отдельных TEST-проектов CI.
 
@@ -180,6 +176,6 @@ Backup содержит инфраструктурные секреты: нуж�
 
 ## Проверки и остаток
 
-Факты TEST-01…15 и исходные красные прогоны сохраняются в [verification](verification.md). Нативные тесты и проверка двух payload не заменяют чистую установку. Локально подтверждены чистый `install` на Windows 11 без повышения прав и явное восстановление на Windows и Linux после учебного сбоя миграции. Полный повтор CI и тестовый тег остаются открытыми. Локальный пакет с candidate image refs не является готовым Releases installer.
+Факты TEST-01…15 и исходный красный прогон сохраняются в [verification](verification.md). Нативные тесты и проверка двух payload не заменяют чистую установку. Контейнерные upgrade/restore, Windows 11 install, повтор CI и тестовый тег остаются открытыми для объединённой сборки. Локальный test-пакет с candidate image refs не является готовым Releases installer.
 
 Основания решений: [Compose startup conditions](https://docs.docker.com/compose/how-tos/startup-order/), [GitHub Packages workflow](https://docs.github.com/en/packages/managing-github-packages-using-github-actions-workflows/publishing-and-installing-a-package-with-github-actions), [защита environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
