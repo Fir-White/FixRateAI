@@ -9,6 +9,8 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.core.view.WindowCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,6 +18,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.io.File
 import kotlinx.serialization.json.JsonPrimitive
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -32,6 +35,84 @@ class WebWorkspaceTest {
                 assertFalse(insets.isAppearanceLightStatusBars)
                 assertFalse(insets.isAppearanceLightNavigationBars)
             }
+        }
+    }
+
+    @Test fun loginBackgroundReachesSystemBarsWithoutMovingControlsUnderThem() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val port = InstrumentationRegistry.getArguments().getString("authEdgesPort")?.toIntOrNull()
+        assumeTrue(port != null)
+        val origin = "http://10.0.2.2:$port"
+        val prefs = instrumentation.targetContext.getSharedPreferences("web-workspace", 0)
+        val previous = prefs.getString("origin", null)
+        prefs.edit().putString("origin", origin).commit()
+        try {
+            ActivityScenario.launch(WebWorkspaceActivity::class.java).use { scenario ->
+                waitFor("bundled login") {
+                    script(scenario, "Boolean(document.querySelector('#login-email') && document.querySelector('.auth-aurora'))") == "true"
+                }
+                fun verticalInsets(): List<Int> {
+                    var values = emptyList<Int>()
+                    scenario.onActivity { activity ->
+                        val web = checkNotNull(findWebView(activity.window.decorView))
+                        val root = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+                        val bars = ViewCompat.getRootWindowInsets(root)!!.getInsets(
+                            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+                        )
+                        val parent = IntArray(2).also(root::getLocationInWindow)
+                        val child = IntArray(2).also(web::getLocationInWindow)
+                        values = listOf(child[1] - parent[1], parent[1] + root.height - child[1] - web.height, bars.top, bars.bottom)
+                    }
+                    return values
+                }
+                waitFor("login WebView reaches both system bars") {
+                    val (top, bottom, systemTop, systemBottom) = verticalInsets()
+                    systemTop > 0 && systemBottom > 0 && top == 0 && bottom == 0
+                }
+                assertEquals("true", script(scenario, """
+                    (() => {
+                        const style = getComputedStyle(document.querySelector('.auth-panel'));
+                        const root = document.documentElement.style;
+                        const top = parseFloat(root.getPropertyValue('--fixrate-login-top'));
+                        const bottom = parseFloat(root.getPropertyValue('--fixrate-login-bottom'));
+                        return top > 0 && bottom > 0 && parseFloat(style.paddingTop) >= 28 + top - .1 &&
+                            parseFloat(style.paddingBottom) >= 24 + bottom - .1;
+                    })()
+                """.trimIndent()))
+                val link = JSONObject(checkNotNull(script(scenario, """
+                    (() => {
+                        const link = document.querySelector('a[href="/register"]');
+                        link.scrollIntoView({ block: 'center', behavior: 'instant' });
+                        const rect = link.getBoundingClientRect();
+                        return {
+                            x: Math.round((rect.left + rect.width / 2) * devicePixelRatio),
+                            y: Math.round((rect.top + rect.height / 2) * devicePixelRatio),
+                        };
+                    })()
+                """.trimIndent())))
+                val location = IntArray(2)
+                scenario.onActivity { checkNotNull(findWebView(it.window.decorView)).getLocationOnScreen(location) }
+                val x = location[0] + link.getInt("x")
+                val y = location[1] + link.getInt("y")
+                ParcelFileDescriptor.AutoCloseInputStream(
+                    instrumentation.uiAutomation.executeShellCommand("input tap $x $y"),
+                ).use { it.readBytes() }
+                waitFor("registration restores its native padding") {
+                    val (top, bottom, systemTop, systemBottom) = verticalInsets()
+                    script(scenario, "location.pathname === '/register'") == "true" && top == systemTop && bottom == systemBottom
+                }
+                scenario.onActivity {
+                    val web = checkNotNull(findWebView(it.window.decorView))
+                    assertTrue("Physical registration navigation must leave a Back entry", web.canGoBack())
+                    web.goBack()
+                }
+                waitFor("Back restores the login background") {
+                    val (top, bottom) = verticalInsets()
+                    script(scenario, "location.pathname === '/login'") == "true" && top == 0 && bottom == 0
+                }
+            }
+        } finally {
+            prefs.edit().putString("origin", previous).commit()
         }
     }
 

@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.text.InputType
@@ -40,6 +41,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.FileProvider
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
@@ -66,6 +68,12 @@ class WebWorkspaceActivity : ComponentActivity() {
     private lateinit var loader: ProgressBar
     @Volatile private var origin: WorkspaceOrigin? = null
     private var mainFrameFailed = false
+    private var loginPageLoading = true
+    private var loginInsets = Insets.NONE
+    private var loginEdgeRequest = 0
+    private var loginEdges = false
+    private var defaultNavigationBarColor = Color.BLACK
+    private var defaultNavigationBarContrast = false
     private var upgradeSessionAvailable = false
     private var fileResult: ValueCallback<Array<Uri>>? = null
     private var rawCamera: File? = null
@@ -189,6 +197,10 @@ class WebWorkspaceActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.BLACK),
         )
+        @Suppress("DEPRECATION")
+        val navigationBarColor = window.navigationBarColor
+        defaultNavigationBarColor = navigationBarColor
+        if (Build.VERSION.SDK_INT >= 29) defaultNavigationBarContrast = window.isNavigationBarContrastEnforced
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -196,7 +208,16 @@ class WebWorkspaceActivity : ComponentActivity() {
             ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
                 val system = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
                 val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
-                view.setPadding(system.left, system.top, system.right, maxOf(system.bottom, keyboard.bottom))
+                if (loginInsets != system) {
+                    loginInsets = system
+                    if (::browser.isInitialized) updateLoginEdges(browser.url)
+                }
+                view.setPadding(
+                    system.left,
+                    if (loginEdges) 0 else system.top,
+                    system.right,
+                    if (loginEdges) keyboard.bottom else maxOf(system.bottom, keyboard.bottom),
+                )
                 insets
             }
         }
@@ -325,11 +346,16 @@ class WebWorkspaceActivity : ComponentActivity() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 closeReportChannel()
                 if (origin?.contains(url) != true) { view.stopLoading(); return }
+                loginPageLoading = true
                 mainFrameFailed = false
                 showStatus()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                if (view.url == url) {
+                    loginPageLoading = false
+                    updateLoginEdges(url)
+                }
                 if (!mainFrameFailed) {
                     linkSession(url)
                     if (view.url == url) openReportChannel(url)
@@ -337,6 +363,7 @@ class WebWorkspaceActivity : ComponentActivity() {
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, reload: Boolean) {
+                if (view.url == url) updateLoginEdges(url)
                 if (!mainFrameFailed) linkSession(url)
             }
 
@@ -360,6 +387,7 @@ class WebWorkspaceActivity : ComponentActivity() {
                 if (view != browser) return
                 loader.progress = progress
                 loader.visibility = if (progress == 100) View.GONE else View.VISIBLE
+                if (progress == 100) updateLoginEdges(view.url)
             }
 
             override fun onShowFileChooser(
@@ -783,10 +811,53 @@ class WebWorkspaceActivity : ComponentActivity() {
         }
     }
 
+    private fun canShowLoginEdges(url: String?): Boolean =
+        url != null && url == browser.url && origin?.contains(url) == true &&
+            Uri.parse(url).path?.trimEnd('/') == "/login" && hasBundledSpa() &&
+            !loginPageLoading && !mainFrameFailed && status.visibility == View.GONE && loader.visibility == View.GONE
+
+    private fun updateLoginEdges(url: String?) {
+        val request = ++loginEdgeRequest
+        if (!canShowLoginEdges(url)) {
+            setLoginEdges(false)
+            return
+        }
+        val density = browser.resources.displayMetrics.density
+        val top = loginInsets.top / density
+        val bottom = loginInsets.bottom / density
+        browser.evaluateJavascript("""
+            (() => {
+                if (!/^\/login\/?$/.test(location.pathname)) return false;
+                const root = document.documentElement;
+                root.style.setProperty('--fixrate-login-top', '${top}px');
+                root.style.setProperty('--fixrate-login-bottom', '${bottom}px');
+                root.dataset.fixrateLoginEdges = 'true';
+                return true;
+            })()
+        """.trimIndent()) { ready ->
+            if (!isDestroyed && request == loginEdgeRequest && browser.url == url) {
+                setLoginEdges(ready == "true" && canShowLoginEdges(url))
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setLoginEdges(enabled: Boolean) {
+        if (loginEdges == enabled) return
+        loginEdges = enabled
+        if (!enabled && origin?.contains(browser.url.orEmpty()) == true) {
+            browser.evaluateJavascript("document.documentElement?.removeAttribute('data-fixrate-login-edges')", null)
+        }
+        window.navigationBarColor = if (enabled) Color.TRANSPARENT else defaultNavigationBarColor
+        if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = !enabled && defaultNavigationBarContrast
+        (browser.parent as? View)?.let(ViewCompat::requestApplyInsets)
+    }
+
     private fun showStatus() {
         val disconnected = connectivity.activeNetwork == null
         status.visibility = if (mainFrameFailed || disconnected) View.VISIBLE else View.GONE
         message.text = if (mainFrameFailed) "Сервер FixRate недоступен." else "Нет сети."
+        updateLoginEdges(browser.url)
     }
 
     private fun openOffline() {

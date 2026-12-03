@@ -7,7 +7,7 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:icon="@drawable/ic_fixrate"
+        android:icon="@mipmap/ic_fixrate"
         android:label="FixRate"
         android:supportsRtl="true"
         android:theme="@style/Theme.FixRate"
