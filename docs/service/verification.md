@@ -8,7 +8,8 @@
 ## 03.12.2026 — геометрия иконки Android и запуск Android CI
 
 - APK 0.2.9/11 использует адаптивную иконку Aurora в лаунчере и отдельный оригинал 1024×1024 на заставке Android 12+. Сборка, 31 Android unit-тест, `lintDebug`, подпись, структура ресурсов и 99 вложенных файлов прошли. SHA‑256 `4102a0ee8f63a2d39976109a0b31c4ab110ecc83dd7850c8d7c888f419f65221`; этот APK установлен на телефон поверх прежнего по USB, без очистки или запуска приложения. Точное время первой установки сохранилось. Сам переход на телефоне не измерялся.
-- В [Android CI](https://github.com/Fir-White/FixRateAI/actions/runs/47132629018) на Ubuntu 26.04 `sdkmanager` не находился в `PATH` (код 127). В workflow добавлена явная установка Android SDK и пакетов `android-36`/`35.0.0` перед Gradle. Действия закреплены на SHA и используют Node.js 24. Локально проверены YAML, порядок шагов и SHA‑256 Gradle Wrapper 8.13; все пять задач CI, включая `bundleRelease`, прошли через локальный Wrapper. Новый запуск на GitHub пока не подтверждён.
+- В [Android CI](https://github.com/Fir-White/FixRateAI/actions/runs/47132629018) на Ubuntu 26.04 `sdkmanager` не находился в `PATH` (код 127). В workflow добавлена явная установка Android SDK и пакетов `android-36`/`35.0.0` перед Gradle. Действия закреплены на SHA и используют Node.js 24. Локально проверены YAML, порядок шагов и SHA‑256 Gradle Wrapper 8.13.
+- В [первом прогоне после исправления](https://github.com/Fir-White/FixRateAI/actions/runs/47138911286) установка SDK прошла, но Maven Central ответил HTTP 429 на запросы Gradle. Только в GitHub Actions обе области разрешения зависимостей используют зеркало Maven Central от Google Cloud; версии, Google Maven и Gradle Plugin Portal не изменились. Настройки Gradle проверены в обоих режимах, контрольные SHA-1 трёх POM совпали с основным репозиторием. Все пять задач CI, включая `bundleRelease`, прошли локально через Wrapper.
 
 ## 03.12.2026 — цикл свечения на экранах входа
 
