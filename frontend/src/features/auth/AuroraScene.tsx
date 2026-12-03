@@ -2,7 +2,7 @@ import { useId, useRef } from "react";
 import { useAuroraMotion } from "./useAuroraMotion";
 import { FLOW_HEIGHT, FLOW_WIDTH, ribbonFrame, ribbonPath } from "./ribbonGeometry";
 
-const RIBBONS = [0, 1, 2];
+const RIBBONS = [0, 1, 2].map(index => ribbonFrame(index, 0));
 const LAYERS = [
   { name: "outer", blur: 28, widths: [156, 220, 300], opacity: [0.19, 0.15, 0.09] },
   { name: "inner", blur: 11, widths: [48, 84, 140], opacity: [0.42, 0.25, 0.1] },
@@ -18,7 +18,7 @@ export function AuroraScene({ animationEnabled = true, onReducedMotionChange }: 
     <div className="auth-aurora" ref={sceneRef} aria-hidden="true">
       <svg className="auth-ribbons" viewBox={`0 0 ${FLOW_WIDTH} ${FLOW_HEIGHT}`} preserveAspectRatio="xMidYMid slice" fill="none">
         <defs>
-          {RIBBONS.map(index => <path key={index} id={`${prefix}-ribbon-${index}`} data-aurora-ribbon={index} d={ribbonPath(ribbonFrame(index, 0))} />)}
+          {RIBBONS.map(wave => <path key={wave.index} id={`${prefix}-ribbon-${wave.index}`} data-aurora-ribbon={wave.index} d={ribbonPath(wave)} strokeOpacity={wave.glow} />)}
           {LAYERS.map(layer => (
             <filter key={layer.name} id={`${prefix}-${layer.name}`} filterUnits="userSpaceOnUse" x="-160" y="-160" width="1520" height="1320" colorInterpolationFilters="sRGB">
               <feGaussianBlur stdDeviation={layer.blur} />

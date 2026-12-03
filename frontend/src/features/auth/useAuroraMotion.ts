@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { createAuroraRenderer } from "./canvasRenderer";
-import { MOBILE_FLOW_SPEED, type AuroraProfile } from "./ribbonGeometry";
+import type { AuroraProfile } from "./ribbonGeometry";
 
 const LIGHT_INTERVAL = 1 / 30;
 const PARTICLE_INTERVAL = 1 / 60;
@@ -10,7 +10,6 @@ export function useAuroraMotion(sceneRef: RefObject<HTMLDivElement | null>, anim
   const enabled = useRef(animationEnabled);
   const synchronize = useRef<(() => void) | null>(null);
   const elapsed = useRef(0);
-  const phase = useRef(0);
   useLayoutEffect(() => {
     const scene = sceneRef.current;
     if (!scene || typeof window.matchMedia !== "function") return;
@@ -23,8 +22,8 @@ export function useAuroraMotion(sceneRef: RefObject<HTMLDivElement | null>, anim
     let previousTime: number | null = null;
     let lastLightUpdate = elapsed.current;
     let lastParticleUpdate = elapsed.current;
-    let displayedParticleTime = phase.current;
-    let displayedLightTime = phase.current;
+    let displayedParticleTime = elapsed.current;
+    let displayedLightTime = elapsed.current;
     let profile: AuroraProfile = !desktop.matches || compactLandscape.matches ? "mobile" : "desktop";
     const running = () => !!renderer && !reduced.matches && enabled.current && !document.hidden && intersecting;
     const renderFrame = (seconds: number, lights: boolean) => profile === "mobile"
@@ -43,15 +42,14 @@ export function useAuroraMotion(sceneRef: RefObject<HTMLDivElement | null>, anim
       const delta = previousTime === null ? 0 : Math.min(Math.max((time - previousTime) / 1000, 0), 0.064);
       previousTime = time;
       elapsed.current += delta;
-      phase.current += delta * (profile === "mobile" ? MOBILE_FLOW_SPEED : 1);
       const lightUpdate = elapsed.current - lastLightUpdate >= LIGHT_INTERVAL - 1e-9;
       if (lightUpdate) lastLightUpdate += Math.floor((elapsed.current - lastLightUpdate + 1e-9) / LIGHT_INTERVAL) * LIGHT_INTERVAL;
       const particleUpdate = elapsed.current - lastParticleUpdate >= PARTICLE_INTERVAL - 1e-9;
       if (particleUpdate) lastParticleUpdate += Math.floor((elapsed.current - lastParticleUpdate + 1e-9) / PARTICLE_INTERVAL) * PARTICLE_INTERVAL;
       if (lightUpdate || (profile === "desktop" && particleUpdate)) {
-        renderFrame(phase.current, lightUpdate);
-        displayedParticleTime = phase.current;
-        if (lightUpdate) displayedLightTime = phase.current;
+        renderFrame(elapsed.current, lightUpdate);
+        displayedParticleTime = elapsed.current;
+        if (lightUpdate) displayedLightTime = elapsed.current;
       }
       frame = requestAnimationFrame(animate);
     };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CONTROL_DISPLACEMENT_LIMITS, MOBILE_CONTROL_DISPLACEMENT_LIMITS, cubicPoint, flowNoise, ribbonFrame, ribbonPath, type Cubic, type Point } from "@/features/auth/ribbonGeometry";
-import desktopPaths from "../../../../fixtures/web/desktop-ribbon-paths.json";
+import { CONTROL_DISPLACEMENT_LIMITS, MOBILE_CONTROL_DISPLACEMENT_LIMITS, cubicPoint, ribbonFrame, ribbonPath, type Cubic, type Point } from "@/features/auth/ribbonGeometry";
+import desktopPaths from "../../../../fixtures/web/desktop-ribbon-start.json";
 const mid = (a: Point,b: Point): Point => [(a[0]+b[0])/2,(a[1]+b[1])/2];
 function split(c: Cubic): readonly Cubic[] {
   const a=mid(c[0],c[1]),b=mid(c[1],c[2]),d=mid(c[2],c[3]),e=mid(a,b),f=mid(b,d),g=mid(e,f);
@@ -39,8 +39,8 @@ function certifyFlow(a:Cubic,ai:number,al:number,ah:number,b:Cubic,bi:number,bl:
   return certifyFlow(a,ai,al,ah,left,bi,bl,midpoint,depth+1,limits)&&certifyFlow(a,ai,al,ah,right,bi,midpoint,bh,depth+1,limits);
 }
 describe("original independently bending composition",()=>{
-  it("preserves the independently captured desktop paths at eleven baseline phases",()=>{
-    for(const {t,paths} of desktopPaths)expect([0,1,2].map(index=>ribbonPath(ribbonFrame(index,t)))).toEqual(paths);
+  it("preserves the independently captured desktop composition at the start",()=>{
+    expect([0,1,2].map(index=>ribbonPath(ribbonFrame(index,0)))).toEqual(desktopPaths);
   });
   it("certifies the mobile hull remains separated at every phase while its x budget prevents loops",()=>{
     const first=ribbonFrame(0,0,"mobile"),second=ribbonFrame(1,0,"mobile");
@@ -61,12 +61,12 @@ describe("original independently bending composition",()=>{
     }
     expect(ribbonFrame(2,12345,"mobile")).toEqual(ribbonFrame(2,0));
   });
-  it("gives both mobile ribbons a genuinely wider centreline excursion over ten minutes",()=>{
+  it("gives both mobile ribbons a wider centreline excursion across the cycle",()=>{
     for(const index of [0,1]){
       const peaks=[0,0];
       for(const [p,profile]of (["desktop","mobile"] as const).entries()){
         const start=ribbonFrame(index,0,profile);
-        for(let seconds=0;seconds<=600;seconds+=.5){
+        for(let seconds=0;seconds<18;seconds+=.25){
           const frame=ribbonFrame(index,seconds,profile);
           for(const segment of [0,1])for(const t of [.25,.5,.75]){
             const a=cubicPoint(start.cubics[segment],t),b=cubicPoint(frame.cubics[segment],t);
@@ -130,43 +130,43 @@ describe("original independently bending composition",()=>{
       expect(ribbonFrame(index,100000)).toEqual(ribbonFrame(index,100000));
     }
   });
-  it("chooses reproducible target directions and distances rather than repeating an eight-second route",()=>{
-    const targets=Array.from({length:24},(_,target)=>flowNoise(1709,target*8,8));
-    expect(targets).toEqual(Array.from({length:24},(_,target)=>flowNoise(1709,target*8,8)));
-    const distances=targets.map(point=>Math.hypot(...point));
-    expect(Math.max(...distances)-Math.min(...distances)).toBeGreaterThan(.4);
-    const quadrants=new Set(targets.map(([x,y])=>`${x>0}:${y>0}`));
-    expect(quadrants.size).toBe(4);
-    expect(targets.every((point,i)=>i===0||point.some((value,axis)=>value!==targets[i-1][axis]))).toBe(true);
-    expect(flowNoise(1709,16,8)).not.toEqual(flowNoise(3418,16,8));
-    expect(ribbonFrame(0,8)).not.toEqual(ribbonFrame(0,16));
-    expect(ribbonFrame(0,16)).not.toEqual(ribbonFrame(0,24));
-  });
-  it("keeps the same seeded trajectory after reverse time jumps and cache eviction",()=>{
-    const times=[0,1.27,8,9.54,70.1,-13.7,10000.2];
-    const expected=times.map(time=>flowNoise(1709,time,8));
-    for(let seed=0;seed<100;seed++) flowNoise(seed*199+7,seed*.37,8);
-    expect([...times].reverse().map(time=>flowNoise(1709,time,8)).reverse()).toEqual(expected);
-    expect(times.map(time=>flowNoise(1709,time,8))).toEqual(expected);
-  });
-  it("crosses seeded spline knots with C2 continuity and through-velocity instead of compulsory target stops",()=>{
-    const dt=.001;
-    for(let target=1;target<24;target++) {
-      const time=target*8;
-      const before=flowNoise(1709,time-dt,8), at=flowNoise(1709,time,8), after=flowNoise(1709,time+dt,8);
-      for(const axis of [0,1]) {
-        expect(Math.abs(after[axis]-before[axis])).toBeLessThan(.001);
-        expect(Math.abs((after[axis]-at[axis])/dt-(at[axis]-before[axis])/dt)).toBeLessThan(.0001);
-        const earlier=flowNoise(1709,time-2*dt,8),later=flowNoise(1709,time+2*dt,8);
-        const leftAcceleration=(at[axis]-2*before[axis]+earlier[axis])/dt**2,rightAcceleration=(later[axis]-2*after[axis]+at[axis])/dt**2;
-        expect(Math.abs(leftAcceleration-rightAcceleration)).toBeLessThan(.0001);
+  it.each(["desktop", "mobile"] as const)("repeats the moving %s composition every 18 seconds", profile => {
+    for (const index of [0, 1]) {
+      const path = (time: number) => ribbonPath(ribbonFrame(index, time, profile));
+      expect(path(9)).not.toBe(path(0));
+      for (const time of [0, 2.125, 9, 17.875]) {
+        expect(path(time + 18)).toBe(path(time));
+        expect(path(time + 18 * 40)).toBe(path(time));
       }
-      expect(Math.hypot((after[0]-before[0])/(2*dt),(after[1]-before[1])/(2*dt))).toBeGreaterThan(.001);
     }
   });
-  it("maintains visibly changing curvature and a larger excursion through ten minutes without shared dead windows",()=>{
+  it.each(["desktop", "mobile"] as const)("keeps the %s curves moving at a matching velocity through the loop seam", profile => {
+    const dt = .001;
+    for (const index of [0, 1]) {
+      const point = (time: number) => cubicPoint(ribbonFrame(index, time, profile).cubics[0], .65);
+      const before = point(18 - dt), at = point(18), after = point(dt);
+      const incoming = at.map((value, axis) => (value - before[axis]) / dt);
+      const outgoing = after.map((value, axis) => (value - at[axis]) / dt);
+      expect(Math.hypot(...incoming)).toBeGreaterThan(.25);
+      expect(Math.hypot(...incoming.map((value, axis) => value - outgoing[axis]))).toBeLessThan(.03);
+    }
+  });
+  it.each(["desktop", "mobile"] as const)("keeps the %s shimmer bounded and offsets the second ribbon", profile => {
+    const glow = (index: number, time: number) => ribbonFrame(index, time, profile).glow;
+    for (const index of [0, 1]) {
+      const samples = [0, 4.5, 9, 13.5].map(time => glow(index, time));
+      expect(Math.min(...samples)).toBeGreaterThanOrEqual(.87);
+      expect(Math.max(...samples)).toBeLessThanOrEqual(1);
+      expect(Math.max(...samples) - Math.min(...samples)).toBeGreaterThan(.08);
+      expect(glow(index, 20)).toBeCloseTo(glow(index, 2));
+    }
+    expect(glow(0, 0)).toBeGreaterThan(glow(0, 4.5));
+    expect(glow(1, 0)).toBeLessThan(glow(1, 4.5));
+    expect(glow(2, 9)).toBe(1);
+  });
+  it("maintains visibly changing curvature and a substantial excursion throughout the loop",()=>{
     const maximum=[0,0],minimum=[Infinity,Infinity];
-    for(let step=0;step<=2400;step++) {
+    for(let step=0;step<72;step++) {
       const movement=[0,0];
       for(const index of [0,1]) {
         const frame=ribbonFrame(index,step*.25),next=ribbonFrame(index,step*.25+1),start=ribbonFrame(index,0);

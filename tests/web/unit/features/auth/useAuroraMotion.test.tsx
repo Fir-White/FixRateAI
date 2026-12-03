@@ -82,7 +82,7 @@ it("does not subscribe to cursor movement or make animation depend on mouse capa
   tick(0); tick(100); expect(renderer.render.mock.calls.at(-1)![0]).toBeCloseTo(.064);
   view.unmount(); expect(frames.size).toBe(0);
 });
-it.each(["portrait","landscape"])("runs mobile %s at30 geometry updates with1.9x phase and no extra frame work", orientation => {
+it.each(["portrait","landscape"])("runs mobile %s at30 geometry updates with the same clock as desktop", orientation => {
   if(orientation==="portrait")desktop.matches=false;else compactLandscape.matches=true;
   const renders=vi.fn();const view=render(<Profiler id="mobile" onRender={renders}><AuroraScene /></Profiler>);
   expect(renderer.render.mock.calls.at(-1)).toEqual([0,true,"mobile"]);
@@ -91,12 +91,12 @@ it.each(["portrait","landscape"])("runs mobile %s at30 geometry updates with1.9x
   for(let frame=0;frame<=144;frame++){tick(frame*1000/144);expect(frames.size).toBe(1);}
   expect(renderer.render).toHaveBeenCalledTimes(30);
   expect(renderer.render.mock.calls.every(([,lights,profile])=>lights&&profile==="mobile")).toBe(true);
-  expect(renderer.render.mock.calls.at(-1)?.[0]).toBeCloseTo(1.9,8);
+  expect(renderer.render.mock.calls.at(-1)?.[0]).toBeCloseTo(1,8);
   expect(layout).not.toHaveBeenCalled();expect(renders.mock.calls.length).toBe(count);
   expect(view.container.querySelector(".auth-aurora")).toHaveAttribute("data-profile","mobile");
   const phase=renderer.render.mock.calls.at(-1)![0];visibility(true);expect(frames.size).toBe(0);
   visibility(false);tick(60000);expect(renderer.render.mock.calls.at(-1)![0]).toBe(phase);
-  tick(60050);expect(renderer.render.mock.calls.at(-1)![0]).toBeCloseTo(phase+.05*1.9,8);
+  tick(60050);expect(renderer.render.mock.calls.at(-1)![0]).toBeCloseTo(phase+.05,8);
 });
 it("changes profiles in compact landscape while retaining the integrated phase", () => {
   render(<AuroraScene />);
@@ -107,7 +107,7 @@ it("changes profiles in compact landscape while retaining the integrated phase",
   expect(renderer.render.mock.calls.at(-1)).toEqual([phase,true,"mobile"]);
   tick(100);
   const mobilePhase=renderer.render.mock.calls.at(-1)![0];
-  expect(mobilePhase).toBeCloseTo(phase+.05*1.9,8);
+  expect(mobilePhase).toBeCloseTo(phase+.05,8);
   act(() => compactLandscape.set(false));
   expect(frames.size).toBe(1);
   expect(renderer.render.mock.calls.at(-1)).toEqual([mobilePhase,true]);

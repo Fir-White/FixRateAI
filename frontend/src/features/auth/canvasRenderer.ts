@@ -158,7 +158,10 @@ export function createAuroraRenderer(scene: HTMLDivElement): AuroraRenderer | nu
       if (updateLights) {
         waves = [0,1].map(index => ribbonFrame(index,seconds,profile));
         if(profile==="mobile"&&mobile){mobile.render(waves);return;}
-        waves.forEach((wave,index) => paths[index].setAttribute("d",ribbonPath(wave)));
+        waves.forEach((wave,index) => {
+          paths[index].setAttribute("d",ribbonPath(wave));
+          paths[index].setAttribute("stroke-opacity",wave.glow.toFixed(4));
+        });
         if (particlesVisible) coverage = waveCoverage(waves);
       }
       if(profile==="mobile"&&mobile){mobile.render(waves);return;}

@@ -63,7 +63,7 @@ export function createMobileCanvasRenderer(scene:HTMLDivElement,canvas:HTMLCanva
   const transform=(target:CanvasRenderingContext2D)=>target.setTransform(mapping.scale*scaleX,0,0,mapping.scale*scaleY,mapping.x*scaleX,mapping.y*scaleY);
   const paint=(target:CanvasRenderingContext2D,wave:WaveFrame)=>{
     trace(target,wave);target.strokeStyle=gradients[wave.index];target.lineCap="round";target.lineJoin="round";
-    for(const stroke of bands[wave.index]){target.lineWidth=stroke.width;target.globalAlpha=stroke.opacity;target.stroke();}
+    for(const stroke of bands[wave.index]){target.lineWidth=stroke.width;target.globalAlpha=stroke.opacity*wave.glow;target.stroke();}
     target.globalAlpha=1;
   };
   return {
