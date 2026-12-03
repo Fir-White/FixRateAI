@@ -1,5 +1,7 @@
 # Узлы сервиса
 
+[Консолидация dev, 03.12.2026](../releases/2026-12-03-dev-consolidation.md) — источники изменений, миграции, проверенные сценарии и открытые ограничения. [Android](../../android/README.md).
+
 [Технологические инструкции](technical-instructions.md) — оригиналы, история, утверждение и поиск применимой редакции по наряду.
 
 [Демонстрационный кандидат](../releases/2026-11-27-release-readiness.md) · [Журнал проверок](../releases/2026-11-27-demonstration-checklist.md) · [Галерея Playwright](demo-gallery.md) · [Профили выпуска](release-profiles.md) · [Changelog](../../CHANGELOG.md).
