@@ -101,6 +101,54 @@ def add_component(v, equipment_id, data):
     return row
 
 
+
+def replace_component(v, component_id, command):
+    """Apply a replacement under the caller's site transaction and catalog lock."""
+    part = component(v, component_id)
+    visible_equipment(v, part.equipment_id, True)
+    part = component(v, component_id, True)
+    _revision(part, command.expected_revision)
+    if (command.work_order_id is None) != (command.work_report_id is None):
+        raise HTTPException(422, 'Связка замены требует наряд и конкретную попытку')
+    if command.work_order_id is not None:
+        work_order = v.task(command.work_order_id, lock=True)
+        work_report = v.one(
+            'work_reports',
+            work_order_id=command.work_order_id,
+            work_report_id=command.work_report_id,
+        )
+        if not any(link.equipment_id == part.equipment_id for link in v.rows(
+            'work_order_equipment', work_order_id=command.work_order_id
+        )):
+            raise HTTPException(422, 'Замена не относится к оборудованию наряда')
+        if work_report.status not in ('submitted', 'reviewed'):
+            raise HTTPException(409, 'Замена привязывается к отправленной или принятой попытке')
+    readings = v.rows('component_usage_readings', component_id=component_id)
+    last_date = max([part.installed_on] + [r.measured_at.astimezone(ZoneInfo(v.principal.timezone)).date() for r in readings])
+    if part.removed_on: raise HTTPException(409, 'Деталь уже снята')
+    if not last_date <= command.removed_on <= datetime.now(ZoneInfo(v.principal.timezone)).date():
+        raise HTTPException(422, 'Дата снятия раньше установки/последнего показания или в будущем')
+    if command.replacement and (command.replacement.installed_on != command.removed_on or command.replacement.position_code != part.position_code):
+        raise HTTPException(422, 'Новая деталь должна занимать ту же позицию с даты замены')
+    part.removed_on, part.removal_reason = command.removed_on, command.reason
+    part.revision += 1
+    v.session.flush()
+    new = add_component(v, part.equipment_id, command.replacement) if command.replacement else None
+    if new is not None:
+        new.replacement_source_component_id = part.component_id
+        if command.work_order_id is not None:
+            new.replacement_work_order_id = command.work_order_id
+            new.replacement_work_report_id = command.work_report_id
+            new.replacement_reason = command.reason
+        part.replaced_by_component_id = new.component_id
+        if command.work_order_id is not None:
+            part.replacement_work_order_id = command.work_order_id
+            part.replacement_work_report_id = command.work_report_id
+            part.replacement_reason = command.reason
+    _audit(v, 'equipment_components', part.component_id, 'replace' if new else 'remove', command.model_dump(mode='json'))
+    return dict(removed=component_response(v, part), installed=component_response(v, new) if new else None)
+
+
 def registry_payload(v):
     _guard(v, 'director', 'admin', 'chief_engineer', 'engineer', 'dispatcher')
     binding, rule = v.models['rule_equipment'], v.models['maintenance_rules']
@@ -202,49 +250,7 @@ def register_routes(app, views, storage, runtime_settings):
     def replace(component_id: UUID, command: ComponentReplacement, v=Depends(views)):
         with _edit(v, roles=('chief_engineer', 'admin'), exact_roles=True, permission='edit_equipment'):
             catalog_lock(v)
-            part = component(v, component_id)
-            visible_equipment(v, part.equipment_id, True)
-            part = component(v, component_id, True)
-            _revision(part, command.expected_revision)
-            if (command.work_order_id is None) != (command.work_report_id is None):
-                raise HTTPException(422, 'Связка замены требует наряд и конкретную попытку')
-            if command.work_order_id is not None:
-                work_order = v.task(command.work_order_id, lock=True)
-                work_report = v.one(
-                    'work_reports',
-                    work_order_id=command.work_order_id,
-                    work_report_id=command.work_report_id,
-                )
-                if not any(link.equipment_id == part.equipment_id for link in v.rows(
-                    'work_order_equipment', work_order_id=command.work_order_id
-                )):
-                    raise HTTPException(422, 'Замена не относится к оборудованию наряда')
-                if work_report.status not in ('submitted', 'reviewed'):
-                    raise HTTPException(409, 'Замена привязывается к отправленной или принятой попытке')
-            readings = v.rows('component_usage_readings', component_id=component_id)
-            last_date = max([part.installed_on] + [r.measured_at.astimezone(ZoneInfo(v.principal.timezone)).date() for r in readings])
-            if part.removed_on: raise HTTPException(409, 'Деталь уже снята')
-            if not last_date <= command.removed_on <= datetime.now(ZoneInfo(v.principal.timezone)).date():
-                raise HTTPException(422, 'Дата снятия раньше установки/последнего показания или в будущем')
-            if command.replacement and (command.replacement.installed_on != command.removed_on or command.replacement.position_code != part.position_code):
-                raise HTTPException(422, 'Новая деталь должна занимать ту же позицию с даты замены')
-            part.removed_on, part.removal_reason = command.removed_on, command.reason
-            part.revision += 1
-            v.session.flush()
-            new = add_component(v, part.equipment_id, command.replacement) if command.replacement else None
-            if new is not None:
-                new.replacement_source_component_id = part.component_id
-                if command.work_order_id is not None:
-                    new.replacement_work_order_id = command.work_order_id
-                    new.replacement_work_report_id = command.work_report_id
-                    new.replacement_reason = command.reason
-                part.replaced_by_component_id = new.component_id
-                if command.work_order_id is not None:
-                    part.replacement_work_order_id = command.work_order_id
-                    part.replacement_work_report_id = command.work_report_id
-                    part.replacement_reason = command.reason
-            _audit(v, 'equipment_components', part.component_id, 'replace' if new else 'remove', command.model_dump(mode='json'))
-            return dict(removed=component_response(v, part), installed=component_response(v, new) if new else None)
+            return replace_component(v, component_id, command)
 
     @app.post(PREFIX + '/registry/components/{component_id}/readings', status_code=201)
     def record_reading(component_id: UUID, payload: str = Form(...), photo: UploadFile | None = File(default=None), v=Depends(views)):

@@ -7652,6 +7652,151 @@
       "operator": "unavailable"
     },
     {
+      "name": "workbook_cells",
+      "title": "Показать лист и строки сохранённого Excel, включая связанную версию оборудования",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/cells",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_grid:register_routes.<locals>.cells",
+      "operation_id": "cells_api_v1_maintenance_workbooks__book_id__versions__version__cells_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "offset",
+          "sheet"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_cells_save",
+      "title": "Сохранить Excel и связанные строки оборудования, деталей или ТО. Для правок и снятия используй ревизии из чтения и UUID request_id",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/cells",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_grid:register_routes.<locals>.save_cells",
+      "operation_id": "save_cells_api_v1_maintenance_workbooks__book_id__versions__version__cells_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "added",
+          "edits",
+          "new_sheet",
+          "reason",
+          "removed",
+          "request_id",
+          "sheet"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookCellsResult"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_type",
+      "title": "Изменить тип сохранённой книги Excel",
+      "method": "PATCH",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/type",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.set_document_type",
+      "operation_id": "set_document_type_api_v1_maintenance_workbooks__book_id__type_patch",
+      "argument_fields": {
+        "path": [
+          "book_id"
+        ],
+        "query": [],
+        "body": [
+          "document_type",
+          "expected_type"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookVersion"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
       "name": "workbook_upload",
       "title": "Сохранить оригинал XLSX из личного вложения",
       "method": "POST",
@@ -7676,6 +7821,7 @@
         "path": [],
         "query": [],
         "body": [
+          "document_type",
           "file"
         ]
       },
@@ -7688,6 +7834,39 @@
         "422": {
           "application/json": {
             "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_from_registry",
+      "title": "Сохранить реестр текущего объекта как редактируемую книгу Excel",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/from-registry",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.open_registry",
+      "operation_id": "open_registry_api_v1_maintenance_workbooks_from_registry_post",
+      "argument_fields": {
+        "path": [],
+        "query": []
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookVersion"
           }
         }
       },

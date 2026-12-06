@@ -170,7 +170,7 @@ def service_configurations(v,equipment_id,*,include_effectivity=False):
     for binding in bindings:
         rule=binding.rule
         parameters=rule.schedule_parameters
-        if parameters.get('superseded_binding') or parameters.get('catalog_publication_id'):
+        if parameters.get('superseded_binding') or parameters.get('catalog_publication_id') or parameters.get('archived_from_workbook'):
             continue
         op=rule.operation
         metadata=parameters.get('operation_metadata',{})

@@ -1,0 +1,222 @@
+"""Read and update ordinary XLSX cells without rebuilding the workbook."""
+
+import re
+from io import BytesIO
+from xml.dom.minidom import parseString
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from app.catalog_excel import NS, REL, column, read_workbook, xml
+
+
+CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
+NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?", re.ASCII)
+XML_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def column_index(key):
+    result = 0
+    for char in key:
+        result = result * 26 + ord(char) - 64
+    return result
+
+
+def sheet_parts(package):
+    book = xml(package.read("xl/workbook.xml"))
+    links = {node.get("Id"): node.get("Target") for node in xml(package.read("xl/_rels/workbook.xml.rels"))}
+    result = {}
+    for sheet in book.findall(f"{{{NS}}}sheets/{{{NS}}}sheet"):
+        target = links[sheet.get(f"{{{REL}}}id")]
+        result[sheet.get("name")] = target[1:] if target.startswith("/") else "xl/" + target
+    return result
+
+
+def _coordinates(address):
+    col, row = CELL.fullmatch(address).groups()
+    return column_index(col), int(row)
+
+
+def _range(reference):
+    first, _, last = reference.partition(":")
+    return (*_coordinates(first), *_coordinates(last or first))
+
+
+def protected_ranges(worksheet):
+    for node in worksheet.findall(f"{{{NS}}}mergeCells/{{{NS}}}mergeCell"):
+        yield _range(node.get("ref")), True
+    for node in worksheet.findall(f"{{{NS}}}sheetData/{{{NS}}}row/{{{NS}}}c/{{{NS}}}f"):
+        if node.get("ref"):
+            yield _range(node.get("ref")), False
+
+
+def cell_is_protected(col, row, spans):
+    index = column_index(col)
+    for (left, top, right, bottom), allow_first in spans:
+        if left <= index <= right and top <= row <= bottom and (not allow_first or (index, row) != (left, top)):
+            return True
+    return False
+
+
+def read_sheet(content, sheets, title):
+    rows = sheets[title]
+    with ZipFile(BytesIO(content)) as package:
+        worksheet = xml(package.read(sheet_parts(package)[title]))
+    spans = list(protected_ranges(worksheet))
+    if worksheet.find(f"{{{NS}}}sheetProtection") is not None:
+        spans.append(((1, 1, 16384, 1048576), False))
+    return rows, spans
+
+
+def _children(node, name):
+    return [child for child in node.childNodes if child.namespaceURI == NS and child.localName == name]
+
+
+def _element(document, name):
+    prefix = document.documentElement.prefix
+    return document.createElementNS(NS, f"{prefix}:{name}" if prefix else name)
+
+
+def add_sheet(content, title):
+    if len(title) > 31 or re.search(r"[\\/*?:\[\]]", title) or XML_CONTROL.search(title) or title.strip("' ").strip() != title:
+        raise ValueError("Название листа должно содержать от 1 до 31 символа без служебных знаков Excel.")
+    result = BytesIO()
+    with ZipFile(BytesIO(content)) as source:
+        parts = sheet_parts(source)
+        if title.casefold() in {name.casefold() for name in parts}:
+            raise ValueError("Лист с таким названием уже существует.")
+        book_xml = "xl/workbook.xml"
+        rel_xml = "xl/_rels/workbook.xml.rels"
+        types_xml = "[Content_Types].xml"
+        workbook = xml(source.read(book_xml))
+        protection = workbook.find(f"{{{NS}}}workbookProtection")
+        if protection is not None and protection.get("lockStructure") in {"1", "true"}:
+            raise ValueError("Структура этой книги защищена.")
+        sheet_id = max(int(sheet.get("sheetId")) for sheet in workbook.findall(f"{{{NS}}}sheets/{{{NS}}}sheet")) + 1
+        member = f"xl/worksheets/fixrate-{sheet_id}.xml"
+        while member in source.namelist():
+            sheet_id += 1
+            member = f"xl/worksheets/fixrate-{sheet_id}.xml"
+        relationships = xml(source.read(rel_xml))
+        relation = f"rIdFixRate{sheet_id}"
+        ids = {node.get("Id") for node in relationships}
+        while relation in ids:
+            relation += "x"
+
+        def append_node(data, namespace, name, attributes):
+            xml(data)
+            with parseString(data) as document:
+                prefix = document.documentElement.prefix
+                node = document.createElementNS(namespace, f"{prefix}:{name}" if prefix else name)
+                for key, value in attributes.items():
+                    node.setAttribute(key, value)
+                document.documentElement.appendChild(node)
+                return document.toxml(encoding="utf-8")
+
+        with parseString(source.read(book_xml)) as document:
+            node = _element(document, "sheet")
+            node.setAttribute("name", title)
+            node.setAttribute("sheetId", str(sheet_id))
+            node.setAttribute("xmlns:r", REL)
+            node.setAttributeNS(REL, "r:id", relation)
+            _children(document.documentElement, "sheets")[0].appendChild(node)
+            patched_book = document.toxml(encoding="utf-8")
+        replacements = {
+            book_xml: patched_book,
+            rel_xml: append_node(source.read(rel_xml), relationships.tag.partition("}")[0][1:], "Relationship",
+                                 dict(Id=relation, Type=REL+"/worksheet", Target=member.removeprefix("xl/"))),
+            types_xml: append_node(source.read(types_xml), "http://schemas.openxmlformats.org/package/2006/content-types", "Override",
+                                   dict(PartName="/"+member, ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")),
+        }
+        with ZipFile(result, "w", ZIP_DEFLATED) as target:
+            for entry in source.namelist():
+                target.writestr(entry, replacements[entry] if entry in replacements else source.read(entry))
+            target.writestr(member, f'<worksheet xmlns="{NS}"><sheetData/></worksheet>')
+    return result.getvalue()
+
+
+def _set_cell(document, cell, value, as_number):
+    for name in ("v", "is"):
+        for child in _children(cell, name):
+            cell.removeChild(child)
+    if as_number and len(value) <= 128 and NUMBER.fullmatch(value):
+        cell.removeAttribute("t")
+        target = _element(document, "v")
+        cell.insertBefore(target, cell.firstChild)
+    else:
+        cell.setAttribute("t", "inlineStr")
+        inline = _element(document, "is")
+        cell.insertBefore(inline, cell.firstChild)
+        target = _element(document, "t")
+        target.setAttribute("xml:space", "preserve")
+        inline.appendChild(target)
+    target.appendChild(document.createTextNode(value))
+
+
+def patch_sheet(content, title, sheet_rows, spans, updates, added, removed=()):
+    """Patch a single ordered sheet. Row additions append after its last physical row."""
+    known = dict(sheet_rows)
+    next_row = max(known, default=0) + 1
+    if next_row + len(added) - 1 > 1048576:
+        raise ValueError("На листе больше нет места для новых строк.")
+    if (set(updates) | set(removed)) - known.keys():
+        raise ValueError("Строка больше не существует в этой версии.")
+    for number in removed:
+        if any(cell["formula"] for cell in known[number].values()) or any(
+                top <= number <= bottom for (_, top, _, bottom), _ in spans):
+            raise ValueError(f"Строка {number}: формулы, объединения или защита листа.")
+    changes = dict(updates) | {next_row + i: values for i, values in enumerate(added)}
+    for number, values in changes.items():
+        for col, value in values.items():
+            old = known.get(number, {}).get(col, {})
+            if column_index(col) > 16384 or XML_CONTROL.search(value):
+                raise ValueError(f"{col}{number}: недопустимое значение или колонка.")
+            if old.get("formula") or cell_is_protected(col, number, spans):
+                raise ValueError(f"{col}{number}: формула или защищённая ячейка.")
+    result = BytesIO()
+    with ZipFile(BytesIO(content)) as source:
+        member = sheet_parts(source)[title]
+        with parseString(source.read(member)) as document:
+            root = document.documentElement
+            containers = _children(root, "sheetData")
+            if not containers:
+                raise ValueError("Лист не содержит таблицу данных Excel.")
+            sheet_data = containers[0]
+            by_number = {int(row.getAttribute("r")): row for row in _children(sheet_data, "row")}
+            for number in removed:
+                sheet_data.removeChild(by_number[number])
+            for number, values in sorted(changes.items()):
+                row = by_number.get(number)
+                if row is None:
+                    row = _element(document, "row")
+                    row.setAttribute("r", str(number))
+                    sheet_data.appendChild(row)
+                by_column = {CELL.fullmatch(cell.getAttribute("r"))[1]: cell for cell in _children(row, "c")}
+                if row.hasAttribute("spans"):
+                    row.removeAttribute("spans")
+                for col, value in values.items():
+                    cell = by_column.get(col)
+                    if cell is None:
+                        cell = _element(document, "c")
+                        cell.setAttribute("r", f"{col}{number}")
+                        following = next((item for key, item in by_column.items()
+                                          if column_index(key) > column_index(col)), None)
+                        row.insertBefore(cell, following or next(iter(_children(row, "extLst")), None))
+                        by_column = dict(sorted((by_column | {col: cell}).items(), key=lambda pair: column_index(pair[0])))
+                    old = known.get(number, {}).get(col, {})
+                    is_number = old.get("cell_type") == "n" and old.get("raw_value") == old.get("value")
+                    _set_cell(document, cell, value, is_number)
+            dimensions = _children(root, "dimension")
+            if dimensions and changes:
+                left, top, right, bottom = _range(dimensions[0].getAttribute("ref"))
+                touched = [(column_index(col), number) for number, values in changes.items() for col in values]
+                if touched:
+                    cols, rows = zip(*touched)
+                    first = f"{column(min(left, *cols))}{min(top, *rows)}"
+                    last = f"{column(max(right, *cols))}{max(bottom, *rows)}"
+                    dimensions[0].setAttribute("ref", first if first == last else f"{first}:{last}")
+            patched = document.toxml(encoding="utf-8")
+        with ZipFile(result, "w", ZIP_DEFLATED) as target:
+            for entry in source.namelist():
+                target.writestr(entry, patched if entry == member else source.read(entry))
+    data = result.getvalue()
+    read_workbook(data)
+    return data

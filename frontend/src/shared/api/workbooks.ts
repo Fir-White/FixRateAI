@@ -6,7 +6,6 @@ const root = '/api/v1/maintenance/workbooks';
 const book = (id: string) => `${root}/${encodeURIComponent(id)}`;
 const versions = (id: string) => `${book(id)}/versions`;
 const ver = (id: string, version: number) => `${versions(id)}/${version}`;
-const editor = (id: string, session = '') => `${book(id)}/editor-sessions${session ? `/${encodeURIComponent(session)}` : ''}`;
 const post = (value: object): RequestInit => ({method:'POST',body:JSON.stringify(value)});
 
 export interface WorkbookVersion {
@@ -16,16 +15,25 @@ export interface WorkbookVersion {
   sha256: string;
   size_bytes: number;
   created_at: string;
+  document_type: WorkbookType;
 }
+export type WorkbookType = 'other' | 'registry' | 'maintenance_schedule' | 'parts';
 interface WorkbookPage {items: WorkbookVersion[]; total: number}
-export interface EditorStatus {
-  session_id: string;
-  state: 'editing'|'pending'|'ready'|'unchanged'|'failed'|'saved';
-  snapshot_request_id: string|null;
-  snapshot_sha256: string|null;
+export interface WorkbookSheetRow {number: number; values: Record<string, string>; locked: string[]; registry_revision: string | null; removable:boolean}
+export interface WorkbookSheet {
+  sheets: string[]; sheet: string; latest_version: number; total: number; limit: number; registry: boolean; can_add: boolean;
+  registry_kind: 'equipment' | 'maintenance' | 'part' | null;
+  columns: {key: string; title: string; editable: boolean}[];
+  rows: WorkbookSheetRow[];
 }
-export interface EditorSession extends EditorStatus {api_url: string; document_config: Record<string, unknown>; detached_connections: boolean}
-export interface VersionCommit {session_id: string; expected_version: number; snapshot_sha256: string; idempotency_key: string}
+export interface SaveWorkbookCells {
+  sheet: string; request_id: string; new_sheet?:boolean;
+  edits: {row: number; values: Record<string, string>; registry_revision: string | null}[];
+  added: Record<string, string>[];
+  removed?:Record<number,string|null>;
+  reason?:string;
+}
+export interface WorkbookCellsSaved {workbook: WorkbookVersion; registry_saved: number; last_row: number}
 
 type OrderChange = {
   action: 'update'|'reschedule'; task_id: string; title: string; equipment: string|null;
@@ -69,19 +77,24 @@ export const workbooks = {
   details: (id: string, version: number) => request<WorkbookVersion>(ver(id,version)),
   versions: (id: string, offset: number, signal?:AbortSignal) => request<WorkbookPage>(`${versions(id)}?offset=${offset}`,{signal}),
   download: (id: string, version: number) => `${ver(id,version)}/xlsx`,
-  upload: (file: File) => {
+  upload: (file: File, kind?:WorkbookType) => {
     const body = new FormData(); body.append('file',file);
+    if (kind) body.append('document_type',kind);
     return request<WorkbookVersion>(root,{method:'POST',body});
   },
   fromCatalog: (id: string, signal?:AbortSignal) =>
     request<WorkbookVersion>(`${root}/from-catalog/${encodeURIComponent(id)}`,{method:'POST',signal}),
+  fromRegistry: () => request<WorkbookVersion>(`${root}/from-registry`,{method:'POST'}),
+  setType: (id:string,current:WorkbookType,next:WorkbookType) =>
+    request<WorkbookVersion>(`${book(id)}/type`,{method:'PATCH',body:JSON.stringify({expected_type:current,document_type:next})}),
   catalog: (id: string, version: number) => request<{import_id: string}>(`${ver(id,version)}/catalog`,{method:'POST'}),
-  start: (id: string, version: number, signal?:AbortSignal) =>
-    request<EditorSession>(editor(id),{...post({expected_version:version}),signal},{readOnly:true}),
-  snapshot: (id: string, session: string, request_id: string) =>
-    request<EditorStatus>(`${editor(id,session)}/snapshot`,post({request_id}),{readOnly:true}),
-  status: (id: string, session: string, signal: AbortSignal) => request<EditorStatus>(editor(id,session),{signal}),
-  commit: (id: string, command: VersionCommit) => request<WorkbookVersion>(versions(id),post(command)),
+  cells: (id: string, version: number, sheet: string, offset: number) => {
+    const query = new URLSearchParams({offset: String(offset)});
+    if (sheet) query.set('sheet', sheet);
+    return request<WorkbookSheet>(`${ver(id,version)}/cells?${query}`);
+  },
+  saveCells: (id: string, version: number, command: SaveWorkbookCells) =>
+    request<WorkbookCellsSaved>(`${ver(id,version)}/cells`,post(command)),
   issuedOrders: (q: string, offset: number) => request<IssuedOrders>(`${root}/issued-orders?${new URLSearchParams({q,offset:String(offset)})}`),
   orderRows: (id: string, version: number, offset: number) => request<OrderRows>(`${ver(id,version)}/order-changes?offset=${offset}`),
   orderPreview: (id: string, version: number, body: OrderInput) =>

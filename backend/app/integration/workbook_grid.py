@@ -1,0 +1,296 @@
+"""Lightweight source workbook editing and transactional equipment synchronization."""
+
+from hashlib import sha256
+import json
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from fastapi import Depends, HTTPException, Path, Query, Response
+from pydantic import ValidationError
+from sqlalchemy import text
+
+from app.catalog_excel import column, read_workbook
+from app.schemas.management import EquipmentCreate, EquipmentEdit
+from app.schemas.workbooks import WorkbookCellsResult, WorkbookCellsSave
+from app.workbook_cells import add_sheet, cell_is_protected, column_index, patch_sheet, read_sheet
+from .management import _edit, save_equipment
+from .registry import lock_registry_catalog
+from .registry_excel import EQ, GROUP_LABELS, PART, WORK
+from .workbook_registry_rows import PARTS, PART_ID, WORKS, BINDING, apply_related, columns_for, read_related, row_locks, writable
+from .workbooks import BASE, CACHE, _checked, _read_guard, append_version, lock_book, read_version, require_editor
+
+
+FIELDS = {
+    "Код системы": "system_code", "Система": "system_name", "Группа": "system_group",
+    "Инвентарный номер": "asset_code", "Название": "name", "Расположение": "location",
+    "Дата ввода": "commissioned_on", "Серийный номер": "serial_number", "Состояние": "status",
+    "Ревизия": "revision", "ID здания": "site_id", "Происхождение": "data_origin",
+}
+WRITABLE = set(FIELDS.values()) - {"revision", "site_id", "data_origin", "system_name", "system_group"}
+REQUIRED = {"Код системы", "Инвентарный номер", "Название"}
+PORTION = 100
+MANAGED_HEADERS = {"Оборудование": EQ, WORKS: WORK, PARTS: PART}
+
+
+def _sheet(content, title=None, document_type=None):
+    try:
+        sheets = read_workbook(content, provenance=True)
+        preferred = {"parts": PARTS, "maintenance_schedule": WORKS, "registry": "Оборудование"}.get(document_type)
+        title = title if title is not None else preferred if preferred in sheets else next(iter(sheets))
+        if title not in sheets:
+            raise HTTPException(404, "Лист Excel не найден.")
+        rows, spans = read_sheet(content, sheets, title)
+        return list(sheets), title, rows, spans
+    except (ValueError, OverflowError, AttributeError) as error:
+        raise HTTPException(422, str(error) if isinstance(error, ValueError) else "Не удалось прочитать лист Excel.") from None
+
+
+def _headers(title, rows):
+    if title != "Оборудование" or not rows:
+        return {}
+    labels = {key: cell["value"] for key, cell in rows[0][1].items() if cell["value"]}
+    if not REQUIRED.issubset(labels.values()) or len(set(labels.values())) != len(labels):
+        return {}
+    return {key: FIELDS[label] for key, label in labels.items() if label in FIELDS}
+
+
+def _values(cells):
+    return {key: item["value"] for key, item in cells.items()}
+
+
+def _records(v, book, version, title, rows, fields):
+    site = v.principal.site_id
+    refs = {}
+    asset_col = next(key for key, field in fields.items() if field == "asset_code")
+    site_col = next((key for key, field in fields.items() if field == "site_id"), None)
+    for number, values in rows:
+        if site_col is not None and values.get(site_col) not in (None, "", str(site)):
+            continue
+        refs[number] = values.get(asset_col, "")
+    if not refs:
+        return {}
+    params = dict(site=site, book=book, version=version, sheet=title, numbers=list(refs), codes=list(set(refs.values())))
+    rows = v.session.execute(text("""
+        SELECT e.equipment_id,e.asset_code,e.name,e.location,e.commissioned_on,e.serial_number,e.status,e.revision,
+               e.site_id,e.properties->>'data_origin' AS data_origin,s.code AS system_code,
+               s.name AS system_name,s.system_group
+        FROM equipment e JOIN engineering_systems s USING (site_id,system_id)
+        WHERE e.site_id=:site AND (e.asset_code=ANY(:codes) OR e.equipment_id IN (
+            SELECT l.equipment_id FROM source_workbook_equipment l
+            WHERE l.site_id=:site AND l.book_id=:book AND l.version=:version
+              AND l.sheet_name=:sheet AND l.row_number=ANY(:numbers)
+        ))
+    """), params).mappings().all()
+    links = dict(v.session.execute(text("""
+        SELECT row_number,equipment_id FROM source_workbook_equipment
+        WHERE site_id=:site AND book_id=:book AND version=:version AND sheet_name=:sheet AND row_number=ANY(:numbers)
+    """), params).all())
+    by_id = {record["equipment_id"]: record for record in rows}
+    by_code = {record["asset_code"]: record for record in rows}
+    return {number: by_id.get(links[number]) if number in links else by_code.get(code) for number, code in refs.items()}
+
+
+def _values_for_registry(record, fields):
+    result = {}
+    for column, field in fields.items():
+        value = record[field]
+        if field == "system_group":
+            value = GROUP_LABELS.get(value, "")
+        result[column] = "" if value is None else str(value)
+    return result
+
+
+def _revision(record):
+    return f'{record["equipment_id"]}:{record["revision"]}' if record else None
+
+
+def _save_links(v, book, version, title, links):
+    if links:
+        v.session.execute(text("""
+            INSERT INTO source_workbook_equipment(site_id,book_id,version,sheet_name,row_number,equipment_id)
+            VALUES (:site,:book,:version,:sheet,:row,:equipment)
+            ON CONFLICT (site_id,book_id,version,sheet_name,row_number) DO UPDATE SET equipment_id=EXCLUDED.equipment_id
+        """), [dict(site=v.principal.site_id, book=book, version=version, sheet=title, row=row, equipment=identity)
+               for row, identity in links.items()])
+
+
+def link_registry_rows(v, book, version, content):
+    sheets = read_workbook(content)
+    title = "Оборудование"
+    rows = sheets.get(title, [])
+    fields = _headers(title, rows)
+    if fields:
+        records = _records(v, book, version, title, [(number, _values(cells)) for number, cells in rows[1:]], fields)
+        _save_links(v, book, version, title, {row: record["equipment_id"] for row, record in records.items() if record})
+
+
+def _sync(v, book, version, title, sheet_rows, fields, command):
+    lock_registry_catalog(v.session, v.principal.site_id)
+    originals = {number: _values(cells) for number, cells in sheet_rows[1:]}
+    records = _records(v, book, version, title,
+                       [(item.row, originals[item.row]) for item in command.edits if item.row in originals], fields)
+    all_columns = {field: column for column, field in fields.items()}
+    systems = {row.code: row for row in v.rows("engineering_systems")}
+    updates, added, links = {}, [], {}
+    ordered = [(item.row, item.registry_revision, item.values, False) for item in command.edits]
+    ordered += [(max(number for number, _ in sheet_rows) + i + 1, None, values, True)
+                for i, values in enumerate(command.added)]
+    dirty = set()
+    for number, revision, values, is_new in ordered:
+        if not is_new and number not in originals:
+            raise HTTPException(422, f"Строка {number}: заголовок или отсутствующая строка.")
+        if any(fields.get(column) not in WRITABLE for column in values):
+            raise HTTPException(422, f"Строка {number}: изменять можно только поля оборудования.")
+        record = records.get(number)
+        original = originals.get(number, {})
+        if original.get(all_columns.get("site_id"), "") not in ("", str(v.principal.site_id)):
+            raise HTTPException(422, f"Строка {number} относится к другому объекту.")
+        if record and record["equipment_id"] in dirty:
+            raise HTTPException(422, f"Строка {number}: оборудование уже изменяется в этом пакете.")
+        if revision != _revision(record):
+            raise HTTPException(409, f"Строка {number}: оборудование изменилось. Откройте данные ещё раз.")
+        current = _values_for_registry(record, fields) if record else original
+        merged = {**current, **values}
+        payload = {field: merged.get(column, "").strip() for column, field in fields.items() if field in WRITABLE}
+        system = systems.get(payload.pop("system_code"))
+        if system is None:
+            raise HTTPException(422, f"Строка {number}: укажите код существующей системы объекта.")
+        for field in ("location", "serial_number", "commissioned_on"):
+            if field in payload and not payload[field]:
+                payload[field] = None
+        payload["status"] = payload.get("status") or "active"
+        try:
+            data = EquipmentEdit(**payload, system_id=system.system_id, expected_revision=record["revision"]) if record else EquipmentCreate(
+                **payload, system_id=system.system_id, data_origin="customer")
+        except ValidationError as error:
+            field = error.errors()[0]["loc"]
+            label = next((label for label, key in FIELDS.items() if field and key == field[0]), "данные оборудования")
+            raise HTTPException(422, f"Строка {number}: проверьте поле «{label}».") from None
+        try:
+            saved = save_equipment(v, data, record["equipment_id"] if record else None, _locked=True)
+        except HTTPException as error:
+            raise HTTPException(error.status_code, f"Строка {number}: {error.detail}") from None
+        dirty.add(saved["equipment_id"])
+        links[number] = saved["equipment_id"]
+        merged = original | {column: str(getattr(data, field) if getattr(data, field) is not None else "")
+                             for column, field in fields.items() if field in WRITABLE and field != "system_code"}
+        merged[all_columns["system_code"]] = system.code
+        for field, value in (("system_name", system.name), ("system_group", GROUP_LABELS.get(system.system_group, "")),
+                             ("revision", saved["revision"]), ("site_id", v.principal.site_id),
+                             ("data_origin", saved["properties"].get("data_origin", "customer"))):
+            if field in all_columns:
+                merged[all_columns[field]] = str(value)
+        diff = {column: value for column, value in merged.items() if value != original.get(column, "")}
+        if is_new:
+            added.append(diff)
+        else:
+            updates[number] = diff
+    return updates, added, links
+
+
+def register_routes(app, views):
+    path = BASE + "/{book_id}/versions/{version}/cells"
+
+    @app.get(path)
+    def cells(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
+              sheet: str | None = Query(None, max_length=255), offset: int = Query(0, ge=0, le=5000), v=Depends(views)):
+        _read_guard(v)
+        info = read_version(v, book_id, version, include_content=True)
+        content = bytes(info["content"])
+        names, title, rows, spans = _sheet(content, sheet, info["document_type"])
+        latest = v.session.scalar(text("SELECT max(version) FROM source_workbook_versions WHERE site_id=:site AND book_id=:book"),
+                                  dict(site=v.principal.site_id, book=book_id))
+        fields = _headers(title, rows)
+        related = columns_for(title, rows)
+        registered = bool(fields or related)
+        headers = _values(rows[0][1]) if registered else {}
+        display = rows[1:] if registered else rows
+        page = display[offset:offset + PORTION]
+        records = (_records(v, book_id, version, title, [(n, _values(cells)) for n, cells in page], fields)
+                   if fields and latest == version else {})
+        related_rows = (read_related(v,title,[(n,_values(cells)) for n,cells in page],related,reading=True)
+                        if related and latest==version else {})
+        related_identity = next((col for col,label in related.items() if label in (PART_ID,BINDING)), None)
+        allowed = writable(title) if related else set()
+        columns = sorted({key for _, row in rows for key in row}, key=column_index)
+        if not registered:
+            columns = sorted(set(columns) | {column(n) for n in range(1, 9)}, key=column_index)
+        response.headers.update(CACHE)
+        return dict(sheets=names, sheet=title, total=len(display), limit=PORTION, latest_version=latest, registry=registered,
+                    registry_kind="equipment" if fields else "maintenance" if related and title==WORKS else "part" if related else None,
+                    can_add=max((n for n, _ in rows), default=0)<1048576 and not cell_is_protected("A", max((n for n, _ in rows), default=0)+1, spans),
+                    columns=[dict(key=key,title=headers.get(key,key),editable=(fields.get(key) in WRITABLE if fields else
+                                  related.get(key) in allowed if related else True))
+                             for key in columns], rows=[
+                        dict(number=number, values=_values(cells) | (
+                            _values_for_registry(records[number], fields) if records.get(number) else related_rows.get(number,{}).get("values",{})),
+                             locked=list(set(key for key in columns if cells.get(key,{}).get("formula") or cell_is_protected(key,number,spans))
+                                         |set(row_locks(title,related,related_rows.get(number),
+                                             bool(cells.get(related_identity,{}).get("value") and not related_rows.get(number))))),
+                             removable=not fields and not related_rows.get(number,{}).get("read_only") and not (
+                                 cells.get(related_identity,{}).get("value") and not related_rows.get(number)) and not (
+                                 any(cell["formula"] for cell in cells.values()) or any(top<=number<=bottom for (_,top,_,bottom),_ in spans)),
+                             registry_revision=_revision(records.get(number)) if fields else related_rows.get(number,{}).get("token"))
+                        for number,cells in page])
+
+    @app.post(path, response_model=WorkbookCellsResult)
+    def save_cells(book_id: UUID, command: WorkbookCellsSave, response: Response,
+                   version: int = Path(ge=1, le=2_147_483_647), v=Depends(views)):
+        require_editor(v)
+        response.headers.update(CACHE)
+        actor, site = v.principal.user_id, v.principal.site_id
+        identity = uuid5(NAMESPACE_URL, f"fixrate:workbook-cells:{site}:{actor}:{book_id}:{command.request_id}")
+        digest = sha256(json.dumps(command.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+        with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
+            current = lock_book(v, book_id)
+            previous = v.rows("audit_events", audit_event_id=identity)
+            if previous:
+                result = previous[0].after_snapshot
+                if result["digest"] != digest or result["base"] != version:
+                    raise HTTPException(409, "Ключ повторного сохранения относится к другим правкам.")
+                return dict(workbook=read_version(v, book_id, result["version"]),
+                            registry_saved=result["registry_saved"], last_row=result["last_row"])
+            if current != version:
+                raise HTTPException(409, "Книга уже изменилась. Откройте последнюю версию.")
+            original = read_version(v, book_id, version, include_content=True)
+            content = bytes(original["content"])
+            if command.new_sheet:
+                try:
+                    content = add_sheet(content, command.sheet)
+                    template = MANAGED_HEADERS.get(command.sheet)
+                    if template:
+                        content = patch_sheet(content,command.sheet,[],[],{},
+                                              [{column(i+1):label for i,label in enumerate(template)}])
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from None
+            _, title, rows, spans = _sheet(content, command.sheet)
+            fields = _headers(title, rows)
+            related = columns_for(title, rows)
+            updates, added, links = ({event.row: event.values for event in command.edits}, command.added, {})
+            affected = 0
+            if fields:
+                if command.removed:
+                    raise HTTPException(422,"Оборудование выводят из эксплуатации через поле «Состояние».")
+                updates, added, links = _sync(v, book_id, version, title, rows, fields, command)
+                affected = len(links)
+            elif related:
+                lock_registry_catalog(v.session,v.principal.site_id)
+                updates, added, affected = apply_related(v,title,rows,related,command)
+            try:
+                updated = patch_sheet(content,title,rows,spans,updates,added,command.removed) if updates or added or command.removed else content
+                _checked(original["filename"], updated)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from None
+            saved = append_version(v, book_id, current, updated, sha256(updated).hexdigest())
+            if saved["version"] != current:
+                v.session.execute(text("""
+                    INSERT INTO source_workbook_equipment(site_id,book_id,version,sheet_name,row_number,equipment_id)
+                    SELECT site_id,book_id,:version,sheet_name,row_number,equipment_id FROM source_workbook_equipment
+                    WHERE site_id=:site AND book_id=:book AND version=:base
+                """), dict(site=site, book=book_id, base=current, version=saved["version"]))
+            _save_links(v, book_id, saved["version"], title, links)
+            last_row = max((number for number, _ in rows), default=0) + len(added)
+            v.repo.add("audit_events", audit_event_id=identity, site_id=site, actor_type="user", actor_user_id=actor,
+                       entity_type="source_workbooks", entity_id=book_id, action="save_cells",
+                       after_snapshot=dict(digest=digest, base=version, version=saved["version"],
+                                           registry_saved=affected, last_row=last_row, removed=len(command.removed), reason=command.reason))
+            return dict(workbook=saved, registry_saved=affected, last_row=last_row)
