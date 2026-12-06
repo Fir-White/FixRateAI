@@ -1,138 +1,105 @@
-// @vitest-environment-options {"url":"http://127.0.0.1:8000"}
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, expect, test, vi } from 'vitest';
 
-const fakes = vi.hoisted(() => ({
-  details: vi.fn(), versions: vi.fn(), start: vi.fn(), snapshot: vi.fn(), commit: vi.fn(),
-  orderRows: vi.fn(), orderPreview: vi.fn(), orderApply: vi.fn(), fromCatalog: vi.fn(),
+const fakes=vi.hoisted(()=>({
+  details:vi.fn(),versions:vi.fn(),cells:vi.fn(),saveCells:vi.fn(),
+  orderRows:vi.fn(),orderPreview:vi.fn(),orderApply:vi.fn(),fromCatalog:vi.fn(),
 }));
-vi.mock('@/shared/api/workbooks', () => ({
-  workbooks: {...fakes, download: () => '/test/original.xlsx'},
-}));
+vi.mock('@/shared/api/workbooks',()=>({workbooks:{...fakes,download:()=>'/test/original.xlsx'}}));
 vi.mock('@/shared/api/request',async importOriginal=>({
   ...await importOriginal<typeof import('@/shared/api/request')>(),DEMO_MODE:false,
 }));
 vi.mock('@/shared/session/SessionContext',()=>({
-  useSession:()=>({profile:{role:'chief_engineer',userId:'chief',siteId:'site',timezone:'UTC',
-    workbookEditorOrigin:'http://localhost:8092'}}),
+  useSession:()=>({profile:{role:'chief_engineer',userId:'chief',siteId:'site',timezone:'UTC'}}),
 }));
+vi.mock('react-data-grid',()=>({DataGrid:()=>null,renderTextEditor:()=>null}));
+vi.mock('react-data-grid/lib/styles.css',()=>({}));
+
 import { WorkbookWorkspace } from '@/features/planning/WorkbookWorkspace';
 import { PlanningPage } from '@/pages/PlanningPage';
 import { catalogImportsApi } from '@/shared/api/catalogImports';
 
-const book = {book_id:'book', version:1, filename:'Два листа.xlsx', created_at:'2026-11-27T09:00:00Z'};
-const select = vi.fn();
-beforeEach(() => {
+const book={book_id:'book',version:1,filename:'Два листа.xlsx',created_at:'2026-11-27T09:00:00Z',document_type:'registry'};
+const sheet={sheets:['Оборудование'],sheet:'Оборудование',latest_version:1,total:0,limit:100,
+  registry:true,registry_kind:'equipment',can_add:true,columns:[{key:'A',title:'Название',editable:true}],rows:[]};
+const select=vi.fn();
+beforeEach(()=>{
   vi.restoreAllMocks();
   vi.resetAllMocks();
-  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-  HTMLDialogElement.prototype.close = function () { this.open = false; };
   fakes.details.mockResolvedValue(book);
   fakes.versions.mockResolvedValue({items:[book],total:1});
+  fakes.cells.mockResolvedValue(sheet);
 });
 
-test('opens Excel inside the selected file row and starts the latest version',async()=>{
+test('opens the existing lightweight workbook explicitly from the catalog',async()=>{
   vi.spyOn(catalogImportsApi,'list').mockResolvedValue({items:[{
-    import_id:'draft',filename:'Два листа.xlsx',source_sha256:'a'.repeat(64),parser_version:'test',
-    status:'draft',created_at:book.created_at,summary:{operation_count:2, group_count:1,
-      top_level_group_count:1,maintenance_types:{},empty_duration_count:0,mark_count:0,
-      readiness_counts:{},ready_count:0,ready_for_real_plan:false,issue_count:0},
+    import_id:'draft',filename:book.filename,source_sha256:'a'.repeat(64),parser_version:'test',
+    status:'draft',created_at:book.created_at,summary:{operation_count:2,group_count:1,
+      top_level_group_count:1,maintenance_types:{},empty_duration_count:0,mark_count:0,readiness_counts:{},
+      ready_count:0,ready_for_real_plan:false,issue_count:0},
   }],total:1});
-  let finish!: (value: typeof book)=>void;
-  fakes.fromCatalog.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
-  fakes.start.mockResolvedValue({api_url:'http://localhost:8092/api.js',document_config:{},session_id:'session'});
+  fakes.fromCatalog.mockResolvedValue(book);
   const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>}],{initialEntries:['/planning']});
   render(<RouterProvider router={router}/>);
   const file=await screen.findByRole('button',{name:/Два листа.xlsx/});
   fireEvent.pointerEnter(file);
-  await screen.findByTitle('Локальный редактор Excel',{}, {timeout:5000});
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(fakes.fromCatalog).not.toHaveBeenCalled();
-  expect(fakes.start).not.toHaveBeenCalled();
   expect(screen.getByRole('button',{name:'Регламент и план'})).toBeVisible();
   fireEvent.click(file);
-  const editor=await screen.findByRole('region',{name:/Редактор Excel/}, {timeout:5000});
-  expect(file.closest('li')).toContainElement(editor);
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  expect(fakes.fromCatalog).toHaveBeenCalledWith('draft',expect.any(AbortSignal));
-  expect(fakes.start).not.toHaveBeenCalled();
-  await act(async()=>finish({...book,version:3}));
-  expect(fakes.start).toHaveBeenCalledWith('book',3,expect.any(AbortSignal));
-  expect(screen.getByTitle('Локальный редактор Excel')).toBeInTheDocument();
-  expect(router.state.location.search).toBe('');
+  expect(await screen.findByRole('region',{name:'Редактор Excel'})).toBeVisible();
+  expect(fakes.fromCatalog).toHaveBeenCalledWith('draft');
+  expect(router.state.location.search).toMatch(/mode=workbooks.*book=book/);
+  expect(fakes.cells).toHaveBeenCalledWith('book',1,'',0);
 });
+
 function mount() {
   const router=createMemoryRouter([{path:'*',element:<WorkbookWorkspace bookId="book" version={1} mayEdit timezone="UTC" onSelect={select} onCatalog={vi.fn()}/> }]);
   render(<RouterProvider router={router}/>);
   return router;
 }
-async function editorEvent(event: string, fields: object = {}, origin='http://localhost:8092') {
-  await screen.findByRole('dialog');
-  const frame=await screen.findByTitle<HTMLIFrameElement>('Локальный редактор Excel');
-  fireEvent(window,new MessageEvent('message',{origin,source:frame.contentWindow,data:{bridge:'fixrate-office',event,...fields}}));
+
+async function addDraft() {
+  fireEvent.click(await screen.findByRole('button',{name:'Редактировать книгу'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Добавить строку'}));
+  fireEvent.change(screen.getByLabelText('Название'),{target:{value:'Насос'}});
 }
 
-test('shows download when editor is offline', async () => {
-  fakes.start.mockRejectedValue(new Error('Локальный редактор Excel не настроен.'));
+test('shows download when the sheet API fails',async()=>{
+  fakes.cells.mockRejectedValue(new Error('Лист временно недоступен.'));
   mount();
   fireEvent.click(await screen.findByRole('button',{name:'Редактировать книгу'}));
-  expect(await screen.findByRole('alert')).toHaveTextContent('не настроен');
+  expect(await screen.findByText('Лист временно недоступен.')).toBeVisible();
   expect(screen.getByRole('link',{name:'Скачать XLSX'})).toHaveAttribute('href','/test/original.xlsx');
 });
 
-test('waits for persisted version before showing success', async () => {
-  fakes.start.mockResolvedValue({api_url:'http://localhost:8092/api.js',document_config:{},session_id:'session'});
-  fakes.snapshot.mockImplementation(async (_book,_session,request_id)=>({
-    state:'ready',snapshot_sha256:'abc',snapshot_request_id:request_id,
-  }));
-  let saved!: (value: typeof book) => void;
-  fakes.commit.mockImplementation(() => new Promise(resolve => {saved = resolve;}));
+test('waits for the server before showing the new version and retains the draft on failure',async()=>{
+  let finish!: (value: unknown)=>void;
+  fakes.saveCells.mockRejectedValueOnce(new Error('Версия изменилась.'))
+    .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
   mount();
-  fireEvent.click(await screen.findByRole('button',{name:'Редактировать книгу'}));
-  await editorEvent('ready',{},'http://127.0.0.1:8000');
-  expect(screen.getByRole('button',{name:'Сохранить новую версию'})).toBeDisabled();
-  await editorEvent('ready');
-  const save = await screen.findByRole('button',{name:'Сохранить новую версию'});
-  fireEvent.click(save);
-  await vi.waitFor(() => expect(fakes.commit).toHaveBeenCalledTimes(1));
+  await addDraft();
+  fireEvent.click(screen.getByRole('button',{name:/^Сохранить$/}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Версия изменилась.');
+  expect(await screen.findByLabelText('Название')).toHaveValue('Насос');
   expect(select).not.toHaveBeenCalled();
-  saved({...book,version:2});
+  fireEvent.click(screen.getByRole('button',{name:/^Сохранить$/}));
+  await vi.waitFor(()=>expect(fakes.saveCells).toHaveBeenCalledTimes(2));
+  expect(fakes.saveCells.mock.calls[1][2].request_id).toBe(fakes.saveCells.mock.calls[0][2].request_id);
+  await act(async()=>finish({workbook:{...book,version:2},registry_saved:1,last_row:2}));
   expect(await screen.findByText(/Версия 2 сохранена/)).toBeVisible();
   expect(select).toHaveBeenCalledWith('book',2);
 });
 
-test('resumes the previous capture before accepting any new edits',async()=>{
-  fakes.start.mockResolvedValue({api_url:'http://localhost:8092/api.js',document_config:{},session_id:'session',
-    state:'ready',snapshot_request_id:'existing-request'});
-  fakes.snapshot.mockResolvedValue({state:'ready',snapshot_sha256:'abc',snapshot_request_id:'existing-request'});
-  fakes.commit.mockResolvedValue({...book,version:2});
-  mount();
-  fireEvent.click(await screen.findByRole('button',{name:'Редактировать книгу'}));
-  const resume=await screen.findByRole('button',{name:'Завершить сохранение'});
-  expect(screen.getByTitle('Локальный редактор Excel')).toHaveAttribute('inert');
-  fireEvent.click(resume);
-  await vi.waitFor(()=>expect(fakes.snapshot).toHaveBeenCalledWith('book','session','existing-request'));
-  expect(await screen.findByText(/Версия 2 сохранена/)).toBeVisible();
-});
-
-test('does not discard unsaved workbook edits on Back', async()=>{
-  fakes.start.mockResolvedValue({api_url:'http://localhost:8092/api.js',document_config:{},session_id:'session'});
+test('keeps the draft when Back is blocked',async()=>{
   const router=mount();
   await act(()=>router.navigate('/planning'));
-  fireEvent.click(await screen.findByRole('button',{name:'Редактировать книгу'}));
-  await editorEvent('ready');
-  await editorEvent('sync',{syncing:true});
-  await editorEvent('sync',{syncing:false});
-  const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  await addDraft();
   await act(()=>router.navigate(-1));
-  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText('Правки ещё не сохранены.')).toBeVisible();
+  fireEvent.click(screen.getByRole('button',{name:'Остаться в таблице'}));
   expect(router.state.location.pathname).toBe('/planning');
-  expect(screen.getByRole('dialog')).toBeVisible();
-  await act(()=>router.navigate(-1));
-  expect(router.state.location.pathname).toBe('/');
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  confirm.mockRestore();
+  expect(screen.getByLabelText('Название')).toHaveValue('Насос');
 });
 
 test('finds an issued order by title from the saved workbook and asks for confirmation',async()=>{

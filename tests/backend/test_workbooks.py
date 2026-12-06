@@ -1,13 +1,18 @@
 from contextlib import closing
+from datetime import date
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
+from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
 from sqlalchemy import text
 
-from app.catalog_excel import MAX_FILE, write_workbook
-from tests.backend.test_management import managed
+from app.catalog_excel import MAX_FILE, column, read_workbook, write_workbook
+from app.integration.registry_excel import PART, WORK
+from app.workbook_cells import add_sheet, cell_is_protected, patch_sheet, read_sheet, sheet_parts
+from tests.backend.test_management import equipment, managed
 from tests.backend.test_runtime_integration import PREFIX, login, runtime
 from tests.fixtures.catalog_source import catalog_book
 
@@ -30,6 +35,149 @@ def workbook_site(managed):
 
 def upload(client, blob, filename="Регламент.xlsx"):
     return client.post(BASE, files={"file": (filename, blob, MIME)})
+
+
+def test_workbook_cells_save_updates_registry_and_new_version_atomically(workbook_site):
+    engine, app, admin, _, ids = workbook_site
+    chief = admin.chief
+    existing = equipment(admin, ids)
+    original = write_workbook({"Оборудование": [
+        ["Код системы", "Инвентарный номер", "Название", "Ревизия"],
+        ["MANAGED", existing["asset_code"], "Старое имя из файла", "1"],
+    ]})
+    book = upload(chief, original).json()
+    root = f"{BASE}/{book['book_id']}/versions"
+    cells = chief.get(root + "/1/cells")
+    assert cells.status_code == 200, cells.text
+    row = cells.json()["rows"][0]
+    assert cells.json()["registry"] and row["values"]["C"] == existing["name"]
+    command = dict(sheet="Оборудование", request_id=str(uuid4()),
+                   edits=[dict(row=2, values={"C": "Насос исправлен"}, registry_revision=row["registry_revision"])],
+                   added=[{"A": "MANAGED", "B": "PUMP-2", "C": "Новый насос"}])
+    with closing(login(app, "chief_engineer")) as unrelated:
+        assert unrelated.get(root + "/1/cells").status_code == 404
+    assert admin.post(root + "/1/cells", json=command).status_code == 403
+    invalid = chief.post(root + "/1/cells", json={**command, "added": [{"A": "UNKNOWN", "B": "PUMP-2", "C": "Насос"}]})
+    assert invalid.status_code == 422, invalid.text
+    assert chief.get(root).json()["total"] == 1
+    assert chief.get(root + "/1/cells").json()["rows"][0]["values"]["C"] == existing["name"]
+    saved = chief.post(root + "/1/cells", json=command)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["workbook"]["version"] == 2 and saved.json()["registry_saved"] == 2
+    assert chief.post(root + "/1/cells", json=command).json() == saved.json()
+    assert chief.post(root + "/1/cells", json={**command, "request_id": str(uuid4())}).status_code == 409
+    assert chief.get(root + "/1/xlsx").content == original
+    updated = read_workbook(chief.get(root + "/2/xlsx").content)["Оборудование"]
+    assert updated[1][1]["C"]["value"] == "Насос исправлен"
+    assert updated[2][1]["C"]["value"] == "Новый насос"
+    registry = chief.get(PREFIX + "/registry").json()["items"]
+    assert {item["name"] for item in registry} == {"Насос исправлен", "Новый насос"}
+    next_row = chief.get(root + "/2/cells").json()["rows"][0]
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE equipment SET name='Новое имя из реестра',revision=revision+1 WHERE equipment_id=:id"),
+                     dict(id=existing["equipment_id"]))
+    stale = chief.post(root + "/2/cells", json=dict(sheet="Оборудование", request_id=str(uuid4()),
+        edits=[dict(row=2, values={"C": "Устаревшая правка"}, registry_revision=next_row["registry_revision"])]))
+    assert stale.status_code == 409, stale.text
+    assert chief.get(root + "/2/cells").json()["rows"][0]["values"]["C"] == "Новое имя из реестра"
+
+
+def test_workbook_grid_preserves_unmodified_parts_of_original_customer_workbooks():
+    books = list((Path(__file__).resolve().parents[2] / "data" / "customer").glob("*.xlsx"))
+    if len(books) < 2:
+        pytest.skip("Локальные книги заказчика недоступны")
+    for book in books:
+        data = book.read_bytes()
+        sheets = read_workbook(data, provenance=True)
+        title = next(iter(sheets))
+        rows, spans = read_sheet(data, sheets, title)
+        number, column = next((number, key) for number, cells in rows for key, cell in cells.items()
+                              if cell["value"] and not cell["formula"] and not cell_is_protected(key, number, spans))
+        patched = patch_sheet(data, title, rows, spans, {number: {column: "Проверка правки"}}, [{"A": "Проверка строки"}])
+        with ZipFile(BytesIO(data)) as old, ZipFile(BytesIO(patched)) as new:
+            member = sheet_parts(old)[title]
+            assert old.namelist() == new.namelist()
+            assert all(old.read(entry) == new.read(entry) for entry in old.namelist() if entry != member)
+        result = dict(read_workbook(patched)[title])
+        assert result[number][column]["value"] == "Проверка правки"
+        assert result[max(result)]["A"]["value"] == "Проверка строки"
+        assert book.read_bytes() == data
+
+
+def test_new_workbook_sheet_saved_for_existing_order_change_workflow(workbook_site):
+    chief = workbook_site[2].chief
+    original = write_workbook({"Данные": [["Начальная запись"]]})
+    assert list(read_workbook(add_sheet(original, "Новый"))) == ["Данные", "Новый"]
+    book = upload(chief, original).json()
+    root = f"{BASE}/{book['book_id']}/versions"
+    response = chief.post(root + "/1/cells", json=dict(
+        sheet="Изменения нарядов", request_id=str(uuid4()), new_sheet=True,
+        added=[{"A": "A"}, {"A": "B"}]))
+    assert response.status_code == 200, response.text
+    assert chief.get(root+"/2/cells", params={"sheet": "Изменения нарядов"}).json()["rows"][1]["values"]["A"] == "B"
+    assert chief.get(root+"/1/xlsx").content == original
+
+
+def test_typed_workbook_adds_and_removes_parts_and_draft_maintenance(workbook_site):
+    _, _, admin, _, ids = workbook_site
+    chief = admin.chief
+    pump = equipment(admin, ids)
+    asset = pump["asset_code"]
+    today = date.today().isoformat()
+    content = write_workbook({"Работы": [WORK], "Детали": [PART]})
+    saved = chief.post(BASE, files={"file": ("pilot.xlsx", content, MIME)}, data={"document_type": "parts"})
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["document_type"] == "parts"
+    base = f"{BASE}/{saved.json()['book_id']}/versions"
+
+    def cells(version, sheet):
+        return chief.get(f"{base}/{version}/cells", params={"sheet": sheet}).json()
+
+    def save(version, sheet, **data):
+        return chief.post(f"{base}/{version}/cells", json=dict(sheet=sheet, request_id=str(uuid4()), **data))
+
+    def row_values(headers, values):
+        return {column(headers.index(label)+1): value for label, value in values.items()}
+
+    def registry():
+        return next(item for item in chief.get(PREFIX+"/registry").json()["items"] if item["asset_code"] == asset)
+
+    assert chief.get(base+"/1/cells").json()["sheet"] == "Детали"
+    part = save(1, "Детали", added=[row_values(PART, {
+        "Инвентарный номер": asset, "Позиция": "seal", "Деталь": "Уплотнение",
+        "Дата установки": today, "Единица наработки": "hour", "Начальная наработка": "0",
+    })])
+    assert part.status_code == 200, part.text
+    assert registry()["components"][0]["name"] == "Уплотнение"
+    row = cells(2, "Детали")["rows"][0]
+    assert row["removable"] and row["registry_revision"]
+    removal = {str(row["number"]): row["registry_revision"]}
+    assert save(2, "Детали", removed=removal, reason="Снято при осмотре").status_code == 200
+    assert not cells(3, "Детали")["rows"]
+    assert registry()["components"][0]["removed_on"] == today
+    assert registry()["components"][0]["removal_reason"] == "Снято при осмотре"
+
+    added = save(3, "Работы", added=[row_values(WORK, {
+        "Инвентарный номер": asset, "Код работы": "XLS-MAINT", "Работа": "Проверка насоса",
+        "Вид ТО": "ТО2", "Периодичность": "месяц", "Интервал": "1", "Опорная дата": today,
+        "Начало действия": today, "Часы": "1", "Единица часов": "person_hour", "Бригада": "1",
+        "Длительность, мин": "60", "Инструкция": "Сверить показания",
+        "Пункты регламента": "Зафиксировать давление\nПроверить протечки",
+    })])
+    assert added.status_code == 200, added.text
+    assert registry()["services"][0]["enabled"] is False
+    assert len(registry()["services"][0]["checklist"]) == 2
+    work = cells(4, "Работы")["rows"][0]
+    updated = save(4, "Работы", edits=[dict(row=work["number"],registry_revision=work["registry_revision"],
+        values=row_values(WORK, {"Пункты регламента": "Проверить протечки\nЗаписать результат"}))])
+    assert updated.status_code == 200, updated.text
+    assert [entry["text"] for entry in registry()["services"][0]["checklist"]] == ["Проверить протечки","Записать результат"]
+    work = cells(5, "Работы")["rows"][0]
+    archived = save(5, "Работы", removed={str(work["number"]): work["registry_revision"]}, reason="Дублирующий черновик")
+    assert archived.status_code == 200, archived.text
+    assert registry()["services"] == []
+    assert not cells(6, "Работы")["rows"]
+    assert chief.get(base+"/1/xlsx").content == content
 
 
 def test_original_is_immutable_and_scoped(workbook_site):

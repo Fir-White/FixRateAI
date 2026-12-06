@@ -18,11 +18,11 @@ print(json.dumps([[rows[row][col]['value'] for col in 'ABCD'] for row in (1, 2)]
 `;
 
 test('от правки исходного XLSX до обновления того же выпущенного наряда', async ({page,context})=>{
-  const fixture = process.env.FIXRATE_OFFICE_ISSUED_ORDER;
+  const fixture = process.env.FIXRATE_WORKBOOK_ISSUED_ORDER;
   const python = process.env.FIXRATE_XLSX_PYTHON;
   const password = process.env.FIXRATE_TEST_PASSWORD;
-  test.skip(!process.env.FIXRATE_OFFICE_E2E||!fixture||!python||!password,'Нужен опубликованный учебный наряд из fixrate-xlsx-check');
-  expect(new URL(process.env.FIXRATE_BASE_URL!).origin).toBe('http://127.0.0.1:18086');
+  test.skip(!fixture||!python||!password,'Нужен опубликованный учебный наряд на проверочном стенде');
+  expect(new URL(process.env.FIXRATE_BASE_URL!).hostname).toBe('127.0.0.1');
   const {chiefEmail,taskId}: {chiefEmail:string;taskId:string} = JSON.parse(fixture!);
   const taskCode=taskId.slice(0,8);
   const pythonEnv={...process.env,PYTHONPATH:resolve('../backend')};
@@ -30,7 +30,7 @@ test('от правки исходного XLSX до обновления тог
 
   test.setTimeout(100_000);
   await page.setViewportSize({width:1440,height:900});
-  await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:'http://127.0.0.1:18086'});
+  await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(process.env.FIXRATE_BASE_URL!).origin});
   await page.goto('/login');
   await page.getByLabel('Email',{exact:true}).fill(chiefEmail);
   await page.getByLabel('Пароль',{exact:true}).fill(password!);
@@ -50,45 +50,24 @@ test('от правки исходного XLSX до обновления тог
   await page.getByRole('button',{name:'Загрузить книгу',exact:true}).click();
   await expect(page).toHaveURL(/version=1/);
   const originalUrl=(await page.getByRole('link',{name:'Скачать XLSX',exact:true}).getAttribute('href'))!;
-  await page.getByRole('button',{name:'Редактировать книгу',exact:true}).click();
-  const dialog=page.getByRole('dialog');
-  const save=dialog.getByRole('button',{name:'Сохранить новую версию',exact:true});
-  await expect(save).toBeEnabled({timeout:45000});
-  const iframe=dialog.frameLocator('iframe[title="Локальный редактор Excel"]').frameLocator('iframe');
-  await iframe.locator('#statusbar_bottom [tabtitle="Изменения нарядов"]').click();
-  const box=iframe.locator('#ce-cell-name input, input#ce-cell-name').first();
-  const selectCell=async (address:string)=>{
-    await box.fill(address);
-    await box.press('Enter');
-  };
-  const tray=dialog.getByRole('button',{name:'Правки наряда',exact:true});
+  await page.getByRole('button',{name:/^(Редактировать книгу|Открыть таблицу)$/}).click();
+  const grid=page.getByRole('region',{name:'Редактор Excel'});
+  await grid.getByLabel('Лист').selectOption('Изменения нарядов');
+  const tray=page.locator('summary').filter({hasText:'Правки наряда'});
   await tray.click();
-  await dialog.getByRole('button',{name:'Скопировать заголовки',exact:true}).click();
+  await page.getByRole('button',{name:'Скопировать заголовки',exact:true}).click();
   const clipboard=()=>page.evaluate(()=>navigator.clipboard.readText());
   await expect.poll(clipboard).toBe('Наряд\tНачало\tПлан, чел.-ч\tПримечание');
-  await tray.click();
-  await selectCell('A1');
-  await page.keyboard.press('Control+v');
-
-  await tray.click();
-  await dialog.getByRole('textbox',{name:'Номер, название работы или оборудование'}).fill(taskCode);
-  const search=page.waitForResponse(response=>{
-    const url=new URL(response.url());
-    return url.pathname.endsWith('/workbooks/issued-orders')&&url.searchParams.get('q')===taskCode;
-  });
-  await dialog.getByRole('button',{name:'Найти выпущенный наряд',exact:true}).click();
-  expect((await search).status()).toBe(200);
-  await dialog.getByRole('button',{name:`Скопировать строку наряда ${taskCode}`,exact:true}).click();
+  await page.getByRole('textbox',{name:'Номер, название работы или оборудование'}).fill(taskCode);
+  await page.getByRole('button',{name:'Найти выпущенный наряд',exact:true}).click();
+  await page.getByRole('button',{name:`Скопировать строку наряда ${taskCode}`,exact:true}).click();
   await expect.poll(clipboard).toBe(taskId);
-  await tray.click();
-  await selectCell('A2');
+  await grid.getByRole('button',{name:'Добавить строку'}).click();
+  await grid.getByRole('gridcell').nth(1).click();
+  await page.evaluate(value=>navigator.clipboard.writeText(value),
+    `Наряд\tНачало\tПлан, чел.-ч\tПримечание\n${taskId}\t2027-01-02T10:00\t3,5\t${note}`);
   await page.keyboard.press('Control+v');
-  await selectCell('B2');
-  // In the Russian spreadsheet locale a dot can turn 3.5 into a date.
-  await page.evaluate(value=>navigator.clipboard.writeText(value),`2027-01-02T10:00\t3,5\t${note}`);
-  await page.keyboard.press('Control+v');
-  await expect(save).toBeEnabled();
-  await save.click();
+  await grid.getByRole('button',{name:'Сохранить',exact:true}).click();
   await expect(page).toHaveURL(/version=2/,{timeout:45000});
 
   const revisedUrl=(await page.getByRole('link',{name:'Скачать XLSX',exact:true}).getAttribute('href'))!;

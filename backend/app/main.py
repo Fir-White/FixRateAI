@@ -1107,6 +1107,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_catalog_imports(app, views)
     from app.integration.workbooks import register_routes as register_workbooks
     register_workbooks(app, views)
+    from app.integration.workbook_grid import register_routes as register_workbook_grid
+    register_workbook_grid(app, views)
     from app.integration.technical_instructions import register_routes as register_technical_instructions
     register_technical_instructions(app, views)
     from app.integration.task_instructions import register_routes as register_task_instructions

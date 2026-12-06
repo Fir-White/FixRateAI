@@ -5,9 +5,9 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from fastapi import Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
 from sqlalchemy import text
 
-from app.catalog_excel import MAX_FILE
+from app.catalog_excel import MAX_FILE, read_workbook
 from app.schemas.catalog import CatalogSaved
-from app.schemas.workbooks import WorkbookPage, WorkbookVersion
+from app.schemas.workbooks import WorkbookPage, WorkbookType, WorkbookTypeInput, WorkbookVersion
 from app.security.permissions import permits
 from app.workbooks import XLSX_MIME, validate_xlsx, workbook_filename
 from .catalog_imports import inspect as inspect_catalog, persist_draft
@@ -16,7 +16,7 @@ from .management import PREFIX, _audit, _edit, _guard
 
 BASE = PREFIX + "/workbooks"
 CACHE = {"Cache-Control": "private, no-store"}
-_FIELDS = "b.book_id,b.filename,w.version,w.sha256,w.size_bytes,w.created_by,w.created_at"
+_FIELDS = "b.book_id,b.filename,b.document_type,w.version,w.sha256,w.size_bytes,w.created_by,w.created_at"
 
 
 def require_editor(v):
@@ -81,14 +81,20 @@ def append_version(v, book_id, current, content, checksum):
     return read_version(v, book_id, current + 1)
 
 
-def store_original(v, filename: str, content: bytes) -> tuple[dict, bool]:
+def store_original(v, filename: str, content: bytes, document_type: WorkbookType | None = None) -> tuple[dict, bool]:
     require_editor(v)
     name = _checked(filename, content)
-    params = dict(site=v.principal.site_id, actor=v.principal.user_id, name=name, sha=sha256(content).hexdigest())
+    if document_type is None:
+        sheets = read_workbook(content)
+        document_type = ("registry" if "Оборудование" in sheets else
+                         "maintenance_schedule" if "Работы" in sheets else
+                         "parts" if "Детали" in sheets else "other")
+    params = dict(site=v.principal.site_id, actor=v.principal.user_id, name=name, sha=sha256(content).hexdigest(),
+                  document_type=document_type)
     with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
         book_id = v.session.scalar(text("""
-            INSERT INTO source_workbooks (site_id,filename,original_sha256)
-            VALUES (:site,:name,:sha)
+            INSERT INTO source_workbooks (site_id,filename,original_sha256,document_type)
+            VALUES (:site,:name,:sha,:document_type)
             ON CONFLICT (site_id,original_sha256) DO NOTHING
             RETURNING book_id
         """), params)
@@ -98,7 +104,10 @@ def store_original(v, filename: str, content: bytes) -> tuple[dict, bool]:
                 INSERT INTO source_workbook_versions (site_id,book_id,version,sha256,content,created_by)
                 VALUES (:site,:book_id,1,:sha,:content,:actor)
             """), dict(params, book_id=book_id, content=content))
-            _audit(v, "source_workbooks", book_id, "upload", {"version": 1, "sha256": params["sha"]})
+            _audit(v, "source_workbooks", book_id, "upload", {"version": 1, "sha256": params["sha"], "document_type": document_type})
+            from .workbook_grid import link_registry_rows
+
+            link_registry_rows(v, book_id, 1, content)
         else:
             book_id = v.session.scalar(text("""
                 SELECT book_id FROM source_workbooks WHERE site_id=:site AND original_sha256=:sha
@@ -124,9 +133,10 @@ def register_routes(app, views):
         return dict(items=[dict(row) for row in items], total=total)
 
     @app.post(BASE, status_code=201, response_model=WorkbookVersion)
-    def upload_workbook(response: Response, file: UploadFile = File(...), v=Depends(views)):
+    def upload_workbook(response: Response, file: UploadFile = File(...),
+                        document_type: WorkbookType | None = Form(None), v=Depends(views)):
         require_editor(v)
-        result, inserted = store_original(v, file.filename or "", file.file.read(MAX_FILE + 1))
+        result, inserted = store_original(v, file.filename or "", file.file.read(MAX_FILE + 1),document_type)
         response.headers.update(CACHE)
         if not inserted:
             response.status_code = 200
@@ -141,7 +151,22 @@ def register_routes(app, views):
         """), dict(site=v.principal.site_id, catalog_id=catalog_id)).mappings().first()
         if found is None:
             raise HTTPException(404, "Каталог не найден.")
-        result, inserted = store_original(v, found["filename"], bytes(found["source_file"]))
+        result, inserted = store_original(v, found["filename"], bytes(found["source_file"]),"maintenance_schedule")
+        response.headers.update(CACHE)
+        if not inserted:
+            response.status_code = 200
+            latest = v.session.scalar(text("""
+                SELECT max(version) FROM source_workbook_versions WHERE site_id=:site AND book_id=:book
+            """), dict(site=v.principal.site_id, book=result["book_id"]))
+            return read_version(v, result["book_id"], latest)
+        return result
+
+    @app.post(BASE + "/from-registry", status_code=201, response_model=WorkbookVersion)
+    def open_registry(response: Response, v=Depends(views)):
+        require_editor(v)
+        from .registry_excel import workbook_export
+
+        result, inserted = store_original(v, "Реестр оборудования.xlsx", workbook_export(v),"registry")
         response.headers.update(CACHE)
         if not inserted:
             response.status_code = 200
@@ -167,6 +192,25 @@ def register_routes(app, views):
         """), params).mappings().all()
         return dict(items=[dict(row) for row in items], total=total)
 
+    @app.patch(BASE + "/{book_id}/type", response_model=WorkbookVersion)
+    def set_document_type(book_id: UUID, command: WorkbookTypeInput, response: Response, v=Depends(views)):
+        require_editor(v)
+        response.headers.update(CACHE)
+        with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
+            current = lock_book(v, book_id)
+            book = read_version(v, book_id, current)
+            previous = book["document_type"]
+            if previous == command.document_type:
+                return book
+            if previous != command.expected_type:
+                raise HTTPException(409, "Тип документа уже был изменён.")
+            v.session.execute(text("""
+                UPDATE source_workbooks SET document_type=:kind WHERE site_id=:site AND book_id=:book
+            """), dict(kind=command.document_type, site=v.principal.site_id, book=book_id))
+            _audit(v, "source_workbooks", book_id, "change_document_type",
+                   dict(before=previous, document_type=command.document_type))
+            return read_version(v, book_id, current)
+
     @app.post(BASE + "/{book_id}/versions/from-file", status_code=201, response_model=WorkbookVersion)
     def append_file(book_id: UUID, response: Response, file: UploadFile = File(...),
                     expected_version: int = Form(ge=1, le=2_147_483_647),
@@ -190,6 +234,10 @@ def register_routes(app, views):
             if current != expected_version:
                 raise HTTPException(409, "Версия книги уже изменилась. Проверьте последнюю версию.")
             result = append_version(v, book_id, current, content, checksum)
+            if result["version"] != current:
+                from .workbook_grid import link_registry_rows
+
+                link_registry_rows(v, book_id, result["version"], content)
             if result["version"] == current:
                 response.status_code = 200
             v.repo.add("audit_events", audit_event_id=identity, site_id=v.principal.site_id, actor_type="user",
