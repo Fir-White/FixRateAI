@@ -1,5 +1,10 @@
 # Проверки и доказательства
 
+## 06.12.2026 — актуализация мобильного объёма и релизных метаданных
+
+- В текущем объёме веб и Android используют уведомления FixRate AI и общие серверные права. В исходниках рабочего транспорта для исключённого канала не найдено. Правки касаются документации и генерируемых описаний пакета.
+- `python -m pytest tests/backend/test_release_distribution.py -q` — 9 проверок прошли. В HTML-досье сверены 14 встроенных изображений и внутренние ссылки. `git diff --check` прошёл.
+
 ## 03.12.2026 — Android 0.2.10: иконка без внутренней рамки
 
 - Один lossless WebP 1024×1024 отрисован из фирменного векторного знака без изменения пропорций. Адаптивная иконка и системная заставка ссылаются на один ресурс. Проверены круглая и скруглённая маски, предпросмотр 48 px и попадание всего знака в круговую безопасную область.
@@ -570,7 +575,7 @@ Frontend: **87 passed / 10 файлов / 27,07 с** — assistant features, Ass
 
 Staged whitespace-check обнаруживает исходные Markdown hard-break/trailing spaces внутри дословного HTML-досье. Досье и исходники сохранены без форматирования; это явно учтённое исключение одного документа, не успешный полный whitespace gate. Остальные файлы проверяются `git diff --cached --check` с исключением этого HTML. Опись сверена с Git-нормализованными staged blob bytes: 148 файлов плюс сама опись, приватных runtime-путей нет.
 
-Локальные raw evidence: `reports/publication-20261117-native/` (исходный отказ), `reports/publication-20261117-native-r2/summary.json`, `logs/publication-20261117-native-r2/run/pytest.log`, `reports/publication-20261117-frontend.log`, `reports/publication-20261117-build.log`, `var/publication-20261117/{source-audit,dossier-validation}.json`. Запись результатов, коммит, GitHub push, автоматическая синхронизация, main CI и production deploy — разные события. Нативный PASS не закрывает Docker/Windows/tag/registry acceptance, 65 неподдержанных write postconditions, промышленный recovery и новую ещё не реализованную двухролевую/RAG/TG постановку.
+Локальные raw evidence: `reports/publication-20261117-native/` (исходный отказ), `reports/publication-20261117-native-r2/summary.json`, `logs/publication-20261117-native-r2/run/pytest.log`, `reports/publication-20261117-frontend.log`, `reports/publication-20261117-build.log`, `var/publication-20261117/{source-audit,dossier-validation}.json`. Запись результатов, коммит, GitHub push, автоматическая синхронизация, main CI и production deploy — разные события. Нативный PASS не закрывает Docker/Windows/tag/registry acceptance, 65 неподдержанных write postconditions, промышленный recovery и новую ещё не реализованную двухролевую/RAG постановку.
 
 ## 17.11.2026 — кандидат установки и выпуска
 

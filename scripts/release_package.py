@@ -51,7 +51,7 @@ def build(output, *, version, source_sha, app_image, web_image, channel='release
               'compatible_from':list(compatible_from),'images':{'app':app_image,'web':web_image,'db':lock['postgres']},
               'requirements':{'docker_compose_min':'2.24.0','disk_gib':10,'memory_gib_recommended':8},
               'platforms':['Windows 11 x64 / Docker Desktop WSL2','Ubuntu 24.04 LTS amd64'],
-              'limitations':['No automatic model downloads','Telegram is not implemented in the source baseline','Offline installation and EXE packaging are not supported in this iteration']}
+              'limitations':['No automatic model downloads','Offline installation and EXE packaging are not supported in this iteration']}
     files={'compose.yaml':(ROOT/'deploy/compose.yaml').read_text(encoding='utf-8').replace('\r\n','\n').encode('utf-8'),
            'images.env':f'FIXRATE_APP_IMAGE={app_image}\nFIXRATE_WEB_IMAGE={web_image}\nFIXRATE_DB_IMAGE={lock["postgres"]}\n'.encode(),
            'release.json':canonical(manifest),'compatible-from.txt':('\n'.join(compatible_from)+'\n').encode()}
@@ -85,7 +85,7 @@ def build(output, *, version, source_sha, app_image, web_image, channel='release
     artifacts['release-manifest.json']=hashlib.sha256((output/'release-manifest.json').read_bytes()).hexdigest()
     images_note=('Test package only; image availability is not certified. Do not distribute.'
                  if channel=='test' else 'Installers use prebuilt digest-pinned images.')
-    notes=f'FixRate AI {version}\nSource: {source_sha}\nChannel: {channel}\n\n{images_note} No production deploy is performed by CI.\nBootstrap is one-time; backup covers database and file storage.\nSupported targets: Windows 11 x64/WSL2, Ubuntu 24.04 amd64.\nNo EXE, offline bundle or Telegram implementation is claimed.\n'
+    notes=f'FixRate AI {version}\nSource: {source_sha}\nChannel: {channel}\n\n{images_note} No production deploy is performed by CI.\nBootstrap is one-time; backup covers database and file storage.\nSupported targets: Windows 11 x64/WSL2, Ubuntu 24.04 amd64.\nThis package ships the online installation bundle.\n'
     (output/'RELEASE-NOTES.md').write_text(notes,encoding='utf-8')
     artifacts['RELEASE-NOTES.md']=hashlib.sha256((output/'RELEASE-NOTES.md').read_bytes()).hexdigest()
     (output/'SHA256SUMS').write_text(''.join(f'{value}  {name}\n' for name,value in sorted(artifacts.items())),encoding='ascii')

@@ -18,7 +18,6 @@
 | Миграции | Ledger/checksum/advisory lock, seed отдельно | Oneshoot migrate + 024 bootstrap; исправлено возвращение autocommit после migrate/seed |
 | Файлы | PHOTO_STORAGE_ROOT хранит фото и личные вложения чата | Постоянный общий API/worker volume; полный backup файлов |
 | ML | RF — готовый артефакт, CLIP опционален | Core с RF/solver, без автоматической загрузки весов; неподготовленный CLIP unavailable |
-| Telegram/Mini App | Рабочего транспорта в этом source baseline нет | Фиктивный сервис не создаётся; реализация у Артёма TEAM-ALG03 |
 | Локальная машина | Docker Desktop/Compose и WSL установлены, engine недоступен; нативный PostgreSQL 18 есть | Docker/OS acceptance BLOCKED; рабочие БД/контейнеры/настройки не менялись |
 
 Контракт предназначен для review Яне (серверная авторизация), Михаилу В (UI), Николаю (TEAM-N01/N03, миграция/выпуск) и QA. Полученное согласование команды не заявляется. По рабочему документу `docs/plans/2026-11-17-team-delivery-plan.md` до 26 ноября приоритетны Core/секреты/bootstrap/сохранность/CI; EXE, offline и новые платформы отложены. Этот ранее созданный файл плана не изменялся и не включён в infrastructure patch.
