@@ -19,11 +19,11 @@ def workbook_filename(filename: str) -> str:
     return stem[:251] + ".xlsx"
 
 
-def validate_xlsx(content: bytes) -> None:
+def validate_xlsx(content: bytes) -> dict:
     if not content or len(content) > MAX_FILE:
         raise ValueError("Размер книги должен быть от 1 байта до 5 МиБ.")
-    # Use the bounded reader for validation only. Persist the original package bytes.
-    if not read_workbook(content):
+    sheets = read_workbook(content)
+    if not sheets:
         raise ValueError("В книге Excel нет листов.")
     try:
         with ZipFile(BytesIO(content)) as package:
@@ -48,6 +48,7 @@ def validate_xlsx(content: bytes) -> None:
                             raise ValueError("Не удалось безопасно отключить подключения к данным.")
     except (BadZipFile, ParseError, KeyError, OSError, RuntimeError) as error:
         raise ValueError("Не удалось проверить структуру книги Excel.") from error
+    return sheets
 
 
 def has_connections(content: bytes) -> bool:

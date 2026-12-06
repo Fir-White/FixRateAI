@@ -104,13 +104,25 @@ function SelectedWorkbook({id,version,timezone,mayEdit,grid,onOpen,onClose,onSel
     catch (reason) {setError(failure(reason));}
     finally {setBusy(false);}
   }
+  const catalogButton=(available:boolean)=>mayEdit&&(grid
+    ? <button type="button" className="workbook-editor__control workbook-editor__control--accent"
+        disabled={busy||!available} aria-expanded={catalogConfirm&&available}
+        onClick={()=>setCatalogConfirm(value=>!value)}>Подготовить каталог</button>
+    : <Button variant="secondary" disabled={busy} aria-expanded={catalogConfirm}
+        onClick={()=>setCatalogConfirm(value=>!value)}>Подготовить каталог</Button>);
+  const catalogPanel=catalogConfirm&&<div className="space-y-2 text-sm">
+    <p>Создастся черновик из версии {version}. Действующие планы и наряды не изменятся.</p>
+    <Button disabled={busy} onClick={()=>void run(async()=>{const result=await workbooks.catalog(id,version);onCatalog(result.import_id);})}>Создать черновик каталога</Button>
+    {error&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}
+  </div>;
   return <>
     <Button variant="ghost" disabled={busy} onClick={()=>onSelect('',0)}>← Все книги</Button>
     {selected.status==='loading'&&<LoadingState/>}
     {selected.status==='error'&&<ErrorState description={selected.error} action={<Button onClick={()=>reload(value=>value+1)}>Повторить</Button>}/>}
-    {selected.status==='success'&&<Card className="space-y-4 p-4">
+    {selected.status==='success'&&<div className="min-w-0 space-y-4">
+      {!grid&&<Card className="space-y-4 p-4">
       <div><h3 className="break-all font-semibold">{selected.data.filename}</h3>
-        {mayEdit&&!grid?<label className="grid max-w-sm gap-1 text-sm">Тип документа
+        {mayEdit?<label className="grid max-w-sm gap-1 text-sm">Тип документа
           <select value={selected.data.document_type} className="rounded border border-line bg-surface p-2" disabled={busy}
             onChange={event=>{
               const selectedType=event.target.value as WorkbookType;
@@ -122,24 +134,23 @@ function SelectedWorkbook({id,version,timezone,mayEdit,grid,onOpen,onClose,onSel
         </label>:<p className="text-sm text-muted">{labels[selected.data.document_type]}</p>}
         <p className="text-sm text-muted">Версия {version}{version===1?' · оригинал':''}</p></div>
       <div className="flex flex-wrap items-center gap-3">
-        {!grid&&<Button disabled={busy} onClick={onOpen}>{mayEdit&&latest===version?'Редактировать книгу':'Открыть таблицу'}</Button>}
+        <Button disabled={busy} onClick={onOpen}>{mayEdit&&latest===version?'Редактировать книгу':'Открыть таблицу'}</Button>
         <a className="text-accent underline" href={workbooks.download(id,version)}>Скачать XLSX</a>
-        {mayEdit&&<Button variant="secondary" disabled={busy} aria-expanded={catalogConfirm} onClick={()=>setCatalogConfirm(value=>!value)}>Подготовить каталог</Button>}
+        {catalogButton(true)}
       </div>
       {latest!==undefined&&latest!==version&&mayEdit&&<p className="text-sm text-muted">Для редактирования <button type="button" className="text-accent underline" onClick={()=>onSelect(id,latest)}>откройте последнюю версию</button>.</p>}
-      {catalogConfirm&&<div className="space-y-2">
-        <p>Создастся черновик из версии {version}. Действующие планы и наряды не изменятся.</p>
-        <Button disabled={busy} onClick={()=>void run(async()=>{const result=await workbooks.catalog(id,version);onCatalog(result.import_id);})}>Создать черновик каталога</Button>
-      </div>}
-      {error&&<p role="alert"><Callout tone="danger">{error}</Callout></p>}
+      {catalogPanel}
+      {error&&!catalogConfirm&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}
+      </Card>}
       {grid&&<Suspense fallback={<LoadingState/>}><WorkbookDataGrid book={selected.data} mayEdit={mayEdit} initialSheet={grid.sheet}
-        onClose={onClose} onLatest={next=>onSelect(id,next)} onSaved={onSaved}/></Suspense>}
+        title={labels[selected.data.document_type]} catalogAction={available=><>{catalogButton(available)}</>}
+        catalogPanel={catalogPanel} onClose={onClose} onLatest={next=>onSelect(id,next)} onSaved={onSaved}/></Suspense>}
       {mayEdit&&grid&&<details className="space-y-3" onToggle={event=>setOrderTemplate(event.currentTarget.open)}>
         <summary className="cursor-pointer text-sm font-semibold">Правки наряда</summary>
         {orderTemplate&&<WorkbookOrderTemplate timezone={timezone}/>}
       </details>}
       {mayEdit&&<WorkbookOrderChanges book={selected.data} timezone={timezone}/>}
-    </Card>}
+    </div>}
     <section aria-label="История версий книги" className="space-y-2">
       <h3 className="font-semibold">История версий</h3>
       {history.status==='loading'&&<LoadingState/>}

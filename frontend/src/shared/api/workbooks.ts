@@ -19,15 +19,30 @@ export interface WorkbookVersion {
 }
 export type WorkbookType = 'other' | 'registry' | 'maintenance_schedule' | 'parts';
 interface WorkbookPage {items: WorkbookVersion[]; total: number}
-export interface WorkbookSheetRow {number: number; values: Record<string, string>; locked: string[]; registry_revision: string | null; removable:boolean}
+export interface WorkbookCellStyle {
+  color?: string; fill?: string; bold?: boolean; italic?: boolean; underline?: boolean; align?: 'left'|'center'|'right';
+  borders?: Partial<Record<'top'|'bottom'|'left'|'right',{color?:string; line:string; width:number}>>;
+}
+export interface WorkbookMatch {number:number; key:string; offset:number}
+export interface WorkbookSheetRow {
+  number: number; values: Record<string, string>; locked: string[]; registry_revision: string | null; removable:boolean;
+  styles?: Record<string, string>; formulas?: Record<string, string>;
+}
 export interface WorkbookSheet {
   sheets: string[]; sheet: string; latest_version: number; total: number; limit: number; registry: boolean; can_add: boolean;
   registry_kind: 'equipment' | 'maintenance' | 'part' | null;
   columns: {key: string; title: string; editable: boolean}[];
   rows: WorkbookSheetRow[];
+  appearance?: {
+    widths: [first:number,last:number,width:number][]; heights: Record<number,number>;
+    merges: [left:number,top:number,right:number,bottom:number][]; styles: Record<string, WorkbookCellStyle>;
+    can_rename: boolean; can_delete: boolean;
+  };
+  matches?: WorkbookMatch[];
+  matches_truncated?: boolean;
 }
 export interface SaveWorkbookCells {
-  sheet: string; request_id: string; new_sheet?:boolean;
+  sheet: string; request_id: string; new_sheet?:boolean; rename_sheet?:string; delete_sheet?:boolean;
   edits: {row: number; values: Record<string, string>; registry_revision: string | null}[];
   added: Record<string, string>[];
   removed?:Record<number,string|null>;
@@ -88,9 +103,10 @@ export const workbooks = {
   setType: (id:string,current:WorkbookType,next:WorkbookType) =>
     request<WorkbookVersion>(`${book(id)}/type`,{method:'PATCH',body:JSON.stringify({expected_type:current,document_type:next})}),
   catalog: (id: string, version: number) => request<{import_id: string}>(`${ver(id,version)}/catalog`,{method:'POST'}),
-  cells: (id: string, version: number, sheet: string, offset: number) => {
+  cells: (id: string, version: number, sheet: string, offset: number, find = '') => {
     const query = new URLSearchParams({offset: String(offset)});
     if (sheet) query.set('sheet', sheet);
+    if (find) query.set('find', find);
     return request<WorkbookSheet>(`${ver(id,version)}/cells?${query}`);
   },
   saveCells: (id: string, version: number, command: SaveWorkbookCells) =>

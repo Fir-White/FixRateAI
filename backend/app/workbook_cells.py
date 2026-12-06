@@ -60,10 +60,14 @@ def read_sheet(content, sheets, title):
     rows = sheets[title]
     with ZipFile(BytesIO(content)) as package:
         worksheet = xml(package.read(sheet_parts(package)[title]))
+    return rows, sheet_protection(worksheet)
+
+
+def sheet_protection(worksheet):
     spans = list(protected_ranges(worksheet))
     if worksheet.find(f"{{{NS}}}sheetProtection") is not None:
         spans.append(((1, 1, 16384, 1048576), False))
-    return rows, spans
+    return spans
 
 
 def _children(node, name):
@@ -75,9 +79,76 @@ def _element(document, name):
     return document.createElementNS(NS, f"{prefix}:{name}" if prefix else name)
 
 
-def add_sheet(content, title):
-    if len(title) > 31 or re.search(r"[\\/*?:\[\]]", title) or XML_CONTROL.search(title) or title.strip("' ").strip() != title:
+def _sheet_title(title):
+    if not title or len(title) > 31 or re.search(r"[\\/*?:\[\]]", title) or XML_CONTROL.search(title) or title.strip("' ").strip() != title:
         raise ValueError("Название листа должно содержать от 1 до 31 символа без служебных знаков Excel.")
+
+
+def simple_sheet_actions(package, title, parts, worksheet=None):
+    """Limit structural changes to standalone worksheets with no references to update."""
+    fixed = {"xl/workbook.xml", "xl/_rels/workbook.xml.rels", "[Content_Types].xml", "_rels/.rels",
+             "xl/styles.xml", "xl/theme/theme1.xml", "xl/sharedStrings.xml"}
+    if title not in parts or set(package.namelist()) - fixed - set(parts.values()):
+        return False
+    root = xml(package.read("xl/workbook.xml"))
+    if any(node.tag not in {f"{{{NS}}}{name}" for name in ("sheets", "workbookPr", "calcPr")} for node in root):
+        return False
+    if any(node.get("state", "visible") != "visible" for node in root.findall(f"{{{NS}}}sheets/{{{NS}}}sheet")):
+        return False
+    safe_nodes = {f"{{{NS}}}{name}" for name in ("sheetData", "dimension", "sheetViews", "sheetFormatPr", "cols", "mergeCells", "pageMargins")}
+    for member in parts.values():
+        sheet = worksheet if member == parts[title] and worksheet is not None else xml(package.read(member))
+        if any(node.tag not in safe_nodes for node in sheet) or sheet.find(f".//{{{NS}}}f") is not None:
+            return False
+    return True
+
+
+def change_sheet_structure(content, title, new_title=None):
+    result = BytesIO()
+    book_xml = "xl/workbook.xml"
+    rel_xml = "xl/_rels/workbook.xml.rels"
+    types_xml = "[Content_Types].xml"
+    with ZipFile(BytesIO(content)) as source:
+        parts = sheet_parts(source)
+        if not simple_sheet_actions(source, title, parts) or (new_title is None and len(parts) < 2):
+            raise ValueError("Структуру этого листа нельзя изменить в редакторе.")
+        deleted = None
+        if new_title is not None:
+            _sheet_title(new_title)
+            if new_title.casefold() in {name.casefold() for name in parts if name != title}:
+                raise ValueError("Лист с таким названием уже существует.")
+            if new_title == title:
+                return content
+        with parseString(source.read(book_xml)) as document:
+            sheets = _children(document.documentElement, "sheets")[0]
+            node = next(node for node in _children(sheets, "sheet") if node.getAttribute("name") == title)
+            relation = node.getAttributeNS(REL, "id")
+            if new_title is None:
+                sheets.removeChild(node)
+                deleted = parts[title]
+            else:
+                node.setAttribute("name", new_title)
+            replacements = {book_xml: document.toxml(encoding="utf-8")}
+        if deleted:
+            for name, element, attr, value in ((rel_xml, "Relationship", "Id", relation),
+                                                 (types_xml, "Override", "PartName", "/" + deleted)):
+                data = source.read(name)
+                xml(data)
+                with parseString(data) as document:
+                    root = document.documentElement
+                    for node in root.getElementsByTagNameNS(root.namespaceURI, element):
+                        if node.getAttribute(attr) == value:
+                            root.removeChild(node)
+                    replacements[name] = document.toxml(encoding="utf-8")
+        with ZipFile(result, "w", ZIP_DEFLATED) as target:
+            for entry in source.namelist():
+                if entry != deleted:
+                    target.writestr(entry, replacements[entry] if entry in replacements else source.read(entry))
+    return result.getvalue()
+
+
+def add_sheet(content, title):
+    _sheet_title(title)
     result = BytesIO()
     with ZipFile(BytesIO(content)) as source:
         parts = sheet_parts(source)

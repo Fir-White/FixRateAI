@@ -1,17 +1,21 @@
 """Lightweight source workbook editing and transactional equipment synchronization."""
 
+from contextlib import contextmanager
 from hashlib import sha256
+from io import BytesIO
 import json
 from uuid import NAMESPACE_URL, UUID, uuid5
+from zipfile import ZipFile
 
 from fastapi import Depends, HTTPException, Path, Query, Response
 from pydantic import ValidationError
 from sqlalchemy import text
 
-from app.catalog_excel import column, read_workbook
+from app.catalog_excel import column, read_workbook, xml
 from app.schemas.management import EquipmentCreate, EquipmentEdit
 from app.schemas.workbooks import WorkbookCellsResult, WorkbookCellsSave
-from app.workbook_cells import add_sheet, cell_is_protected, column_index, patch_sheet, read_sheet
+from app.workbook_appearance import workbook_appearance
+from app.workbook_cells import add_sheet, cell_is_protected, change_sheet_structure, column_index, patch_sheet, sheet_parts, sheet_protection
 from .management import _edit, save_equipment
 from .registry import lock_registry_catalog
 from .registry_excel import EQ, GROUP_LABELS, PART, WORK
@@ -29,6 +33,7 @@ WRITABLE = set(FIELDS.values()) - {"revision", "site_id", "data_origin", "system
 REQUIRED = {"Код системы", "Инвентарный номер", "Название"}
 PORTION = 100
 MANAGED_HEADERS = {"Оборудование": EQ, WORKS: WORK, PARTS: PART}
+MANAGED_SHEETS = {name.casefold() for name in (*MANAGED_HEADERS, "Изменения нарядов")}
 
 
 def _sheet(content, title=None, document_type=None):
@@ -38,10 +43,20 @@ def _sheet(content, title=None, document_type=None):
         title = title if title is not None else preferred if preferred in sheets else next(iter(sheets))
         if title not in sheets:
             raise HTTPException(404, "Лист Excel не найден.")
-        rows, spans = read_sheet(content, sheets, title)
-        return list(sheets), title, rows, spans
+        return list(sheets), title, sheets[title]
     except (ValueError, OverflowError, AttributeError) as error:
         raise HTTPException(422, str(error) if isinstance(error, ValueError) else "Не удалось прочитать лист Excel.") from None
+
+
+@contextmanager
+def _worksheet(content, title):
+    try:
+        with ZipFile(BytesIO(content)) as package:
+            parts = sheet_parts(package)
+            sheet = xml(package.read(parts[title]))
+            yield package, parts, sheet, sheet_protection(sheet)
+    except (AttributeError, OverflowError, ValueError) as error:
+        raise HTTPException(422, "Не удалось прочитать разметку листа Excel.") from error
 
 
 def _headers(title, rows):
@@ -113,8 +128,7 @@ def _save_links(v, book, version, title, links):
                for row, identity in links.items()])
 
 
-def link_registry_rows(v, book, version, content):
-    sheets = read_workbook(content)
+def link_registry_rows(v, book, version, sheets):
     title = "Оборудование"
     rows = sheets.get(title, [])
     fields = _headers(title, rows)
@@ -192,11 +206,12 @@ def register_routes(app, views):
 
     @app.get(path)
     def cells(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
-              sheet: str | None = Query(None, max_length=255), offset: int = Query(0, ge=0, le=5000), v=Depends(views)):
+              sheet: str | None = Query(None, max_length=255), offset: int = Query(0, ge=0, le=5000),
+              find: str = Query("", max_length=160), v=Depends(views)):
         _read_guard(v)
         info = read_version(v, book_id, version, include_content=True)
         content = bytes(info["content"])
-        names, title, rows, spans = _sheet(content, sheet, info["document_type"])
+        names, title, rows = _sheet(content, sheet, info["document_type"])
         latest = v.session.scalar(text("SELECT max(version) FROM source_workbook_versions WHERE site_id=:site AND book_id=:book"),
                                   dict(site=v.principal.site_id, book=book_id))
         fields = _headers(title, rows)
@@ -214,15 +229,39 @@ def register_routes(app, views):
         columns = sorted({key for _, row in rows for key in row}, key=column_index)
         if not registered:
             columns = sorted(set(columns) | {column(n) for n in range(1, 9)}, key=column_index)
+        with _worksheet(content, title) as (package, parts, worksheet, spans):
+            appearance = workbook_appearance(package, worksheet, parts, title, page,
+                                             structure=title.casefold() not in MANAGED_SHEETS and latest == version)
+        displayed = {number for number, _ in page}
+        appearance["merges"] = [coords for coords, merged in spans if merged
+                                and any(coords[1] <= number <= coords[3] for number in displayed)]
+        matches = []
+        needle = find.strip().casefold()
+        truncated = False
+        if needle:
+            for index, (number, cells) in enumerate(display):
+                for key, cell in cells.items():
+                    if needle not in cell["value"].casefold() and needle not in (cell["formula_text"] or "").casefold():
+                        continue
+                    if len(matches) == 500:
+                        truncated = True
+                        break
+                    matches.append(dict(number=number, key=key, offset=index // PORTION * PORTION))
+                if truncated:
+                    break
         response.headers.update(CACHE)
         return dict(sheets=names, sheet=title, total=len(display), limit=PORTION, latest_version=latest, registry=registered,
                     registry_kind="equipment" if fields else "maintenance" if related and title==WORKS else "part" if related else None,
+                    appearance=appearance, matches=matches, matches_truncated=truncated,
                     can_add=max((n for n, _ in rows), default=0)<1048576 and not cell_is_protected("A", max((n for n, _ in rows), default=0)+1, spans),
                     columns=[dict(key=key,title=headers.get(key,key),editable=(fields.get(key) in WRITABLE if fields else
                                   related.get(key) in allowed if related else True))
                              for key in columns], rows=[
                         dict(number=number, values=_values(cells) | (
                             _values_for_registry(records[number], fields) if records.get(number) else related_rows.get(number,{}).get("values",{})),
+                             styles={key: cell["style"] for key, cell in cells.items() if cell["style"] in appearance["styles"]},
+                             formulas={key: "=" + cell["formula_text"] if cell["formula_text"] else "Формула Excel"
+                                       for key, cell in cells.items() if cell["formula"]},
                              locked=list(set(key for key in columns if cells.get(key,{}).get("formula") or cell_is_protected(key,number,spans))
                                          |set(row_locks(title,related,related_rows.get(number),
                                              bool(cells.get(related_identity,{}).get("value") and not related_rows.get(number))))),
@@ -239,7 +278,12 @@ def register_routes(app, views):
         response.headers.update(CACHE)
         actor, site = v.principal.user_id, v.principal.site_id
         identity = uuid5(NAMESPACE_URL, f"fixrate:workbook-cells:{site}:{actor}:{book_id}:{command.request_id}")
-        digest = sha256(json.dumps(command.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+        identity_fields = command.model_dump(mode="json")
+        if command.rename_sheet is None:
+            identity_fields.pop("rename_sheet")
+        if not command.delete_sheet:
+            identity_fields.pop("delete_sheet")
+        digest = sha256(json.dumps(identity_fields, sort_keys=True).encode()).hexdigest()
         with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
             current = lock_book(v, book_id)
             previous = v.rows("audit_events", audit_event_id=identity)
@@ -262,9 +306,19 @@ def register_routes(app, views):
                                               [{column(i+1):label for i,label in enumerate(template)}])
                 except ValueError as error:
                     raise HTTPException(422, str(error)) from None
-            _, title, rows, spans = _sheet(content, command.sheet)
-            fields = _headers(title, rows)
-            related = columns_for(title, rows)
+            title = command.sheet
+            if command.rename_sheet is not None or command.delete_sheet:
+                if title.casefold() in MANAGED_SHEETS or (command.rename_sheet or "").casefold() in MANAGED_SHEETS:
+                    raise HTTPException(422, "Служебные листы FixRate нельзя переименовать или удалить.")
+                try:
+                    content = change_sheet_structure(content, title, command.rename_sheet)
+                except ValueError as error:
+                    raise HTTPException(422, str(error)) from None
+                title = command.rename_sheet
+            _, title, rows = _sheet(content, title, original["document_type"])
+            with _worksheet(content, title) as (_, _, _, spans):
+                fields = _headers(title, rows)
+                related = columns_for(title, rows)
             updates, added, links = ({event.row: event.values for event in command.edits}, command.added, {})
             affected = 0
             if fields:
@@ -292,5 +346,6 @@ def register_routes(app, views):
             v.repo.add("audit_events", audit_event_id=identity, site_id=site, actor_type="user", actor_user_id=actor,
                        entity_type="source_workbooks", entity_id=book_id, action="save_cells",
                        after_snapshot=dict(digest=digest, base=version, version=saved["version"],
-                                           registry_saved=affected, last_row=last_row, removed=len(command.removed), reason=command.reason))
+                                           registry_saved=affected, last_row=last_row, removed=len(command.removed), reason=command.reason,
+                                           renamed_sheet=command.rename_sheet, deleted_sheet=command.sheet if command.delete_sheet else None))
             return dict(workbook=saved, registry_saved=affected, last_row=last_row)

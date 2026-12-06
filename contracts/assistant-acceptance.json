@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "catalog_sha256": "0a8a01669d4095acf7587f1206407fd3f5455d9358452ba44f044242c5062fe8",
+  "catalog_sha256": "d6ace74e0b9a2e8c2f483c21a851bdcc956c5e2ed600964b8a7f86299e63bc9f",
   "acceptance_rule": "A finished response, registered tool, HTTP 200, negative boundary test, mocked completion or successful individual call does not prove the user goal. Positive acceptance requires an independently verified final result and data state for this exact role/operation.",
   "generative_policy": "Installed local Ollama only; no external LLM/fallback, weight downloads or runtime user preference changes.",
   "summary": {
@@ -10037,7 +10037,7 @@
     },
     {
       "operation": "workbook_cells_save",
-      "title": "Сохранить Excel и связанные строки оборудования, деталей или ТО. Для правок и снятия используй ревизии из чтения и UUID request_id",
+      "title": "Сохранить Excel и связанные строки оборудования, деталей или ТО. Для правок и снятия используй ревизии из чтения и UUID request_id. Отдельно можно переименовать или удалить обычный лист, если чтение разрешает это в appearance",
       "method": "POST",
       "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/cells",
       "roles": [

@@ -5,7 +5,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from fastapi import Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
 from sqlalchemy import text
 
-from app.catalog_excel import MAX_FILE, read_workbook
+from app.catalog_excel import MAX_FILE
 from app.schemas.catalog import CatalogSaved
 from app.schemas.workbooks import WorkbookPage, WorkbookType, WorkbookTypeInput, WorkbookVersion
 from app.security.permissions import permits
@@ -44,15 +44,15 @@ def read_version(v, book_id: UUID, version: int, *, include_content: bool = Fals
     return dict(found)
 
 
-def _checked(filename: str, content: bytes) -> str:
+def _checked(filename: str, content: bytes) -> tuple[str, dict]:
     if len(content) > MAX_FILE:
         raise HTTPException(413, "Размер книги превышает 5 МиБ.")
     try:
         name = workbook_filename(filename)
-        validate_xlsx(content)
+        sheets = validate_xlsx(content)
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
-    return name
+    return name, sheets
 
 
 def lock_book(v, book_id):
@@ -83,9 +83,8 @@ def append_version(v, book_id, current, content, checksum):
 
 def store_original(v, filename: str, content: bytes, document_type: WorkbookType | None = None) -> tuple[dict, bool]:
     require_editor(v)
-    name = _checked(filename, content)
+    name, sheets = _checked(filename, content)
     if document_type is None:
-        sheets = read_workbook(content)
         document_type = ("registry" if "Оборудование" in sheets else
                          "maintenance_schedule" if "Работы" in sheets else
                          "parts" if "Детали" in sheets else "other")
@@ -107,7 +106,7 @@ def store_original(v, filename: str, content: bytes, document_type: WorkbookType
             _audit(v, "source_workbooks", book_id, "upload", {"version": 1, "sha256": params["sha"], "document_type": document_type})
             from .workbook_grid import link_registry_rows
 
-            link_registry_rows(v, book_id, 1, content)
+            link_registry_rows(v, book_id, 1, sheets)
         else:
             book_id = v.session.scalar(text("""
                 SELECT book_id FROM source_workbooks WHERE site_id=:site AND original_sha256=:sha
@@ -217,7 +216,7 @@ def register_routes(app, views):
                     idempotency_key: UUID = Form(...), v=Depends(views)):
         require_editor(v)
         content = file.file.read(MAX_FILE + 1)
-        _checked(file.filename or "", content)
+        _, sheets = _checked(file.filename or "", content)
         checksum = sha256(content).hexdigest()
         response.headers.update(CACHE)
         intent = dict(base_version=expected_version, sha256=checksum)
@@ -237,7 +236,7 @@ def register_routes(app, views):
             if result["version"] != current:
                 from .workbook_grid import link_registry_rows
 
-                link_registry_rows(v, book_id, result["version"], content)
+                link_registry_rows(v, book_id, result["version"], sheets)
             if result["version"] == current:
                 response.status_code = 200
             v.repo.add("audit_events", audit_event_id=identity, site_id=v.principal.site_id, actor_type="user",

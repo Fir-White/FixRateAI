@@ -112,7 +112,7 @@ print(base64.b64encode(write_workbook({"Детали": [PART], "Сводка": [
   await expect(page).toHaveURL(/version=1/);
   await page.getByRole('button',{name:/^(Редактировать книгу|Открыть таблицу)$/}).click();
   const grid=page.getByRole('region',{name:'Редактор Excel'});
-  await expect(grid.getByLabel('Лист')).toHaveValue('Детали');
+  await expect(grid.getByRole('tab',{name:'Детали'})).toHaveAttribute('aria-selected','true');
   await grid.getByRole('button',{name:'Добавить строку'}).click();
   const newRow=grid.getByRole('group',{name:'Новая строка'});
   await newRow.getByLabel('Инвентарный номер').fill(pump.asset_code);

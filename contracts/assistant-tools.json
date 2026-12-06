@@ -7685,6 +7685,7 @@
           "version"
         ],
         "query": [
+          "find",
           "offset",
           "sheet"
         ]
@@ -7704,7 +7705,7 @@
     },
     {
       "name": "workbook_cells_save",
-      "title": "Сохранить Excel и связанные строки оборудования, деталей или ТО. Для правок и снятия используй ревизии из чтения и UUID request_id",
+      "title": "Сохранить Excel и связанные строки оборудования, деталей или ТО. Для правок и снятия используй ревизии из чтения и UUID request_id. Отдельно можно переименовать или удалить обычный лист, если чтение разрешает это в appearance",
       "method": "POST",
       "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/cells",
       "roles": [
@@ -7729,10 +7730,12 @@
         "query": [],
         "body": [
           "added",
+          "delete_sheet",
           "edits",
           "new_sheet",
           "reason",
           "removed",
+          "rename_sheet",
           "request_id",
           "sheet"
         ]

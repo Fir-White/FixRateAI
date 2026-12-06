@@ -118,6 +118,53 @@ def test_new_workbook_sheet_saved_for_existing_order_change_workflow(workbook_si
     assert chief.get(root+"/1/xlsx").content == original
 
 
+def test_workbook_search_and_safe_sheet_changes_preserve_versions(workbook_site):
+    chief = workbook_site[2].chief
+    original = write_workbook({"Январь": [["Контроль"]] * 110 + [["Найти насос"]], "Февраль": [["Инвертор"]]})
+    identity = upload(chief, original).json()["book_id"]
+    versions = f"{BASE}/{identity}/versions"
+    endpoint = versions + "/1/cells"
+    view = chief.get(endpoint, params={"find": "НАЙТИ НАСОС"}).json()
+    assert view["matches"] == [dict(number=111, key="A", offset=100)]
+    assert view["appearance"]["can_rename"] and view["appearance"]["can_delete"]
+    rename = dict(sheet="Январь", request_id=str(uuid4()), rename_sheet="Март")
+    assert chief.post(endpoint, json={**rename, "rename_sheet": "Работы"}).status_code == 422
+    first = chief.post(endpoint, json=rename)
+    assert first.status_code == 200, first.text
+    assert chief.post(endpoint, json=rename).json() == first.json()
+    assert chief.get(versions + "/2/cells").json()["sheets"] == ["Март", "Февраль"]
+    assert chief.post(endpoint, json={**rename, "request_id": str(uuid4())}).status_code == 409
+    second = chief.post(versions + "/2/cells", json=dict(sheet="Февраль", request_id=str(uuid4()), delete_sheet=True))
+    assert second.status_code == 200, second.text
+    assert chief.get(versions + "/1/xlsx").content == original
+    opened = read_workbook(chief.get(versions + "/3/xlsx").content)
+    assert list(opened) == ["Март"] and opened["Март"][-1][1]["A"]["value"] == "Найти насос"
+    assert not chief.get(versions + "/3/cells").json()["appearance"]["can_delete"]
+    reject = chief.post(versions + "/3/cells", json=dict(sheet="Март", request_id=str(uuid4()), delete_sheet=True))
+    assert reject.status_code == 422
+
+
+def test_workbook_formula_blocks_sheet_structure_edits():
+    from app.catalog_excel import NS
+    from app.workbook_cells import change_sheet_structure
+
+    original = write_workbook({"Лист1": [[1]], "Лист2": [[5]]})
+    updated = BytesIO()
+    with ZipFile(BytesIO(original)) as source, ZipFile(updated, "w") as target:
+        for entry in source.namelist():
+            content = source.read(entry)
+            if entry == "xl/worksheets/sheet1.xml":
+                from xml.etree import ElementTree as ET
+                root = ET.fromstring(content)
+                cell = root.find(f".//{{{NS}}}c")
+                cell.insert(0, ET.Element(f"{{{NS}}}f"))
+                cell[0].text = "Лист2!A1"
+                content = ET.tostring(root)
+            target.writestr(entry, content)
+    with pytest.raises(ValueError, match="Структуру этого листа"):
+        change_sheet_structure(updated.getvalue(), "Лист2", "Лист3")
+
+
 def test_typed_workbook_adds_and_removes_parts_and_draft_maintenance(workbook_site):
     _, _, admin, _, ids = workbook_site
     chief = admin.chief

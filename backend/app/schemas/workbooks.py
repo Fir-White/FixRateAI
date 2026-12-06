@@ -48,6 +48,8 @@ class WorkbookCellsSave(BaseModel):
     sheet: str = Field(min_length=1, max_length=255)
     request_id: UUID
     new_sheet: bool = False
+    rename_sheet: str | None = Field(default=None, min_length=1, max_length=31)
+    delete_sheet: bool = False
     edits: list[WorkbookRowEdit] = Field(default_factory=list, max_length=100)
     added: list[dict[ColumnName, CellValue]] = Field(default_factory=list, max_length=100)
     removed: dict[int, str | None] = Field(default_factory=dict, max_length=100)
@@ -55,6 +57,10 @@ class WorkbookCellsSave(BaseModel):
 
     @model_validator(mode="after")
     def bounded_changes(self):
+        if self.rename_sheet is not None or self.delete_sheet:
+            if (self.rename_sheet is not None and self.delete_sheet) or self.new_sheet or self.edits or self.added or self.removed:
+                raise ValueError("Структуру книги меняют отдельно от других правок.")
+            return self
         if len({item.row for item in self.edits}) != len(self.edits):
             raise ValueError("Повтор строки в правках.")
         cells = [value for change in (*[item.values for item in self.edits], *self.added) for value in change.values()]
