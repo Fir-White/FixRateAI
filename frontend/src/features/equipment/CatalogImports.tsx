@@ -41,7 +41,7 @@ export function CatalogImports({mayImport,mayConfirm=false,mayPlan=mayImport,sit
     {workspace&&selected&&<Button variant="ghost" onClick={()=>setSelected('')}>← Все файлы и планы</Button>}
     {!workspace&&<Callout>Каталог содержит шаблоны работ. Смысл календарных отметок, оборудование и нормы подтверждаются отдельно. Сохранение черновика не создаёт наряды и назначения.</Callout>}
     {showFiles && <div className="catalog-files-heading">
-      <h2>Файлы регламентов</h2>
+      <h2>Файлы для графика ППР</h2>
       {workspace && mayImport && <Button variant={empty && !uploadOpen ? 'primary' : 'secondary'}
         aria-expanded={uploadOpen} onClick={()=>setUploadOpen(value=>!value)}>
         {uploadOpen ? 'Свернуть загрузку' : 'Загрузить Excel с регламентами'}
@@ -68,7 +68,7 @@ export function CatalogImports({mayImport,mayConfirm=false,mayPlan=mayImport,sit
            <span>{item.filename} · {item.summary.operation_count} операций · Черновик<small className="block text-xs font-normal">Загружен: {dateTimeFormatter('ru-RU',{timeZone:timezone,dateStyle:'short',timeStyle:'medium'}).format(new Date(item.created_at))}</small></span>
            {onOpenWorkbook&&<span aria-hidden="true" className="ml-auto text-xs text-accent">Открыть Excel ↗</span>}
          </Button>
-         {onOpenWorkbook&&<Button variant="ghost" disabled={!!openWorkbookId} onClick={()=>setSelected(item.import_id)}>Регламент и план</Button>}
+         {onOpenWorkbook&&<Button variant="ghost" disabled={!!openWorkbookId} onClick={()=>setSelected(item.import_id)}>Подготовка и график ППР</Button>}
         </li>)}</ul>{!openWorkbookId&&<Pager offset={offset} total={list.data.total} onChange={setOffset}/>}</>)}
     {selected&&<SavedCatalog key={selected} id={selected} mayEdit={mayImport} mayConfirm={mayConfirm} mayPlan={mayPlan} timezone={timezone} workspace={workspace}/>}
   </div>;
@@ -98,8 +98,8 @@ function SavedCatalog({id,mayEdit,mayConfirm,mayPlan,timezone,workspace}:{id:str
   const detail=useApiQuery(()=>api.detail(id),[id],undefined,`catalog:${id}`);
   if(!workspace)return <CatalogSource id={id} mayEdit={mayEdit} mayConfirm={mayConfirm} mayPlan={mayPlan} timezone={timezone}/>;
   return <section className="space-y-5" aria-label="Сохранённый каталог СВиК">{detail.status==='success'&&<h2 className="text-lg font-semibold break-words">{detail.data.filename}</h2>}<JourneySteps label="Подготовка плана из файла" numbered={false} hideNavigation={!!workspace.draftId&&workspace.stage==='plan'} value={workspace.stage} onChange={stage=>workspace.selectStage(stage as 'prepare'|'plan')} steps={[
-    {id:'prepare',title:'Операции и нормы',description:'Подтвердите оборудование, норму времени и смысл отметок для тех операций, которые войдут в план.',content:()=> <><CatalogSource id={id} mayEdit={mayEdit} mayConfirm={mayConfirm} mayPlan={mayPlan} timezone={timezone} guided/><div className="journey-footer"><p className="text-sm text-muted">Операции подготовлены? Перейдите к составу работ и расчёту.</p><Button onClick={()=>workspace.selectStage('plan')}>Перейти к плану →</Button></div></>},
-    {id:'plan',title:'Планы этого файла',content:()=> <Suspense fallback={<LoadingState/>}><CatalogPlans id={id} mayEdit={mayPlan} mayApprove={mayConfirm} timezone={timezone} workspace={workspace}/></Suspense>},
+    {id:'prepare',title:'Подтверждение данных',description:'Уточните, какое оборудование обслуживается, сколько времени займёт работа и что обозначают отметки в Excel.',content:()=> <><CatalogSource id={id} mayEdit={mayEdit} mayConfirm={mayConfirm} mayPlan={mayPlan} timezone={timezone} guided/><div className="journey-footer"><p className="text-sm text-muted">Подтверждённые операции доступны для расчёта графика.</p><Button onClick={()=>workspace.selectStage('plan')}>К графику ППР →</Button></div></>},
+    {id:'plan',title:'Графики ППР',content:()=> <Suspense fallback={<LoadingState/>}><CatalogPlans id={id} mayEdit={mayPlan} mayApprove={mayConfirm} timezone={timezone} workspace={workspace}/></Suspense>},
   ]}/></section>;
 }
 function CatalogSource({id,mayEdit,mayConfirm,mayPlan,timezone,guided=false}:{id:string;mayEdit:boolean;mayConfirm:boolean;mayPlan:boolean;timezone:string;guided?:boolean}) {

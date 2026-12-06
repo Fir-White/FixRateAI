@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { Link, useBeforeUnload, useBlocker } from 'react-router-dom';
 import { DataGrid, renderTextEditor, type Column, type ColumnWidths, type DataGridHandle, type RowsChangeData } from 'react-data-grid';
 import 'react-data-grid/lib/styles.css';
-import { workbooks, type SaveWorkbookCells, type WorkbookCellsSaved, type WorkbookMatch, type WorkbookSheet, type WorkbookSheetRow, type WorkbookVersion } from '@/shared/api/workbooks';
+import { workbooks, type SaveWorkbookCells, type WorkbookCellsSaved, type WorkbookSearchMatch, type WorkbookSheet, type WorkbookSheetRow, type WorkbookVersion } from '@/shared/api/workbooks';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
 import { Button } from '@/shared/ui/Button';
 import { Callout } from '@/shared/ui/Callout';
 import { ErrorState, LoadingState } from '@/shared/ui/States';
 import { cellAppearance, WorkbookControl, WorkbookIcon } from './WorkbookEditorControls';
+import { useWorkbookWindow } from './useWorkbookWindow';
+import { parseWorkbookClipboard, workbookClipboardText } from './workbookClipboard';
 import './workbook-editor.css';
 
 type Values = Record<string, string>;
@@ -23,10 +25,11 @@ const keyDirections:Record<string,Position> = {
   ArrowUp:{rowIdx:-1,idx:0},ArrowDown:{rowIdx:1,idx:0},ArrowLeft:{rowIdx:0,idx:-1},ArrowRight:{rowIdx:0,idx:1},
 };
 
-export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAction, catalogPanel, onClose, onLatest, onSaved}: {
+export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAction, workspaceActions, onPendingChange, onClose, onLatest, onSaved}: {
   book: WorkbookVersion; initialSheet: string; mayEdit: boolean; onClose: () => void; onLatest: (version: number) => void;
   onSaved: (result: WorkbookCellsSaved, sheet: string) => void; title:string;
-  catalogAction?: (canPrepare:boolean)=>ReactNode; catalogPanel?: ReactNode;
+  catalogAction?: (canPrepare:boolean,beforeOpen:()=>void)=>ReactNode; workspaceActions?: (beforeOpen:()=>void)=>ReactNode;
+  onPendingChange?: (pending:boolean)=>void;
 }) {
   const [sheet,setSheet] = useState(initialSheet);
   const [offset,setOffset] = useState(0);
@@ -45,9 +48,11 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   const [narrow,setNarrow] = useState(false);
   const [position,setPosition] = useState<Position|null>(null);
   const [range,setRange] = useState<Selection|null>(null);
+  const dragSelection=useRef<Position|null>(null);
   const [widths,setWidths] = useState<ColumnWidths>(new Map());
   const [heights,setHeights] = useState<Record<string,number>>({});
-  const [pinned,setPinned] = useState(false);
+  const [pinned,setPinned] = useState(0);
+  const [pinnedRows,setPinnedRows] = useState<Record<string,Row>>({});
   const [heightOpen,setHeightOpen] = useState(false);
   const [searchOpen,setSearchOpen] = useState(false);
   const [searchText,setSearchText] = useState('');
@@ -59,9 +64,10 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   const [formulaInput,setFormulaInput] = useState<{cell:string;value:string}|null>(null);
   const cancelFormula=useRef(false);
   const [clipboardNotice,setClipboardNotice] = useState('');
-  const pendingMatch=useRef<WorkbookMatch|null>(null);
+  const pendingMatch=useRef<WorkbookSearchMatch|null>(null);
   const grid=useRef<DataGridHandle>(null);
   const surface=useRef<HTMLElement>(null);
+  const windowSize=useWorkbookWindow(surface,expanded);
   const fullscreenButton=useRef<HTMLButtonElement>(null);
   const sheetsBar=useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
@@ -69,8 +75,11 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   const replay = useRef<{fingerprint: string; id: string} | null>(null);
   const removalCount=Object.keys(removed).length;
   const dirty = Object.keys(edits).length > 0 || added.length > 0 || removalCount>0 || formulaInput!==null;
-  const query = useApiQuery(() => workbooks.cells(book.book_id,book.version,sheet,offset,find),
-    [book.book_id,book.version,sheet,offset,find,retry], undefined, `workbook-cells:${book.book_id}:${book.version}:${sheet}:${offset}:${find}`);
+  useEffect(()=>onPendingChange?.(dirty||busy),[busy,dirty,onPendingChange]);
+  const query = useApiQuery(() => workbooks.cells(book.book_id,book.version,sheet,offset),
+    [book.book_id,book.version,sheet,offset,retry], undefined, `workbook-cells:${book.book_id}:${book.version}:${sheet}:${offset}`);
+  const search=useApiQuery(()=>find?workbooks.search(book.book_id,book.version,find):Promise.resolve({matches:[],truncated:false}),
+    [book.book_id,book.version,find],undefined,find?`workbook-search:${book.book_id}:${book.version}:${find}`:undefined);
   const data = query.data;
   const editable = mayEdit && !busy && data?.latest_version === book.version;
   const conflict=data!=null && data.latest_version!==book.version;
@@ -85,6 +94,16 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     const observer=new ResizeObserver(([entry])=>setNarrow(entry.contentRect.width<440));
     observer.observe(element);
     return ()=>observer.disconnect();
+  },[]);
+
+  useEffect(()=>{
+    const release=()=>{dragSelection.current=null;};
+    window.addEventListener('pointerup',release);
+    window.addEventListener('pointercancel',release);
+    return ()=>{
+      window.removeEventListener('pointerup',release);
+      window.removeEventListener('pointercancel',release);
+    };
   },[]);
 
   useEffect(()=>{
@@ -242,7 +261,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   const activeFormula=cell&&activeColumn?cell.source?.formulas?.[activeColumn.key]:undefined;
   const cellValue=activeFormula??(cell&&activeColumn?String(cell[activeColumn.key]??''):'');
   const canChangeFormula=!!(editable&&activeColumn?.editable&&cell&&!cell.locked.includes(activeColumn.key));
-  const match=data?.matches?.[matchIndex];
+  const match=search.data?.matches[matchIndex];
   const density=zoom/100;
   const sheetKey=data?.sheet??sheet;
   const selectedRange=range ? {
@@ -250,8 +269,9 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     left:Math.min(range.start.idx,range.end.idx),right:Math.max(range.start.idx,range.end.idx),
   }:null;
   const indices=useMemo(()=>new Map(rows.map((row,index)=>[row.key,index])),[rows]);
-  const rowHeight=(row:Row)=>Math.round(clamp((heights[`${sheetKey}:${row.key}`]??
-    (row.number&&data?.appearance?.heights[row.number]||39))*density,25,250));
+  const sourceHeights=data?.appearance?.heights;
+  const rowHeight=useCallback((row:Row)=>Math.round(clamp((heights[`${sheetKey}:${row.key}`]??
+    (row.number&&sourceHeights?.[row.number]||39))*density,25,250)),[density,heights,sheetKey,sourceHeights]);
   const headerHeight=Math.round(35*density);
   const originalColumns=data?.columns;
   const merges=data?.appearance?.merges;
@@ -266,27 +286,34 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     }
     return result;
   },[merges,rows]);
-  const frozenEnd=pinned?Math.min(2,data?.columns.length??0):0;
+  const frozenEnd=Math.min(pinned,narrow?2:4,data?.columns.length??0);
+  const frozenWidth=narrow?128:frozenEnd>2?132:225;
+  const pinnedRow=pinnedRows[sheetKey];
+  const pinnedPreview=pinnedRow&&!Object.hasOwn(removed,pinnedRow.number??0)?[rows[indices.get(pinnedRow.key)??-1]??pinnedRow]:[];
   const gridWidths=useMemo<ColumnWidths>(()=>new Map([...widths].flatMap(([key,value])=>{
     const prefix=sheetKey+':';
     return key.startsWith(prefix)?[[key.slice(prefix.length),{...value,width:Math.round(value.width*density)}]]:[];
   })),[density,sheetKey,widths]);
-  const columns=useMemo<Column<Row>[]>(()=>[
+  const columns=useMemo<Column<Row,Row>[]>(()=>[
     {key:'number',name:'#',width:Math.round(39*density),minWidth:28,frozen:true,cellClass:'workbook-editor__number',
+      summaryCellClass:'workbook-editor__pinned-row',renderSummaryCell:({row})=><span title="Закреплённая строка">{row.number}</span>,
       headerCellClass:'workbook-editor__number',renderCell:({row})=>
         <button type="button" onClick={()=>setSelected(current=>current===row.key?null:row.key)}
           aria-label={`Открыть строку ${row.number??'новую'}`} title="Поля строки">{row.number??'+'}</button>},
-    ...(originalColumns?.map((column,index):Column<Row>=>{
+    ...(originalColumns?.map((column,index):Column<Row,Row>=>{
       const number=columnNumber(column.key);
       const excelWidth=data?.appearance?.widths.find(([first,last])=>first<=number&&number<=last)?.[2];
       const identity=index===1||/название|наименование|работа|операция/i.test(column.title);
       const baseWidth=excelWidth??(index===0&&!data?.registry?65:identity?250:data?.registry?156:index<6?122:95);
       return {
-      key:column.key,name:column.title,width:Math.round(clamp(baseWidth,46,index<frozenEnd?(narrow?135:220):narrow?245:520)*density),
+      key:column.key,name:column.title,width:Math.round(clamp(baseWidth,46,index<frozenEnd?frozenWidth:narrow?245:520)*density),
       headerCellClass:column.title===column.key?'workbook-editor__letter':undefined,
-      minWidth:42,maxWidth:index<frozenEnd?(narrow?150:280):900,resizable:true,frozen:index<frozenEnd,
+      renderHeaderCell:()=> <span title={column.title+' · двойной щелчок по границе подбирает ширину'}>{column.title}</span>,
+      minWidth:42,maxWidth:index<frozenEnd?frozenWidth:900,resizable:true,frozen:index<frozenEnd,
+      summaryCellClass:'workbook-editor__pinned-row',
+      renderSummaryCell:({row})=><span title={String(row[column.key]??'')}>{String(row[column.key]??'')}</span>,
       editable:(row:Row)=>editable&&column.editable&&!row.locked.includes(column.key),
-      renderEditCell:renderTextEditor<Row,unknown>,
+      renderEditCell:renderTextEditor<Row,Row>,
       colSpan:args=>{
         if (args.type!=='ROW' || args.row.number===null) return;
         const merge=mergeRows.get(args.row.number)?.find(([left])=>left===number);
@@ -301,7 +328,12 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         const rowIndex=indices.get(row.key)??-1;
         const inRange=selectedRange&&rowIndex>=selectedRange.top&&rowIndex<=selectedRange.bottom&&
           index+1>=selectedRange.left&&index+1<=selectedRange.right;
-        return inRange?'workbook-editor__range':match&&match.number===row.number&&match.key===column.key?'workbook-editor__match':undefined;
+        const merge=row.number===null?undefined:mergeRows.get(row.number)?.find(([left,,right,bottom])=>
+          left<=number&&number<=right&&row.number!<bottom);
+        return [
+          inRange?'workbook-editor__range':match&&match.sheet===sheetKey&&match.number===row.number&&match.key===column.key?'workbook-editor__match':'',
+          merge?'workbook-editor__merge-continues':'',
+        ].filter(Boolean).join(' ');
       },
       renderCell:({row})=>{
         const span=row.number!==null?mergeRows.get(row.number)?.find(([left,,right])=>left<=number&&number<=right):undefined;
@@ -312,14 +344,22 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         const value=String(row[column.key]??'');
         const formula=row.source?.formulas?.[column.key];
         const appearance=cellAppearance(style);
-        return <div className="workbook-editor__cell" data-align={style?.align} style={appearance} title={formula??(value||undefined)}>
+        const mergedValue=anchorKey?anchor?.values[anchorKey]:undefined;
+        return <div className="workbook-editor__cell" data-align={style?.align} style={appearance} title={formula??(value||mergedValue||undefined)}
+          onMouseEnter={event=>{
+            const start=dragSelection.current;
+            const rowIdx=indices.get(row.key);
+            if(event.buttons===1&&start&&rowIdx!==undefined&&(start.rowIdx!==rowIdx||start.idx!==index+1)) {
+              setRange({start,end:{rowIdx,idx:index+1}});
+            }
+          }}>
           <span>{value}</span>
         </div>;
       },
     };})??[]),
-  ],[data,density,editable,frozenEnd,indices,match,mergeRows,narrow,originalColumns,selectedRange]);
+  ],[data,density,editable,frozenEnd,frozenWidth,indices,match,mergeRows,narrow,originalColumns,selectedRange,sheetKey]);
 
-  function changeGrid(next:Row[],changes:RowsChangeData<Row>) {
+  function changeGrid(next:Row[],changes:RowsChangeData<Row,Row>) {
     remember();
     for (const index of changes.indexes) {
       const row=next[index], key=changes.column.key;
@@ -331,7 +371,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     if (!data||!clipboard) return;
     const startRow=rows.findIndex(item=>item.key===row.key);
     const startColumn=data.columns.findIndex(item=>item.key===column);
-    const matrix=clipboard.replace(/\r\n?/g,'\n').replace(/\n$/,'').split('\n').map(line=>line.split('\t'));
+    const matrix=parseWorkbookClipboard(clipboard);
     if (startColumn<0||startRow<0||matrix.length+added.length>100||
         matrix.reduce((total,line)=>total+line.length,0)>1000) {
       setError('За один раз можно вставить не более 100 строк и 1000 ячеек.');
@@ -360,16 +400,24 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   }
 
   function chooseMatch(index:number) {
-    const target=data?.matches?.[index];
-    if (!target) return;
+    const target=search.data?.matches[index];
+    if (!target||!data) return;
+    if ((target.sheet!==data.sheet||target.offset!==offset)&&dirty) {
+      setClipboardNotice('Сохраните правки, чтобы перейти к совпадению на другом листе или странице.');
+      return;
+    }
+    setClipboardNotice('');
     pendingMatch.current=target;
     setMatchIndex(index);
-    if (target.offset!==offset) movePage(target.offset);
+    if (target.sheet!==data.sheet||target.offset!==offset) {
+      movePage(target.offset);
+      if(target.sheet!==data.sheet) setSheet(target.sheet);
+    }
   }
 
   useEffect(()=>{
     const target=pendingMatch.current;
-    if (!target||!data||target.offset!==offset) return;
+    if (!target||!data||target.sheet!==data.sheet||target.offset!==offset) return;
     const rowIdx=indices.get(String(target.number));
     const idx=data.columns.findIndex(column=>column.key===target.key)+1;
     if (rowIdx===undefined||idx===0) return;
@@ -388,7 +436,6 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     if (name===data?.sheet||dirty||busy) return;
     movePage(0);
     setSheet(name);
-    setFind('');
     setMatchIndex(-1);
     pendingMatch.current=null;
   }
@@ -416,8 +463,8 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
 
   function clipboardText(fallback:Position) {
     const {top,bottom,left,right}=selectedRange??{top:fallback.rowIdx,bottom:fallback.rowIdx,left:fallback.idx,right:fallback.idx};
-    return rows.slice(top,bottom+1).map(row=>
-      columns.slice(left,right+1).map(column=>String(row[column.key]??'').replace(/[\r\n\t]+/g,' ')).join('\t')).join('\n');
+    return workbookClipboardText(rows.slice(top,bottom+1).map(row=>
+      columns.slice(left,right+1).map(column=>String(row[column.key]??''))));
   }
 
   async function copy() {
@@ -443,7 +490,21 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     setFormulaInput(null);
   }
 
-  const matches=data?.matches??[];
+  function autofit(index:number) {
+    const column=columns[index];
+    if(!column||index<1||!grid.current?.element)return;
+    const measure=document.createElement('canvas').getContext('2d');
+    if(!measure)return;
+    const gridStyle=getComputedStyle(grid.current.element);
+    measure.font=`${gridStyle.fontSize} ${gridStyle.fontFamily}`;
+    const width=(text:string)=>Math.max(0,...text.split(/\r?\n/,24).map(line=>measure.measureText(line.slice(0,256)).width));
+    const values=rows.filter(row=>row.number===null||!mergeRows.get(row.number)?.some(
+      ([left,,right])=>left===columnNumber(column.key)&&right>left));
+    const fitted=Math.max(width(String(column.name)),...values.map(row=>width(String(row[column.key]??''))))+27;
+    setWidths(current=>new Map(current).set(sheetKey+':'+column.key,{type:'resized',width:clamp(fitted,52,520)/density}));
+  }
+
+  const matches=search.data?.matches??[];
   const state=busy?'pending':conflict||error?'error':dirty?'pending':'saved';
   const status=busy?'Сохраняем изменения…':conflict?'Доступна более новая версия':error?'Проверьте сообщение':dirty?'Есть несохранённые изменения':
     query.status==='success'?'Все изменения сохранены':query.status==='error'?'Лист не загрузился':'Загружаем лист…';
@@ -460,13 +521,21 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   };
 
   return <section ref={surface} aria-label="Редактор Excel" className="workbook-editor" data-expanded={expanded}
+    onDoubleClickCapture={event=>{
+      if(!(event.target instanceof Element))return;
+      const column=event.target.closest('[role="columnheader"]');
+      if(!column||column.getBoundingClientRect().right-event.clientX>9)return;
+      event.stopPropagation();
+      autofit(Number(column.getAttribute('aria-colindex'))-1);
+    }}
     onKeyDown={event=>{
       if (event.key==='Escape'&&context) {event.stopPropagation();setContext(null);grid.current?.element?.focus();}
     }}>
     <header className="grid gap-3">
       <div className="workbook-editor__identity">
         <WorkbookIcon name="table"/>
-        <div className="workbook-editor__title"><h3>{book.filename.replace(/\.xlsx$/i,'')}</h3>
+        <div className="workbook-editor__title" onDoubleClick={()=>setExpanded(current=>!current)}>
+          <h3>{book.filename.replace(/\.xlsx$/i,'')}</h3>
           <p>{title}{data?.sheet?' / '+data.sheet:''} · Версия {book.version}</p>
         </div>
         <WorkbookControl ref={fullscreenButton} label={expanded?'Выйти из полноэкранного режима':'На весь экран'}
@@ -480,13 +549,13 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         <div className="workbook-editor__actions">
           <a className="workbook-editor__control workbook-editor__control--outline" aria-label="Скачать XLSX" title="Скачать XLSX"
             href={workbooks.download(book.book_id,book.version)}><WorkbookIcon name="download"/>XLSX</a>
-          {catalogAction?.(!dirty&&!busy)}
+          {workspaceActions?.(()=>setExpanded(false))}
+          {catalogAction?.(!dirty&&!busy,()=>setExpanded(false))}
           {mayEdit&&dirty&&<WorkbookControl className="workbook-editor__control--accent" label={busy?'Сохраняем…':'Сохранить'}
             disabled={!editable||removalCount>0&&!reason.trim()} onClick={save}>{busy?'Сохраняем…':'Сохранить'}</WorkbookControl>}
         </div>
       </div>
     </header>
-    {!dirty&&!busy&&catalogPanel}
     {guard.state==='blocked'&&<Callout tone="warning">
       <p>Правки ещё не сохранены.</p>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -512,15 +581,25 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
           {mayEdit&&<WorkbookControl label="Вставить" icon="paste" disabled={!canChangeFormula} onClick={()=>void pasteFromClipboard()}/>}
         </div>
         <div className="workbook-editor__group">
-          <WorkbookControl label="Закрепить первые два столбца" icon="pin" aria-pressed={pinned} disabled={!data?.columns.length}
-            onClick={()=>setPinned(current=>!current)}/>
+          <WorkbookControl label="Закрепить первые два столбца" icon="pin" aria-pressed={!!pinned} disabled={!data?.columns.length}
+            onClick={()=>setPinned(current=>current?0:2)}/>
+          <WorkbookControl label={pinnedRow?'Открепить строку':'Закрепить строку'} icon="sidebar" aria-pressed={!!pinnedRow}
+            disabled={!pinnedRow&&!(cell?.number??rows[0]?.number)} onClick={()=>{
+              const row=cell?.number?cell:rows[0];
+              setPinnedRows(current=>{
+                const next={...current};
+                if(next[sheetKey]) delete next[sheetKey];
+                else if(row) next[sheetKey]=row;
+                return next;
+              });
+            }}/>
           <WorkbookControl label="Высота строки" icon="height" aria-expanded={heightOpen} disabled={!cell}
             onClick={()=>setHeightOpen(current=>!current)}/>
           {mayEdit&&<WorkbookControl label="Добавить строку" icon="plus" disabled={!editable||!data?.can_add||added.length>=100}
             onClick={addRow}/>}
         </div>
         <div className="workbook-editor__group workbook-editor__search">
-          <WorkbookControl label="Найти на листе" icon="search" aria-expanded={searchOpen} disabled={!data} onClick={()=>{
+          <WorkbookControl label="Найти в книге" icon="search" aria-expanded={searchOpen} disabled={!data} onClick={()=>{
             if (searchOpen) {setFind('');setMatchIndex(-1);pendingMatch.current=null;}
             setSearchOpen(current=>!current);
           }}/>
@@ -534,16 +613,17 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         setMatchIndex(-1);
         pendingMatch.current=null;
       }}>
-        <input autoFocus type="search" aria-label="Поиск по листу" maxLength={160} value={searchText} placeholder="Найти значение или формулу"
+        <input autoFocus type="search" aria-label="Поиск по книге" maxLength={160} value={searchText} placeholder="Значение или формула"
           onChange={event=>setSearchText(event.target.value)}/>
         <WorkbookControl label="Найти" icon="search" type="submit" disabled={!searchText.trim()}/>
-        {find&&<><span role="status">{query.status==='loading'?'Ищем…':matches.length
-          ? (matchIndex<0?'':(matchIndex+1)+' / ')+matches.length+(data?.matches_truncated?'+':'')
+        {find&&<><span role="status">{search.status==='loading'?'Ищем по сохранённым листам…':search.status==='error'?search.error:matches.length
+          ? (matchIndex<0?'':(matchIndex+1)+' / ')+matches.length+(search.data?.truncated?'+':'')+(match?' · '+match.sheet+'!'+match.key+match.number:'')
           :'Совпадений нет'}</span>
           <WorkbookControl label="Предыдущее совпадение" icon="back" disabled={!matches.length}
             onClick={()=>chooseMatch((matchIndex<0?matches.length-1:(matchIndex+matches.length-1)%matches.length))}/>
           <WorkbookControl label="Следующее совпадение" icon="chevron" disabled={!matches.length}
             onClick={()=>chooseMatch((matchIndex+1)%matches.length)}/></>}
+        {clipboardNotice&&<span className="text-muted">{clipboardNotice}</span>}
       </form>}
       {heightOpen&&cell&&<label className="workbook-editor__find">
         Высота строки
@@ -568,7 +648,8 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
       </div>
       {query.status==='loading'&&<LoadingState/>}
       {query.status==='error'&&<ErrorState description={query.error} action={<Button onClick={()=>setRetry(value=>value+1)}>Повторить</Button>}/>}
-      {data&&<DataGrid<Row> ref={grid} className="workbook-editor__grid" columns={columns} rows={rows} columnWidths={gridWidths}
+      {data&&<DataGrid<Row,Row> ref={grid} className="workbook-editor__grid" columns={columns} rows={rows} columnWidths={gridWidths}
+        topSummaryRows={pinnedPreview} summaryRowHeight={headerHeight} rowClass={row=>row.key===pinnedRow?.key?'workbook-editor__pinned-source':undefined}
         onColumnWidthsChange={next=>setWidths(previous=>{
           const resized=new Map(previous);
           for(const [key,value] of next) {
@@ -578,12 +659,13 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         })} headerRowHeight={headerHeight} rowHeight={rowHeight}
         getRowKey={rowKey} onRowsChange={changeGrid} aria-label="Строки Excel"
         style={{'--sheet-height':(rows.reduce((height,row)=>height+rowHeight(row),headerHeight)+14)+'px',
-          '--sheet-lines':2,fontSize:Math.max(10,14*density)} as CSSProperties}
+          fontSize:Math.max(10,14*density)} as CSSProperties}
         onActivePositionChange={({rowIdx,column,row})=>{
           if (row&&column&&column.idx>0) setPosition({rowIdx,idx:column.idx});
         }}
         onCellMouseDown={({rowIdx,column,setActivePosition},event)=>{
           if (column.idx<1||event.button!==0) return;
+          dragSelection.current=event.shiftKey?null:{rowIdx,idx:column.idx};
           selectCell({rowIdx,idx:column.idx},event.shiftKey);
           if (event.shiftKey) {event.preventGridDefault();setActivePosition({shouldFocus:true});}
         }}
@@ -608,7 +690,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
           event.preventDefault();
           setActivePosition({shouldFocus:true});
           selectCell({rowIdx,idx:column.idx});
-          setContext({x:Math.max(4,Math.min(event.clientX,innerWidth-162)),y:Math.max(4,Math.min(event.clientY,innerHeight-150))});
+          setContext({x:Math.max(4,Math.min(event.clientX,innerWidth-260)),y:Math.max(4,Math.min(event.clientY,innerHeight-190))});
         }}
         onCellCopy={({row,column},event)=>{
           event.preventDefault();
@@ -658,6 +740,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         <WorkbookControl label="Далее" icon="chevron" disabled={offset+data.limit>=data.total||busy} onClick={()=>movePage(offset+data.limit)}/>
       </nav>}
       <div className="workbook-editor__zoom">
+        {!expanded&&(windowSize.preferred.width||windowSize.preferred.height)&&<WorkbookControl label="Сбросить размеры окна" icon="redo" onClick={windowSize.reset}/>}
         <WorkbookControl label="Уменьшить масштаб" icon="minus" disabled={zoom<=75} onClick={()=>setZoom(clamp(zoom-10,75,150))}/>
         <input type="range" min={75} max={150} step={5} value={zoom} aria-label="Масштаб листа"
           onChange={event=>setZoom(Number(event.target.value))}/>
@@ -671,6 +754,9 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
       <WorkbookControl label="Копировать ячейку" icon="copy" autoFocus onClick={()=>void copy()}>Копировать</WorkbookControl>
       {mayEdit&&<WorkbookControl label="Вставить в ячейку" icon="paste" disabled={!canChangeFormula} onClick={()=>void pasteFromClipboard()}>Вставить</WorkbookControl>}
       <WorkbookControl label="Открыть поля строки" icon="edit" onClick={()=>{if(cell)setSelected(cell.key);setContext(null);}}>Поля строки</WorkbookControl>
+      <WorkbookControl label="Подобрать ширину столбца" icon="table" onClick={()=>{if(position)autofit(position.idx);setContext(null);}}>Подобрать ширину</WorkbookControl>
+      {position&&position.idx<=(narrow?2:4)&&<WorkbookControl label="Закрепить столбцы до выбранного" icon="pin"
+        onClick={()=>{setPinned(position.idx);setContext(null);}}>Закрепить столбцы до выбранного</WorkbookControl>}
     </div>}
     {newSheet!==null&&<form className="flex flex-wrap items-end gap-2" onSubmit={event=>{
       event.preventDefault();
@@ -701,6 +787,16 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         'Изменения оборудования обновляют реестр. Для новой строки укажите код существующей системы.'}</p>
       <Link className="text-accent underline" to="/equipment">Реестр оборудования</Link>
     </div>}
+    {!expanded&&<>
+      <button type="button" aria-label="Изменить ширину окна слева" title="Изменить ширину · ← →"
+        className="workbook-editor__resize workbook-editor__resize--left" {...windowSize.handles('left')}/>
+      <button type="button" aria-label="Изменить ширину окна справа" title="Изменить ширину · ← →"
+        className="workbook-editor__resize workbook-editor__resize--right" {...windowSize.handles('right')}/>
+      <button type="button" aria-label="Изменить высоту окна" title="Изменить высоту · ↑ ↓"
+        className="workbook-editor__resize workbook-editor__resize--bottom" {...windowSize.handles('bottom')}/>
+      <button type="button" aria-label="Изменить ширину и высоту окна" title="Изменить размер · клавиши со стрелками"
+        className="workbook-editor__resize workbook-editor__resize--corner" {...windowSize.handles('corner')}/>
+    </>}
   </section>;
 }
 

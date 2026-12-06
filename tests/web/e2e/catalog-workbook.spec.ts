@@ -43,7 +43,7 @@ for (const width of [1440,390]) {
 
     const file = page.getByRole('button',{name:new RegExp(filename)});
     const row = page.getByRole('listitem').filter({has:file});
-    await expect(row.getByRole('button',{name:'Регламент и план',exact:true})).toBeVisible();
+    await expect(row.getByRole('button',{name:'Подготовка и график ППР',exact:true})).toBeVisible();
     let editorWrites=0;
     page.on('request',req=>{
       if(req.method()==='POST'&&new URL(req.url()).pathname.includes('/workbooks/from-catalog/')) editorWrites++;

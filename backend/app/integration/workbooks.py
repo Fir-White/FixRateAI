@@ -6,11 +6,11 @@ from fastapi import Depends, File, Form, HTTPException, Path, Query, Response, U
 from sqlalchemy import text
 
 from app.catalog_excel import MAX_FILE
-from app.schemas.catalog import CatalogSaved
+from app.schemas.catalog import CatalogPreview, CatalogSaved
 from app.schemas.workbooks import WorkbookPage, WorkbookType, WorkbookTypeInput, WorkbookVersion
 from app.security.permissions import permits
 from app.workbooks import XLSX_MIME, validate_xlsx, workbook_filename
-from .catalog_imports import inspect as inspect_catalog, persist_draft
+from .catalog_imports import inspect as inspect_catalog, persist_draft, preview_payload
 from .management import PREFIX, _audit, _edit, _guard
 
 
@@ -272,3 +272,11 @@ def register_routes(app, views):
         if result["already_saved"]:
             response.status_code = 200
         return result
+
+    @app.get(BASE + "/{book_id}/versions/{version}/catalog/preview", response_model=CatalogPreview)
+    def preview_catalog_from_version(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
+                                     v=Depends(views)):
+        _read_guard(v)
+        row = read_version(v, book_id, version, include_content=True)
+        response.headers.update(CACHE)
+        return preview_payload(v, inspect_catalog(bytes(row["content"])))

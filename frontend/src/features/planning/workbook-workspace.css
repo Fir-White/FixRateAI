@@ -1,0 +1,42 @@
+.workbook-workspace__aux {
+  min-height: 34px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  color: var(--color-ink-soft);
+  font-size: .83rem;
+}
+.workbook-workspace__aux:is(:hover,:focus-visible):not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-accent);
+}
+.workbook-workspace__aux:disabled { opacity: .45; }
+.workbook-review {
+  display: grid;
+  gap: 15px;
+  padding: clamp(13px,2vw,20px);
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: var(--color-surface);
+}
+.workbook-review__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(145px,1fr));
+  gap: 12px;
+}
+.workbook-review__facts > div {
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--color-surface-raised);
+}
+.workbook-review__facts dt { color: var(--color-ink-soft); font-size: .83rem; }
+.workbook-review__facts dd { color: var(--color-accent); font-size: 1.3rem; font-variant-numeric: tabular-nums; font-weight: 600; }
+.workbook-review__details { border-top: 1px solid var(--color-line); padding-top: 10px; }
+.workbook-review__details summary { width: fit-content; font-weight: 600; }
+.workbook-review__operation { padding-inline-start: 8px; border-inline-start: 2px solid var(--color-line-strong); overflow-wrap: anywhere; }
+.workbook-workspace__processes { display: grid; gap: 14px; }
+.workbook-workspace__processes dt { font-weight: 600; }
+.workbook-workspace__processes dd { margin-top: 2px; color: var(--color-ink-soft); }
+@media (max-width:640px) {
+  .workbook-workspace__aux { min-height: 40px; }
+}

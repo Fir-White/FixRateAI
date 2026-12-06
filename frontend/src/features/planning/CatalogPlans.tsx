@@ -106,7 +106,14 @@ export function SavedPlan({record,timezone,mayEdit,mayApprove,onPickVersion,onSa
   </>;
   const optimization=<Suspense fallback={<LoadingState/>}><OptimizationPanel simple={!!workspace} record={record} timezone={timezone} mayEdit={mayEdit} onSaved={onSaved}/>{workspace&&<div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('work')}>← Состав работ</Button><Button onClick={()=>workspace.selectPlanView('load')}>Проверить нагрузку →</Button></div>}</Suspense>;
   const publication=<Suspense fallback={<LoadingState/>}><PublicationPanel record={record} timezone={timezone} mayEdit={mayEdit} mayApprove={mayApprove}/></Suspense>;
-  const load=<Suspense fallback={<LoadingState/>}><PlanLoadPanel record={record} timezone={timezone} month={workspace?.loadMonth} onMonth={workspace?.selectLoadMonth}/>{workspace&&<div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('schedule')}>← Даты и бригады</Button><Button onClick={()=>workspace.selectPlanView('publish')}>К утверждению и выпуску →</Button></div>}</Suspense>;
+  const load=<Suspense fallback={<LoadingState/>}><PlanLoadPanel record={record} timezone={timezone} month={workspace?.loadMonth} onMonth={workspace?.selectLoadMonth}/>{workspace&&<>
+    <details className="rounded-lg border border-line p-3">
+      <summary className="font-semibold">Материалы, закупки и бюджет</summary>
+      <p className="mt-2 text-sm text-muted">Для закупочной заявки используется выбранная версия графика с объектами, оборудованием и плановыми датами. Для расчёта количества и стоимости понадобятся нормы расхода, остатки, сроки поставки и цены.</p>
+      <p className="mt-2 text-sm">Расчёт закупок для версии графика пока недоступен.</p>
+    </details>
+    <div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('schedule')}>← Даты и бригады</Button><Button onClick={()=>workspace.selectPlanView('publish')}>К утверждению и выпуску →</Button></div>
+  </>}</Suspense>;
   return <section className="space-y-5" aria-label="Сохранённая версия плана"><header className="journey-panel-heading"><h3 className="font-semibold">{record.title} · версия {record.revision}</h3><p className="text-sm">{formatDate(record.starts_on)} — {formatDate(record.ends_on)} · {record.author_name} · {record.occurrence_count} работ · {record.total_person_hours} чел.-ч</p></header>
     {!mayEdit&&<p className="text-sm text-muted">Открыта версия для просмотра. Изменять можно последнюю версию при наличии прав.</p>}
     {workspace?<JourneySteps label="Этапы работы с планом" value={workspace.planView} onChange={workspace.selectPlanView} steps={[

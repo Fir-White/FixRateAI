@@ -27,7 +27,7 @@ def column(index):
     return result
 
 
-def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=False):
+def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=False, include_formula_text=False):
     if not data or len(data) > max_file: raise ValueError(f'Размер Excel должен быть от 1 байта до {max_file//1048576} МиБ')
     try:
         with ZipFile(BytesIO(data)) as archive:
@@ -72,9 +72,10 @@ def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=F
                         cell_count += 1
                         if cell_count > 200000: raise ValueError('Слишком много ячеек в Excel')
                         address = cell.attrib['r']
-                        if not re.fullmatch(r'[A-Z]{1,3}[1-9][0-9]{0,6}', address) or int(re.sub('[A-Z]', '', address)) != row_number:
+                        match = re.fullmatch(r'([A-Z]{1,3})([1-9][0-9]{0,6})', address)
+                        if match is None or int(match[2]) != row_number:
                             raise ValueError('Некорректный адрес ячейки Excel')
-                        key = ''.join(c for c in cell.attrib['r'] if c.isalpha())
+                        key = match[1]
                         if key in cells: raise ValueError('Повтор адреса ячейки Excel')
                         value = cell.findtext(f'{{{NS}}}v', '')
                         raw_value = value
@@ -88,10 +89,14 @@ def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=F
                             value=((base+timedelta(seconds=round(serial*86400))).isoformat() if datetime_cells
                                    else (base+timedelta(days=float(serial))).date().isoformat())
                         if len(value) > 32767: raise ValueError('Слишком длинное значение в Excel')
-                        cells[key] = dict(value=value.strip(), formula=cell.find(f'{{{NS}}}f') is not None)
+                        formula=cell.find(f'{{{NS}}}f')
+                        cells[key] = dict(value=value.strip(), formula=formula is not None)
+                        if include_formula_text or provenance:
+                            cells[key]["formula_text"] = (formula.text or "") if formula is not None else None
                         if provenance:
-                            cells[key].update(address=address, text=(shared[int(raw_value)] if cell.attrib.get('t') == 's' else ''.join(cell.find(f'{{{NS}}}is').itertext()) if cell.attrib.get('t') == 'inlineStr' else raw_value),
-                                raw_value=raw_value, cell_type=cell.attrib.get('t','n'), style=cell.attrib.get('s'), formula_text=cell.findtext(f'{{{NS}}}f'))
+                            cell_type=cell.attrib.get('t','n')
+                            cells[key].update(address=address, text=value if cell_type in ('s','inlineStr') else raw_value,
+                                raw_value=raw_value, cell_type=cell_type, style=cell.attrib.get('s'))
                     rows.append((row_number, cells))
                 sheets[sheet.attrib['name']] = rows
             return sheets

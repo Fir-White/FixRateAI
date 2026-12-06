@@ -1,15 +1,15 @@
 {
   "format_version": 1,
-  "catalog_sha256": "d6ace74e0b9a2e8c2f483c21a851bdcc956c5e2ed600964b8a7f86299e63bc9f",
+  "catalog_sha256": "d924618edf1d8105fdc5e013dd4895b6e0c8bfca2aa9426e13631d1e9d4a8a7e",
   "acceptance_rule": "A finished response, registered tool, HTTP 200, negative boundary test, mocked completion or successful individual call does not prove the user goal. Positive acceptance requires an independently verified final result and data state for this exact role/operation.",
   "generative_policy": "Installed local Ollama only; no external LLM/fallback, weight downloads or runtime user preference changes.",
   "summary": {
-    "operations": 236,
-    "role_operation_cells": 830,
+    "operations": 238,
+    "role_operation_cells": 834,
     "by_role": {
       "director": 97,
-      "chief_engineer": 227,
-      "engineer": 143,
+      "chief_engineer": 229,
+      "engineer": 145,
       "dispatcher": 143,
       "admin": 153,
       "executor": 67
@@ -19,31 +19,31 @@
         "passed": 17,
         "failed": 0,
         "skipped": 0,
-        "not_run": 813
+        "not_run": 817
       },
       "positive_e2e": {
         "passed": 17,
         "failed": 0,
         "skipped": 0,
-        "not_run": 813
+        "not_run": 817
       },
       "negative": {
         "passed": 1,
         "failed": 0,
         "skipped": 0,
-        "not_run": 829
+        "not_run": 833
       },
       "mocked": {
         "passed": 0,
         "failed": 0,
         "skipped": 0,
-        "not_run": 830
+        "not_run": 834
       },
       "api_domain": {
         "passed": 0,
         "failed": 0,
         "skipped": 0,
-        "not_run": 830
+        "not_run": 834
       }
     }
   },
@@ -10022,6 +10022,134 @@
         "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
         "postconditions": [
           "Return scoped worksheet rows, protected cells and linked equipment revision identifiers for the current version.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_search",
+      "title": "Найти значения или формулы по всем листам сохранённой книги Excel",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/search",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Find these words or formulas in my stored workbook version",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Return scoped sheet names, cell addresses and the offsets needed to open matching pages. Search leaves the workbook intact.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_catalog_check",
+      "title": "Проверить сохранённую версию Excel для подготовки графика ППР и показать распознанные операции и замечания",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/catalog/preview",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Check my saved workbook version for PPM planning",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Show genuinely recognized operations, source marks and validation issues without creating planning records or changing issued orders.",
           "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
           "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
         ],
@@ -33086,6 +33214,114 @@
     },
     {
       "operation": "workbook_cells",
+      "role": "engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_search",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_search",
+      "role": "engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_catalog_check",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_catalog_check",
       "role": "engineer",
       "registered": true,
       "verification": {

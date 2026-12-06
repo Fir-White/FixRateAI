@@ -35,6 +35,15 @@ def operation_summary(row):
     return {key:value for key,value in row.items() if key not in ('raw_cells','calendar_marks')}
 
 
+def preview_payload(v, data):
+    return dict(format='hvac_catalog',preview_token=token(v,data),can_save_draft=True,
+        parser_version=PARSER_VERSION,source_sha256=data['source_sha256'],
+        summary=data['summary'],groups=data['groups'],issues=data['issues'],
+        header_context=data['header_context'],sheet2_diagnostic=data['sheet2_diagnostic'],
+        operations=[operation_summary(row) for row in data['operations'][:25]],
+        total=data['summary']['operation_count'],ready_for_real_plan=False)
+
+
 def persist_draft(v, filename, content, data):
     """Persist a checked workbook within the caller's authorized write transaction."""
     name=''.join(c for c in PureWindowsPath(filename or 'catalog.xlsx').name if ord(c)>=32)[:256] or 'catalog.xlsx'
@@ -74,12 +83,7 @@ def register_routes(app, views):
         _guard(v,'chief_engineer','admin',permission='prepare_catalog')
         data=inspect(file.file.read(MAX_FILE+1))
         response.headers['Cache-Control']='private, no-store'
-        return dict(format='hvac_catalog',preview_token=token(v,data),can_save_draft=True,
-            parser_version=PARSER_VERSION,source_sha256=data['source_sha256'],
-            summary=data['summary'],groups=data['groups'],issues=data['issues'],
-            header_context=data['header_context'],sheet2_diagnostic=data['sheet2_diagnostic'],
-            operations=[operation_summary(row) for row in data['operations'][:25]],
-            total=data['summary']['operation_count'],ready_for_real_plan=False)
+        return preview_payload(v, data)
 
     @app.post(base, status_code=201, response_model=CatalogSaved)
     def save(response:Response,preview_token:str=Form(...,min_length=64,max_length=64,pattern='^[0-9a-f]{64}$'),file:UploadFile=File(...),v=Depends(views)):

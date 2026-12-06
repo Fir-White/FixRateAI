@@ -204,6 +204,28 @@ def _sync(v, book, version, title, sheet_rows, fields, command):
 def register_routes(app, views):
     path = BASE + "/{book_id}/versions/{version}/cells"
 
+    @app.get(BASE + "/{book_id}/versions/{version}/search")
+    def search_workbook(book_id: UUID, response: Response, q: str = Query(min_length=1, max_length=160),
+                        version: int = Path(ge=1, le=2_147_483_647), v=Depends(views)):
+        _read_guard(v)
+        info = read_version(v, book_id, version, include_content=True)
+        response.headers.update(CACHE)
+        needle = q.strip().casefold()
+        if not needle:
+            return dict(matches=[], truncated=False)
+        sheets = read_workbook(bytes(info["content"]), include_formula_text=True)
+        matches = []
+        for title, rows in sheets.items():
+            display = rows[1:] if _headers(title, rows) or columns_for(title, rows) else rows
+            for index, (number, cells) in enumerate(display):
+                for key, cell in cells.items():
+                    if needle not in cell["value"].casefold() and needle not in (cell["formula_text"] or "").casefold():
+                        continue
+                    if len(matches) == 500:
+                        return dict(matches=matches, truncated=True)
+                    matches.append(dict(sheet=title, number=number, key=key, offset=index // PORTION * PORTION))
+        return dict(matches=matches, truncated=False)
+
     @app.get(path)
     def cells(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
               sheet: str | None = Query(None, max_length=255), offset: int = Query(0, ge=0, le=5000),

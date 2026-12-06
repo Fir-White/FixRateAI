@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { createMemoryRouter, RouterProvider, useSearchParams } from 'react-router-dom';
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 
 const fakes=vi.hoisted(()=>({
   details:vi.fn(),versions:vi.fn(),cells:vi.fn(),saveCells:vi.fn(),
-  orderRows:vi.fn(),orderPreview:vi.fn(),orderApply:vi.fn(),fromCatalog:vi.fn(),
+  orderRows:vi.fn(),orderPreview:vi.fn(),orderApply:vi.fn(),fromCatalog:vi.fn(),catalogPreview:vi.fn(),catalog:vi.fn(),
 }));
 vi.mock('@/shared/api/workbooks',()=>({workbooks:{...fakes,download:()=>'/test/original.xlsx'}}));
 vi.mock('@/shared/api/request',async importOriginal=>({
@@ -24,9 +24,24 @@ const book={book_id:'book',version:1,filename:'Два листа.xlsx',created_a
 const sheet={sheets:['Оборудование'],sheet:'Оборудование',latest_version:1,total:0,limit:100,
   registry:true,registry_kind:'equipment',can_add:true,columns:[{key:'A',title:'Название',editable:true}],rows:[]};
 const select=vi.fn();
+const originalWeakMapMethod=Object.getOwnPropertyDescriptor(WeakMap.prototype,'getOrInsertComputed');
+beforeAll(()=>{
+  if(!originalWeakMapMethod)Object.defineProperty(WeakMap.prototype,'getOrInsertComputed',{
+    configurable:true,value(this:WeakMap<object,unknown>,key:object,create:()=>unknown) {
+      if(!this.has(key))this.set(key,create());
+      return this.get(key);
+    },
+  });
+});
+afterAll(()=>{
+  if(!originalWeakMapMethod)Reflect.deleteProperty(WeakMap.prototype,'getOrInsertComputed');
+  vi.unstubAllGlobals();
+});
 beforeEach(()=>{
   vi.restoreAllMocks();
   vi.resetAllMocks();
+  vi.stubGlobal('ResizeObserver',class {observe(){} unobserve(){} disconnect(){}});
+  if(!HTMLElement.prototype.scrollIntoView)Object.defineProperty(HTMLElement.prototype,'scrollIntoView',{value:()=>{},configurable:true});
   fakes.details.mockResolvedValue(book);
   fakes.versions.mockResolvedValue({items:[book],total:1});
   fakes.cells.mockResolvedValue(sheet);
@@ -45,7 +60,7 @@ test('opens the existing lightweight workbook explicitly from the catalog',async
   const file=await screen.findByRole('button',{name:/Два листа.xlsx/});
   fireEvent.pointerEnter(file);
   expect(fakes.fromCatalog).not.toHaveBeenCalled();
-  expect(screen.getByRole('button',{name:'Регламент и план'})).toBeVisible();
+  expect(screen.getByRole('button',{name:'Подготовка и график ППР'})).toBeVisible();
   fireEvent.click(file);
   expect(await screen.findByRole('region',{name:'Редактор Excel'})).toBeVisible();
   expect(fakes.fromCatalog).toHaveBeenCalledWith('draft');
@@ -53,8 +68,17 @@ test('opens the existing lightweight workbook explicitly from the catalog',async
   expect(fakes.cells).toHaveBeenCalledWith('book',1,'',0);
 });
 
+function ControlledWorkspace() {
+  const [params,setParams]=useSearchParams();
+  return <WorkbookWorkspace bookId="book" version={1} autoOpen={params.get('edit')==='1'} mayEdit timezone="UTC"
+    onSelect={(id,version,edit,sheet)=>{
+      if(version!==1)select(id,version,edit,sheet);
+      else setParams(edit?{edit:'1'}:{}, {replace:true});
+    }} onCatalog={vi.fn()}/>;
+}
+
 function mount() {
-  const router=createMemoryRouter([{path:'*',element:<WorkbookWorkspace bookId="book" version={1} mayEdit timezone="UTC" onSelect={select} onCatalog={vi.fn()}/> }]);
+  const router=createMemoryRouter([{path:'*',element:<ControlledWorkspace/>}]);
   render(<RouterProvider router={router}/>);
   return router;
 }
@@ -88,7 +112,7 @@ test('waits for the server before showing the new version and retains the draft 
   expect(fakes.saveCells.mock.calls[1][2].request_id).toBe(fakes.saveCells.mock.calls[0][2].request_id);
   await act(async()=>finish({workbook:{...book,version:2},registry_saved:1,last_row:2}));
   expect(await screen.findByText(/Версия 2 сохранена/)).toBeVisible();
-  expect(select).toHaveBeenCalledWith('book',2);
+  expect(select).toHaveBeenCalledWith('book',2,true,'Оборудование');
 });
 
 test('keeps the draft when Back is blocked',async()=>{
@@ -109,9 +133,7 @@ test('finds an issued order by title from the saved workbook and asks for confir
       before_start:'2027-01-02T09:00',planned_start:'2027-01-02T10:00',worker_names:['Дежурный техник'],due_date:'2027-01-02'}]});
   fakes.orderApply.mockResolvedValue({items:[{task_id:'12345678-1234-1234-1234-123456789012',revision:2}]});
   mount();
-  const details=(await screen.findByText('Применить к выпущенному наряду',{exact:true})).closest('details')!;
-  details.open=true;
-  fireEvent(details,new Event('toggle'));
+  fireEvent.click(await screen.findByRole('button',{name:'Изменить наряд'}));
   expect(await screen.findByRole('option',{name:/Проверка вентиляции.*строка 4/})).toBeVisible();
   fireEvent.change(screen.getByRole('textbox',{name:'Основание правки'}),{target:{value:'Подтверждён перенос'}});
   fireEvent.click(screen.getByRole('button',{name:'Проверить изменения наряда'}));
@@ -122,4 +144,18 @@ test('finds an issued order by title from the saved workbook and asks for confir
   fireEvent.click(screen.getByRole('checkbox',{name:/Подтверждаю перенос/}));
   fireEvent.click(apply);
   expect(await screen.findByRole('link',{name:'Открыть этот наряд'})).toHaveAttribute('href','/tasks/12345678-1234-1234-1234-123456789012');
+});
+
+test('checks saved workbook data before creating a planning draft',async()=>{
+  fakes.catalogPreview.mockResolvedValue({summary:{operation_count:1,mark_count:2,empty_duration_count:1,readiness_counts:{NEEDS_DURATION:1}},
+    groups:[],operations:[],issues:[],can_save_draft:true});
+  fakes.catalog.mockResolvedValue({import_id:'draft'});
+  mount();
+  fireEvent.click(await screen.findByRole('button',{name:'Редактировать книгу'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить данные для ППР'}));
+  expect(await screen.findByText('Результаты проверки для ППР')).toBeVisible();
+  expect(fakes.catalogPreview).toHaveBeenCalledWith('book',1);
+  expect(fakes.catalog).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Перейти к подготовке ППР'}));
+  expect(fakes.catalog).toHaveBeenCalledWith('book',1);
 });

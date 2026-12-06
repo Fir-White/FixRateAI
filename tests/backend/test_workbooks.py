@@ -120,12 +120,18 @@ def test_new_workbook_sheet_saved_for_existing_order_change_workflow(workbook_si
 
 def test_workbook_search_and_safe_sheet_changes_preserve_versions(workbook_site):
     chief = workbook_site[2].chief
-    original = write_workbook({"Январь": [["Контроль"]] * 110 + [["Найти насос"]], "Февраль": [["Инвертор"]]})
+    original = write_workbook({"Январь": [["Контроль"]] * 110 + [["Найти насос"]], "Февраль": [["Инвертор насоса"]]})
     identity = upload(chief, original).json()["book_id"]
     versions = f"{BASE}/{identity}/versions"
     endpoint = versions + "/1/cells"
     view = chief.get(endpoint, params={"find": "НАЙТИ НАСОС"}).json()
     assert view["matches"] == [dict(number=111, key="A", offset=100)]
+    search = chief.get(versions + "/1/search", params={"q": "насос"})
+    assert search.status_code == 200
+    assert search.json() == {"matches": [
+        dict(sheet="Январь", number=111, key="A", offset=100),
+        dict(sheet="Февраль", number=1, key="A", offset=0),
+    ], "truncated": False}
     assert view["appearance"]["can_rename"] and view["appearance"]["can_delete"]
     rename = dict(sheet="Январь", request_id=str(uuid4()), rename_sheet="Март")
     assert chief.post(endpoint, json={**rename, "rename_sheet": "Работы"}).status_code == 422
@@ -263,6 +269,11 @@ def test_explicit_catalog_import_uses_only_selected_version(workbook_site):
     unsupported = upload(chief, write_workbook({"График": [["Смена", "Время"]]})).json()
     assert chief.get(CATALOG).json()["total"] == 0
     endpoint = f"{BASE}/{book['book_id']}/versions/1/catalog"
+    check = chief.get(endpoint + "/preview")
+    assert check.status_code == 200, check.text
+    assert check.json()["summary"]["operation_count"] == 2 and len(check.json()["operations"]) == 2
+    assert chief.get(CATALOG).json()["total"] == 0
+    assert chief.get(f"{BASE}/{unsupported['book_id']}/versions/1/catalog/preview").status_code == 422
     first = chief.post(endpoint)
     assert first.status_code == 201, first.text
     assert first.json()["status"] == "draft" and first.json()["summary"]["operation_count"] == 2

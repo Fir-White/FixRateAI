@@ -114,7 +114,7 @@ for(const width of [1440,390,320]){
       await expect(page.getByLabel('Excel каталога СВиК')).toHaveCount(0);
       await page.screenshot({path:testInfo.outputPath(`planning-files-${width}.png`)});
       await file.click();await expect(page).toHaveURL(/catalog=/);
-      await page.getByRole('button',{name:'Перейти к плану →'}).click();
+      await page.getByRole('button',{name:'К графику ППР →'}).click();
       await page.getByRole('button',{name:/ТЕСТ — одно ТО за 1–10 января · версия/}).click();
       await expect(page.getByRole('region',{name:'Сохранённая версия плана'})).toBeVisible();
       await expect(page).toHaveURL(/draft=.*revision=/);

@@ -79,6 +79,8 @@ def extra_tools(T,P,ALL,PLAN,EDIT,OPERATE):
       T('workbook_version','Проверить метаданные указанной версии книги','GET',VERSION,('chief_engineer','engineer')),
       T('workbook_download','Скачать указанную версию книги Excel','GET',VERSION+'/xlsx',('chief_engineer','engineer')),
       T('workbook_cells','Показать лист и строки сохранённого Excel, включая связанную версию оборудования','GET',VERSION+'/cells',('chief_engineer','engineer')),
+      T('workbook_search','Найти значения или формулы по всем листам сохранённой книги Excel','GET',VERSION+'/search',('chief_engineer','engineer')),
+      T('workbook_catalog_check','Проверить сохранённую версию Excel для подготовки графика ППР и показать распознанные операции и замечания','GET',VERSION+'/catalog/preview',('chief_engineer','engineer')),
       T('workbook_cells_save','Сохранить Excel и связанные строки оборудования, деталей или ТО. Для правок и снятия используй ревизии из чтения и UUID request_id. Отдельно можно переименовать или удалить обычный лист, если чтение разрешает это в appearance','POST',VERSION+'/cells',CHIEF,'write'),
       T('workbook_type','Изменить тип сохранённой книги Excel','PATCH',BOOK+'/{book_id}/type',CHIEF,'write'),
       T('workbook_upload','Сохранить оригинал XLSX из личного вложения','POST',BOOK,CHIEF,'write'),

@@ -25,7 +25,7 @@ if len(sys.argv)>2 and sys.argv[2]=="large":
     rows += [[i,"Проверка насоса с длинным названием в техническом помещении здания", "ТО2", "1/мес", i]
              + [1 if (i+j)%13==0 else None for j in range(365)] for i in range(2, 332)]
     rows[-1][1]="Последняя контрольная операция"
-source = io.BytesIO(write_workbook({"Январь": rows, "Февраль": rows[:2] + [rows[4]]}))
+source = io.BytesIO(write_workbook({"Январь": rows, "Февраль": rows[:2] + [rows[4], [None,"Контрольная отметка февраля"]]}))
 result = io.BytesIO()
 with ZipFile(source) as old, ZipFile(result, "w", ZIP_DEFLATED) as new:
     new.comment = sys.argv[1].encode("ascii")
@@ -76,7 +76,7 @@ for (const width of [1440, 1024, 768, 390]) {
     const grid = editor.getByRole('grid',{name:'Строки Excel'});
     await expect(grid).toBeVisible();
     await grid.getByRole('gridcell',{name:'Контроль индикации оборудования',exact:true}).click();
-    const folder = resolve('..','reports','xlsx-appearance');
+    const folder = resolve('..','reports','xlsx-workspace');
     mkdirSync(folder,{recursive:true});
     await editor.screenshot({path:resolve(folder,`${capture}-${width}.png`), animations:'disabled', timeout:15000});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
@@ -149,8 +149,8 @@ test('Визуальная проверка Excel с годовым график
     const intervals=times.slice(1).map((time,index)=>time-times[index]).sort((a,b)=>a-b);
     return Math.round(intervals[Math.floor(intervals.length*.95)]);
   });
-  await editor.getByRole('button',{name:'Найти на листе'}).click();
-  const search=editor.getByRole('searchbox',{name:'Поиск по листу'});
+  await editor.getByRole('button',{name:'Найти в книге'}).click();
+  const search=editor.getByRole('searchbox',{name:'Поиск по книге'});
   await search.fill('Последняя контрольная операция');
   const start=Date.now();
   await search.press('Enter');
@@ -190,6 +190,158 @@ test('Визуальная проверка Excel при конфликте со
   await editor.getByRole('button',{name:'Открыть последнюю версию'}).click();
   await expect(page).toHaveURL(/version=2/);
   await expect(grid.getByRole('gridcell',{name:'2.75',exact:true})).toBeVisible();
+  await editor.getByRole('button',{name:'Версии',exact:true}).click();
+  await page.getByRole('dialog',{name:'Версии Excel'}).getByRole('button',{name:'Версия 1 · оригинал'}).click();
+  await expect(page).toHaveURL(/version=1/);
+  await expect(grid.getByRole('gridcell',{name:'2.75',exact:true})).toHaveCount(0);
+});
+
+test('Визуальная проверка Excel · границы окна и столбцов',async({page})=>{
+  const python=process.env.FIXRATE_XLSX_PYTHON;
+  const password=process.env.FIXRATE_TEST_PASSWORD;
+  test.skip(process.env.FIXRATE_XLSX_APPEARANCE!=='after'||!python||!password,'Нужен изолированный стенд');
+  const xlsx=Buffer.from(execFileSync(python!,['-c',fixture,randomUUID()],{
+    encoding:'utf8',env:{...process.env,PYTHONUTF8:'1',PYTHONPATH:resolve('../backend')},
+  }).trim(),'base64');
+  await page.setViewportSize({width:1440,height:1000});
+  await openWorkbook(page,password!,{name:'Рабочее окно ППР.xlsx',
+    mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:xlsx});
+  const editor=page.getByRole('region',{name:'Редактор Excel'});
+  const grid=editor.getByRole('grid',{name:'Строки Excel'});
+  await expect(grid).toBeVisible();
+  const box=async()=>(await editor.boundingBox())!;
+  async function drag(label:string,dx:number,dy:number) {
+    const handle=editor.getByRole('button',{name:label,exact:true});
+    await handle.scrollIntoViewIfNeeded();
+    const rect=(await handle.boundingBox())!;
+    const [x,y]=[rect.x+rect.width/2,rect.y+rect.height/2];
+    await page.mouse.move(x,y);
+    await page.mouse.down();
+    await page.mouse.move(x+dx,y+dy,{steps:8});
+    await page.mouse.up();
+  }
+  const initial=await box();
+  await drag('Изменить ширину окна справа',-84,0);
+  await expect.poll(async()=>(await box()).width).toBeLessThan(initial.width-100);
+  const right=await box();
+  await drag('Изменить ширину окна слева',35,0);
+  await expect.poll(async()=>(await box()).width).toBeLessThan(right.width-40);
+  const wide=await box();
+  await drag('Изменить высоту окна',0,55);
+  await expect.poll(async()=>(await box()).height).toBeGreaterThan(wide.height+30);
+  const high=await box();
+  await drag('Изменить ширину и высоту окна',25,-35);
+  await expect.poll(async()=>(await box()).width).toBeGreaterThan(high.width+25);
+  await expect.poll(async()=>(await box()).height).toBeLessThan(high.height-20);
+  const keyboardHeight=(await box()).height;
+  await editor.getByRole('button',{name:'Изменить высоту окна',exact:true}).press('ArrowUp');
+  await expect.poll(async()=>(await box()).height).toBeLessThan(keyboardHeight-10);
+  const resized=await box();
+  const title=editor.getByRole('heading',{name:'Рабочее окно ППР'});
+  await title.dblclick();
+  await expect(editor.getByRole('button',{name:'Выйти из полноэкранного режима'})).toBeVisible();
+  await title.dblclick();
+  await expect.poll(async()=>(await box()).width).toBeCloseTo(resized.width,0);
+  await page.reload();
+  await expect(grid).toBeVisible();
+  await expect.poll(async()=>(await box()).height).toBeCloseTo(resized.height,0);
+  await expect.poll(async()=>(await box()).width).toBeCloseTo(resized.width,0);
+  await editor.screenshot({path:resolve('../reports/xlsx-workspace/after-resized.png'),animations:'disabled'});
+
+  const header=grid.getByRole('columnheader',{name:'B',exact:true});
+  await header.scrollIntoViewIfNeeded();
+  const h=(await header.boundingBox())!;
+  await page.mouse.move(h.x+h.width-4,h.y+h.height/2);
+  await page.mouse.down();
+  await page.mouse.move(h.x+h.width+82,h.y+h.height/2,{steps:7});
+  await page.mouse.up();
+  await expect.poll(async()=>(await header.boundingBox())!.width).toBeGreaterThan(h.width+55);
+  const resizedColumn=(await header.boundingBox())!.width;
+  await header.dblclick({position:{x:resizedColumn-4,y:h.height/2}});
+  await expect.poll(async()=>(await header.boundingBox())!.width).toBeLessThan(resizedColumn-45);
+
+  await page.setViewportSize({width:768,height:850});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  expect((await box()).width).toBeLessThan(768);
+  await page.setViewportSize({width:1440,height:1000});
+  await expect.poll(async()=>(await box()).width).toBeCloseTo(resized.width,0);
+  await editor.getByRole('button',{name:'Сбросить размеры окна'}).click();
+  await expect.poll(async()=>(await box()).width).toBeCloseTo(initial.width,0);
+});
+
+test('Визуальная проверка Excel · проверка файла и переход к графику ППР',async({page})=>{
+  const python=process.env.FIXRATE_XLSX_PYTHON;
+  const password=process.env.FIXRATE_TEST_PASSWORD;
+  test.skip(process.env.FIXRATE_XLSX_APPEARANCE!=='after'||!python||!password,'Нужен изолированный стенд');
+  const source='import base64,sys; from tests.fixtures.catalog_source import catalog_book; print(base64.b64encode(catalog_book(int(sys.argv[1]))).decode())';
+  const buffer=Buffer.from(execFileSync(python!,['-c',source,'3'],{
+    encoding:'utf8',env:{...process.env,PYTHONUTF8:'1',PYTHONPATH:[resolve('../backend'),resolve('..')].join(delimiter)},
+  }).trim(),'base64');
+  await openWorkbook(page,password!,{name:'Годовой файл для подготовки ППР.xlsx',
+    mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer});
+  const editor=page.getByRole('region',{name:'Редактор Excel'});
+  await expect(editor.getByRole('grid')).toBeVisible();
+  const drafts=async()=>(await (await page.request.get('/api/v1/maintenance/catalog-imports')).json()).total;
+  const initial=await drafts();
+  await editor.getByRole('button',{name:'Проверить данные для ППР'}).click();
+  const results=page.getByRole('region',{name:'Результаты проверки для ППР'});
+  await expect(results).toBeVisible();
+  await expect(results.getByText('Распознано операций')).toBeVisible();
+  await results.getByText('Распознанные операции',{exact:true}).click();
+  await expect(results.locator('.workbook-review__operation')).toHaveCount(3);
+  expect(await drafts()).toBe(initial);
+  await results.screenshot({path:resolve('../reports/xlsx-workspace/after-validation.png'),animations:'disabled'});
+  await results.getByRole('button',{name:'Перейти к подготовке ППР'}).click();
+  await expect(page).toHaveURL(/stage=prepare/);
+  await expect(page.locator('[aria-label="Подготовка к планированию"]')).toBeVisible();
+  expect(await drafts()).toBe(initial+1);
+  await page.getByRole('button',{name:'К графику ППР →'}).click();
+  await expect(page.getByRole('heading',{name:'Черновики планов'})).toBeVisible();
+});
+
+test('Визуальная проверка Excel · закрепление, буфер обмена и поиск между листами',async({page,context})=>{
+  const python=process.env.FIXRATE_XLSX_PYTHON;
+  const password=process.env.FIXRATE_TEST_PASSWORD;
+  test.skip(process.env.FIXRATE_XLSX_APPEARANCE!=='after'||!python||!password,'Нужен изолированный стенд');
+  const xlsx=Buffer.from(execFileSync(python!,['-c',fixture,randomUUID()],{
+    encoding:'utf8',env:{...process.env,PYTHONUTF8:'1',PYTHONPATH:resolve('../backend')},
+  }).trim(),'base64');
+  await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(process.env.FIXRATE_BASE_URL!).origin});
+  await page.setViewportSize({width:1440,height:900});
+  await openWorkbook(page,password!,{name:'Работа с ячейками ППР.xlsx',
+    mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:xlsx});
+  const editor=page.getByRole('region',{name:'Редактор Excel'});
+  const grid=editor.getByRole('grid',{name:'Строки Excel'});
+  await grid.getByRole('gridcell',{name:'Контроль индикации оборудования',exact:true}).click();
+  await editor.getByRole('button',{name:'Закрепить строку',exact:true}).click();
+  await expect(grid.locator('.workbook-editor__pinned-row').filter({hasText:'Контроль индикации оборудования'})).toBeVisible();
+  await editor.getByRole('button',{name:'Открепить строку'}).click();
+  const anchor=grid.getByRole('gridcell',{name:'Контроль индикации оборудования',exact:true});
+  const next=grid.getByRole('gridcell',{name:'2/нед',exact:true});
+  const from=(await anchor.boundingBox())!,to=(await next.boundingBox())!;
+  await page.mouse.move(from.x+from.width/2,from.y+from.height/2);
+  await page.mouse.down();
+  await page.mouse.move(to.x+to.width/2,to.y+to.height/2,{steps:12});
+  await page.mouse.up();
+  await expect(grid.locator('.workbook-editor__range')).toHaveCount(3);
+  await editor.getByRole('button',{name:'Копировать',exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toBe('Контроль индикации оборудования\tТО2\t2/нед');
+  await grid.getByRole('gridcell',{name:'Проверка инвертора',exact:true}).click();
+  await page.evaluate(()=>navigator.clipboard.writeText('"Первая строка\nВторая ""строка"""\tТО1'));
+  await editor.getByRole('button',{name:'Вставить',exact:true}).click();
+  await expect(grid.getByRole('gridcell',{name:/Первая строка.*Вторая "строка"/})).toBeVisible();
+  await editor.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await expect(page).toHaveURL(/version=2/);
+  await page.reload();
+  await expect(grid.getByRole('gridcell',{name:/Первая строка.*Вторая "строка"/})).toBeVisible();
+  await expect(grid.getByRole('gridcell',{name:'ТО1',exact:true})).toBeVisible();
+  await editor.getByRole('button',{name:'Найти в книге'}).click();
+  const search=editor.getByRole('searchbox',{name:'Поиск по книге'});
+  await search.fill('Контрольная отметка февраля');
+  await search.press('Enter');
+  await editor.getByRole('button',{name:'Следующее совпадение'}).click();
+  await expect(editor.getByRole('tab',{name:'Февраль'})).toHaveAttribute('aria-selected','true');
+  await expect(grid.getByRole('gridcell',{name:'Контрольная отметка февраля',exact:true})).toBeInViewport();
 });
 
 for (const [index, filename] of ['intelligent_planning_2027.xlsx','techical_service_schedule.xlsx'].entries()) {

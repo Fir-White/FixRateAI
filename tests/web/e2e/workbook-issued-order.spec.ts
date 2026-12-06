@@ -52,9 +52,9 @@ test('от правки исходного XLSX до обновления тог
   const originalUrl=(await page.getByRole('link',{name:'Скачать XLSX',exact:true}).getAttribute('href'))!;
   await page.getByRole('button',{name:/^(Редактировать книгу|Открыть таблицу)$/}).click();
   const grid=page.getByRole('region',{name:'Редактор Excel'});
-  await grid.getByLabel('Лист').selectOption('Изменения нарядов');
-  const tray=page.locator('summary').filter({hasText:'Правки наряда'});
-  await tray.click();
+  await grid.getByRole('tab',{name:'Изменения нарядов'}).click();
+  await grid.getByRole('button',{name:'Изменить наряд'}).click();
+  await page.getByText('Подготовить строку с изменениями',{exact:true}).click();
   await page.getByRole('button',{name:'Скопировать заголовки',exact:true}).click();
   const clipboard=()=>page.evaluate(()=>navigator.clipboard.readText());
   await expect.poll(clipboard).toBe('Наряд\tНачало\tПлан, чел.-ч\tПримечание');
@@ -62,6 +62,7 @@ test('от правки исходного XLSX до обновления тог
   await page.getByRole('button',{name:'Найти выпущенный наряд',exact:true}).click();
   await page.getByRole('button',{name:`Скопировать строку наряда ${taskCode}`,exact:true}).click();
   await expect.poll(clipboard).toBe(taskId);
+  await page.getByRole('button',{name:'Закрыть подробности'}).click();
   await grid.getByRole('button',{name:'Добавить строку'}).click();
   await grid.getByRole('gridcell').nth(1).click();
   await page.evaluate(value=>navigator.clipboard.writeText(value),
@@ -81,7 +82,7 @@ test('от правки исходного XLSX до обновления тог
   expect(await (await page.request.get(originalUrl)).body()).toEqual(original);
   expect(await task()).toMatchObject({revision:before.revision,scheduledStart:before.scheduledStart});
 
-  await page.getByText('Применить к выпущенному наряду',{exact:true}).click();
+  await grid.getByRole('button',{name:'Изменить наряд'}).click();
   const selected=page.getByRole('combobox',{name:'Наряд из сохранённой книги'});
   await expect(selected).toHaveValue('2');
   await expect(selected.locator('option:checked')).toContainText(taskCode);

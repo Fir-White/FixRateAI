@@ -54,9 +54,9 @@ it('starts with saved files and follows one visible path while preserving the ch
   expect(await screen.findByRole('button',{name:/TEST_HVAC.xlsx · 217/})).toBeVisible();
   expect(screen.queryByLabelText('Excel каталога СВиК')).not.toBeInTheDocument();
   expect(catalogs.operations).not.toHaveBeenCalled();
-  await user.click(screen.getByRole('button',{name:'Регламент и план'}));
+  await user.click(screen.getByRole('button',{name:'Подготовка и график ППР'}));
   const search=await screen.findByRole('textbox',{name:'Поиск операций каталога'});await user.type(search,'Фильтр');
-  await user.click(screen.getByRole('button',{name:'Перейти к плану →'}));
+  await user.click(screen.getByRole('button',{name:'К графику ППР →'}));
   await user.click(await screen.findByRole('button',{name:'План кондиционера · версия 2 · 3 чел.-ч'}));
   await screen.findByRole('region',{name:'Сохранённая версия плана'});
   expect(screen.getByTestId('location')).toHaveTextContent('catalog=source');expect(screen.getByTestId('location')).toHaveTextContent('draft=plan');expect(screen.getByTestId('location')).toHaveTextContent('revision=2');

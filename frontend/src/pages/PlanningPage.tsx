@@ -37,7 +37,7 @@ export function PlanningPage() {
     setOpening(catalog);setOpenError('');
     try {
       const book=await workbooks.fromCatalog(catalog);
-      if(openingScope.current===scope) update({mode:'workbooks',book:book.book_id,version:String(book.version),from_catalog:null,edit:'1'});
+      if(openingScope.current===scope) update({mode:'workbooks',book:book.book_id,version:String(book.version),from_catalog:null,edit:'1',sheet:null});
     } catch(error) {
       if(openingScope.current===scope) setOpenError(error instanceof Error?error.message:'Не удалось открыть книгу.');
     } finally {setOpening(undefined);}
@@ -60,14 +60,21 @@ export function PlanningPage() {
   };
   return <div className="space-y-6"><PageHeader title="Планирование ТО" description="Проверьте обязательные работы по регламентам или подготовьте план из сохранённого Excel."/>
     {DEMO_MODE?<Callout>Планы из Excel доступны при подключении к рабочему серверу.{canOpenSection(profile?.role,'calendar')&&<> В демонстрационном режиме можно посмотреть <Link className="text-accent underline" to="/calendar">пример календаря</Link>.</>}</Callout>:<JourneySteps key={scope} label="Представления планирования" numbered={false} value={activeMode} onChange={id=>update({mode:id==='catalog'?null:id})} steps={[
-      {id:'catalog',title:'Планы из Excel',content:()=> <>{openError&&<Callout tone="danger">{openError}</Callout>}<CatalogImports mayImport={mayImport} mayConfirm={mayApprove} mayPlan={mayEditPlan} siteName={profile?.siteName} timezone={profile?.timezone} workspace={workspace} onOpenWorkbook={openWorkbook} openWorkbookId={opening}/></>},
+      {id:'catalog',title:'Планы из Excel',content:()=> <div id="catalog-plan-workspace" className="scroll-mt-20" tabIndex={-1}>{openError&&<Callout tone="danger">{openError}</Callout>}<CatalogImports mayImport={mayImport} mayConfirm={mayApprove} mayPlan={mayEditPlan} siteName={profile?.siteName} timezone={profile?.timezone} workspace={workspace} onOpenWorkbook={openWorkbook} openWorkbookId={opening}/></div>},
       {id:'requirements',title:'Общий состав обязательств',content:()=> <Suspense fallback={<LoadingState/>}><RequirementsPanel mayApprove={mayApprove} mayEdit={mayEditPlan} workspace={portfolioWorkspace} timezone={profile?.timezone??'UTC'} catalogId={params.get('requirements_catalog')??''} initialStart={params.get('requirements_start')??undefined} initialEnd={params.get('requirements_end')??undefined} mayConfigure={canOpenSection(profile?.role,'service_settings')} mayViewTasks={canOpenSection(profile?.role,'tasks')} onCatalog={id=>update({requirements_catalog:id})} onCalculate={(start,end)=>update({requirements_start:start,requirements_end:end})} onPrepare={()=>update({mode:null,catalog:params.get('requirements_catalog'),stage:'prepare',draft:null,revision:null,view:null})}/></Suspense>},
       ...(mayEditOrders?[{id:'orders',title:'Таблица нарядов ТО',content:()=> <Suspense fallback={<LoadingState/>}><OrderTable month={/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(requestedMonth)?requestedMonth:currentMonth(profile?.timezone??'UTC')} timezone={profile?.timezone??'UTC'} onMonth={month=>update({order_month:month})}/></Suspense>}]:[]),
       ...(mayReadWorkbooks?[{id:'workbooks',title:'Исходные книги Excel',content:()=> <Suspense fallback={<LoadingState/>}>
-        <WorkbookWorkspace autoOpen={params.get('edit')==='1'} bookId={params.get('book')??''} version={Number(params.get('version')??1)} fromCatalog={params.get('from_catalog')??undefined}
+        <WorkbookWorkspace autoOpen={params.get('edit')==='1'} initialSheet={params.get('sheet')??''} bookId={params.get('book')??''} version={Number(params.get('version')??1)} fromCatalog={params.get('from_catalog')??undefined}
           timezone={profile?.timezone??'UTC'} mayEdit={mayEditWorkbooks}
-          onSelect={(book,version)=>update({mode:'workbooks',book:book||null,version:version?String(version):null,from_catalog:null,edit:null})}
-          onCatalog={catalog=>update({mode:null,catalog,stage:'prepare',draft:null,revision:null,view:null})}/>
+          onSelect={(book,version,edit,sheet)=>update({mode:'workbooks',book:book||null,version:version?String(version):null,from_catalog:null,edit:edit?'1':null,sheet:sheet||null})}
+          onCatalog={catalog=>{
+            update({mode:null,catalog,stage:'prepare',draft:null,revision:null,view:null});
+            requestAnimationFrame(()=>{
+              const target=document.getElementById('catalog-plan-workspace');
+              target?.focus({preventScroll:true});
+              target?.scrollIntoView({block:'start'});
+            });
+          }}/>
       </Suspense>}]:[]),
     ]}/>}
     <div className="journey-context-links"><Link to="/equipment">Проверить оборудование →</Link>{canOpenSection(profile?.role,'workforce_settings')&&<Link to="/settings/workforce">Проверить сотрудников и смены →</Link>}</div>

@@ -19,6 +19,13 @@ def main():
         raise SystemExit("Run only in the fixrate-xlsx-check Compose project.")
     password = os.environ["FIXRATE_TEST_PASSWORD"]
     engine = make_engine(url.set(host="fixrate-xlsx-check-db-1").render_as_string(hide_password=False))
+    try:
+        print(json.dumps(prepare_order(engine, "http://fixrate-xlsx-check-app-1:8000", password)))
+    finally:
+        engine.dispose()
+
+
+def prepare_order(engine, base_url: str, password: str):
     ids = dict(site=uuid4(), user=uuid4(), system=uuid4(), chief=uuid4(), marker=uuid4().hex)
     chief_email = f"chief-xlsx-{ids['marker']}@example.test"
     admin_email = f"admin-xlsx-{ids['marker']}@example.test"
@@ -42,7 +49,7 @@ def main():
 
     with ExitStack() as clients:
         def login(email):
-            client = clients.enter_context(httpx.Client(base_url="http://fixrate-xlsx-check-app-1:8000", timeout=30))
+            client = clients.enter_context(httpx.Client(base_url=base_url, timeout=30))
             response = client.post("/api/v1/auth/login", json=dict(email=email, password=password))
             response.raise_for_status()
             client.headers["X-CSRF-Token"] = response.json()["csrfToken"]
@@ -60,8 +67,7 @@ def main():
         task = conn.execute(text("""
             SELECT work_order_id FROM published_catalog_tasks WHERE site_id=:site
         """), ids).scalar_one()
-    engine.dispose()
-    print(json.dumps(dict(chiefEmail=chief_email, taskId=str(task))))
+    return dict(chiefEmail=chief_email, taskId=str(task))
 
 
 if __name__ == "__main__":

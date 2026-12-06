@@ -37,6 +37,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--grep", help="Optional Playwright test name filter")
     parser.add_argument("--order-table", action="store_true", help="Enable the synthetic one-time order fixture and worksheet E2E")
+    parser.add_argument("--workbook-order", action="store_true", help="Publish a disposable order for the Excel review flow")
     parser.add_argument("--documentation", action="store_true", help="Capture the release gallery on a new local test database")
     parser.add_argument("--readme", action="store_true", help="Capture the public README walkthrough with pinned local Ollama")
     parser.add_argument("--documentation-local-ai", action="store_true",
@@ -49,6 +50,7 @@ def main():
         env.pop(key, None)
     env["PHOTO_REVIEW_PROVIDER"] = "aitunnel"  # Without AITUNNEL_API_KEY, cloud photo review reports unavailable.
     env.pop("FIXRATE_ORDER_TABLE_E2E", None)
+    env.pop("FIXRATE_WORKBOOK_ISSUED_ORDER", None)
     env.pop("FIXRATE_DOCUMENTATION_CAPTURE", None)
     env.pop("FIXRATE_README_CAPTURE", None)
     if args.readme:
@@ -175,6 +177,15 @@ def main():
                     time.sleep(0.2)
             else:
                 raise RuntimeError("API readiness timeout")
+            if args.workbook_order:
+                from tests.fixtures.workbook_order_e2e import prepare_order
+
+                engine = make_engine(url)
+                try:
+                    fixture = prepare_order(engine, f"http://127.0.0.1:{api_port}", password)
+                    env["FIXRATE_WORKBOOK_ISSUED_ORDER"] = json.dumps(fixture)
+                finally:
+                    engine.dispose()
             command = [shutil.which("npm.cmd" if os.name == "nt" else "npm"), "run", "test:e2e", "--", "--output", str(output / "playwright")]
             if args.grep:
                 command += ["--grep", args.grep]

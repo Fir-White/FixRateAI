@@ -1,4 +1,5 @@
 import { request } from './request';
+import type { CatalogPreview } from './catalogImports';
 import type { InstructionDetails } from './technicalInstructions';
 import type { ServiceConfiguration } from '@/shared/types/management';
 
@@ -24,6 +25,7 @@ export interface WorkbookCellStyle {
   borders?: Partial<Record<'top'|'bottom'|'left'|'right',{color?:string; line:string; width:number}>>;
 }
 export interface WorkbookMatch {number:number; key:string; offset:number}
+export interface WorkbookSearchMatch extends WorkbookMatch {sheet:string}
 export interface WorkbookSheetRow {
   number: number; values: Record<string, string>; locked: string[]; registry_revision: string | null; removable:boolean;
   styles?: Record<string, string>; formulas?: Record<string, string>;
@@ -103,6 +105,9 @@ export const workbooks = {
   setType: (id:string,current:WorkbookType,next:WorkbookType) =>
     request<WorkbookVersion>(`${book(id)}/type`,{method:'PATCH',body:JSON.stringify({expected_type:current,document_type:next})}),
   catalog: (id: string, version: number) => request<{import_id: string}>(`${ver(id,version)}/catalog`,{method:'POST'}),
+  catalogPreview: (id:string, version:number) => request<CatalogPreview>(`${ver(id,version)}/catalog/preview`),
+  search: (id:string, version:number, q:string) =>
+    request<{matches:WorkbookSearchMatch[];truncated:boolean}>(`${ver(id,version)}/search?${new URLSearchParams({q})}`),
   cells: (id: string, version: number, sheet: string, offset: number, find = '') => {
     const query = new URLSearchParams({offset: String(offset)});
     if (sheet) query.set('sheet', sheet);
