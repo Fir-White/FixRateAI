@@ -403,3 +403,94 @@ def test_usage_reading_accepts_typed_payload_and_photo_with_human_confirmation(a
     assert isinstance(record['arguments']['body']['payload'],str)
     response=confirm(admin,record);assert response.status_code==200 and response.json()['status']=='succeeded',response.text
     assert response.json()['result']['data']['current_usage']=='120.000'
+
+
+def test_photo_policy_regulation_edit_through_assistant_enforces_roles_validation_confirmation_and_recovery(assistant_case):
+    from datetime import date, timedelta
+    from tests.backend.test_management import config, equipment, join
+    engine, _, admin, login, ids = assistant_case
+    asset = equipment(admin, ids)
+    day = date.today() + timedelta(days=3)
+    created = admin.chief.post(f"{P}/equipment/{asset['equipment_id']}/service-configurations", json=config(day))
+    assert created.status_code == 201, created.text
+    initial = created.json()
+
+    # Empty parameters and negative/fractional minimums are rejected
+    chief_chat = thread(admin.chief)
+    assert rpc(admin.chief, 'tools/call', dict(name='regulation_edit', arguments=dict(conversation_id=chief_chat))).json()['result']['isError']
+    for bad_policy in ({'before': -1, 'after': 1}, {'before': 1.5, 'after': 0}):
+        bad_body = config(day, expected_revision=initial['revision'],
+                          checklist=[dict(text='Inspect pump', photo_required=True, photo_policy=bad_policy)])
+        bad = rpc(admin.chief, 'tools/call', dict(name='regulation_edit', arguments=dict(
+            conversation_id=chief_chat,
+            path=dict(equipment_id=asset['equipment_id'], binding_id=initial['binding_id']),
+            body=bad_body,
+        ))).json()['result']
+        assert bad['isError']
+
+    # Executor cannot propose or execute regulation_edit
+    _, worker_email = join(assistant_case, 'executor')
+    valid_policy = dict(before=2, after=1, view_key='front', view_note='Виден шильдик')
+    edit_body = config(day, expected_revision=initial['revision'],
+                       checklist=[dict(text='Inspect pump', photo_required=True, photo_policy=valid_policy)])
+    with closing(login(worker_email)) as executor:
+        worker_chat = thread(executor)
+        denied = rpc(executor, 'tools/call', dict(name='regulation_edit', arguments=dict(
+            conversation_id=worker_chat,
+            path=dict(equipment_id=asset['equipment_id'], binding_id=initial['binding_id']),
+            body=edit_body,
+        ))).json()
+        assert 'error' in denied or denied.get('result', {}).get('isError')
+
+    # Chief engineer proposes change: DB stays unchanged until explicit confirmation
+    record = proposal(admin.chief, chief_chat, 'regulation_edit', dict(
+        path=dict(equipment_id=asset['equipment_id'], binding_id=initial['binding_id']),
+        body=edit_body,
+    ))
+    with engine.connect() as c:
+        before_versions = c.scalar(text('SELECT count(*) FROM maintenance_rules WHERE operation_template_id=:op'),
+                                   dict(op=initial['operation_id']))
+    assert before_versions == 1
+
+    # Confirming applies the new version with photo_policy; repeating confirm is idempotent
+    confirmed = confirm(admin.chief, record)
+    assert confirmed.status_code == 200 and confirmed.json()['status'] == 'succeeded', confirmed.text
+    assert confirmed.json()['result']['data']['checklist'][0]['photo_policy'] == valid_policy
+    repeated = confirm(admin.chief, record)
+    assert repeated.status_code == 200 and repeated.json() == confirmed.json()
+    with engine.connect() as c:
+        after_versions = c.scalar(text('SELECT count(*) FROM maintenance_rules WHERE operation_template_id=:op'),
+                                  dict(op=initial['operation_id']))
+    assert after_versions == 2
+
+    # Simulated lost response (uncertain status) blocks silent duplicate execution
+    updated = confirmed.json()['result']['data']
+    zero_phase = config(day + timedelta(days=1), expected_revision=updated['revision'],
+                        checklist=[dict(text='Inspect pump', photo_required=True, photo_policy=dict(before=0, after=1))])
+    uncertain_record = proposal(admin.chief, chief_chat, 'regulation_edit', dict(
+        path=dict(equipment_id=asset['equipment_id'], binding_id=updated['binding_id']),
+        body=zero_phase,
+    ))
+    with engine.begin() as c:
+        c.execute(text("UPDATE assistant_actions SET status='uncertain' WHERE action_id=:id"),
+                  dict(id=uncertain_record['action_id']))
+    retry_uncertain = confirm(admin.chief, uncertain_record)
+    assert retry_uncertain.status_code == 200 and retry_uncertain.json()['status'] == 'uncertain'
+    with engine.connect() as c:
+        assert c.scalar(text('SELECT count(*) FROM maintenance_rules WHERE operation_template_id=:op'),
+                        dict(op=initial['operation_id'])) == 2
+
+    # Role/site change invalidates pending proposal
+    pending = proposal(admin.chief, chief_chat, 'regulation_edit', dict(
+        path=dict(equipment_id=asset['equipment_id'], binding_id=updated['binding_id']),
+        body=zero_phase,
+    ))
+    with engine.begin() as c:
+        c.execute(text("UPDATE site_memberships SET role='executor' WHERE site_id=:site AND user_id=(SELECT user_id FROM users WHERE email=:email)"),
+                  dict(site=ids['site'], email=admin.chief.get(P + '/users/me').json()['email']))
+    try:
+        assert confirm(admin.chief, pending).status_code in (403, 404)
+    finally:
+        with engine.begin() as c:
+            c.execute(text("UPDATE site_memberships SET role='chief_engineer' WHERE site_id=:site AND user_id=(SELECT user_id FROM users WHERE email=:email)"),
+                      dict(site=ids['site'], email=admin.chief.get(P + '/users/me').json()['email']))

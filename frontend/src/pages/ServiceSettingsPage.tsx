@@ -166,8 +166,28 @@ function ServiceList({equipmentId,catalog,today,mayEdit,mayPublish}: {equipmentI
 }
 
 type PhotoMode = "legacy" | "none" | "minimums";
-type ChecklistDraft = ChecklistSetting & { draftPhotoMode?: PhotoMode };
+type ChecklistDraft = ChecklistSetting & { draftPhotoMode?: PhotoMode; draftPhotoBefore?: string; draftPhotoAfter?: string };
 type ServiceDraft = Omit<ServiceConfiguration,"checklist"> & { checklist: ChecklistDraft[] };
+
+function photoModeOf(row: ChecklistDraft): PhotoMode {
+  const policy = row.photo_policy;
+  return row.draftPhotoMode ?? (policy == null ? "legacy" : policy.before || policy.after ? "minimums" : "none");
+}
+
+function normalizeIntDraft(raw: string): string {
+  return /^0+\d+$/.test(raw) ? raw.replace(/^0+/, "") : raw;
+}
+
+function parsePhotoMinimum(raw: string): { value: number | null; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: null, error: "Укажите целое число от 0 до 100." };
+  if (/^-/.test(trimmed)) return { value: null, error: "Отрицательные значения не допускаются. Укажите целое число от 0 до 100." };
+  if (/[.,]/.test(trimmed)) return { value: null, error: "Дробные значения не допускаются. Укажите целое число от 0 до 100." };
+  if (!/^\d+$/.test(trimmed)) return { value: null, error: "Укажите целое число от 0 до 100." };
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed > 100) return { value: null, error: "Укажите целое число не больше 100." };
+  return { value: parsed, error: "" };
+}
 
 function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose,onSave}: {initial:ServiceConfiguration|null;today:string;catalog:ManagementCatalog;systemId:string;mayPublish:boolean;onClose:()=>void;onSave:(value:ServiceConfiguration)=>Promise<void>}) {
   const [value,setValue]=useState<ServiceDraft>(initial ? {...initial,pattern:initial.pattern??patternDefaults(today),expected_revision:initial.revision} : {
@@ -175,17 +195,33 @@ function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose,onSave
   });
   const [busy,setBusy]=useState(false);const [error,setError]=useState("");
   const [errors,setErrors]=useState<FieldError[]>([]);const [dirty,setDirty]=useState(false);
+  const [crewSizeText,setCrewSizeText]=useState(()=>String(initial?.crew_size??1));
+  const [leadDaysText,setLeadDaysText]=useState(()=>String(initial?.allowed_lead_days??0));
   const formRef=useRef<HTMLFormElement>(null);
   const set=(part:Partial<ServiceDraft>)=>{setDirty(true);setValue(current=>({...current,...part}));};
   const periodSummary = `${value.basis==="after_accepted_completion" ? "От фактического выполнения принятой работы" : "Фиксированный календарь"} · ${value.pattern ? frequencyLabel[value.pattern.frequency] : "Правило не задано"} · с ${formatDate(value.pattern?.anchor_date??null)}`;
   return <section className="fr-settings-workspace" aria-label="Редактор обслуживания"><h3 className="text-xl font-semibold">{initial ? "Изменить обслуживание" : "Новое обслуживание"}</h3><p className="mt-2 text-sm text-muted">{value.code} · {value.title}</p><form ref={formRef} noValidate className="mt-4" onSubmit={async event=>{
     event.preventDefault();if(busy)return;
+    value.checklist.forEach((row, index) => {
+      const number = index + 1;
+      const beforeInput = event.currentTarget.querySelector<HTMLInputElement>(`[aria-label="Минимум фото до, пункт ${number}"]`);
+      const afterInput = event.currentTarget.querySelector<HTMLInputElement>(`[aria-label="Минимум фото после, пункт ${number}"]`);
+      if (photoModeOf(row) !== "minimums" || !beforeInput || !afterInput) return;
+      const beforeCheck = parsePhotoMinimum(beforeInput.value);
+      const afterCheck = parsePhotoMinimum(afterInput.value);
+      const zeroBoth = !beforeCheck.error && !afterCheck.error && beforeCheck.value === 0 && afterCheck.value === 0;
+      beforeInput.setCustomValidity(beforeCheck.error || (zeroBoth ? "Хотя бы один минимум («до» или «после») должен быть больше 0." : ""));
+      afterInput.setCustomValidity(afterCheck.error);
+    });
     const invalid=sectionErrors(event.currentTarget);setErrors(invalid);
     if(invalid.length){revealField(invalid[0].field);return;}
     if(value.pattern?.frequency==="dates"&&!value.pattern.dates.length){setError("Добавьте даты обслуживания.");const input=event.currentTarget.querySelector<HTMLElement>('[aria-label="Даты обслуживания: новая дата"]');if(input)revealField(input);return;}
-     const checklist=value.checklist.map(({draftPhotoMode, ...row})=>{
+     const checklist=value.checklist.map(({draftPhotoMode, draftPhotoBefore, draftPhotoAfter, ...row})=>{
        const policy=row.photo_policy;
-       return policy&&draftPhotoMode==="minimums" ? {...row,photo_policy:{before:policy.before,after:policy.after,
+       const mode=photoModeOf({...row, draftPhotoMode});
+       return policy&&mode==="minimums" ? {...row,photo_policy:{
+         before:draftPhotoBefore!==undefined ? (parsePhotoMinimum(draftPhotoBefore).value ?? policy.before) : policy.before,
+         after:draftPhotoAfter!==undefined ? (parsePhotoMinimum(draftPhotoAfter).value ?? policy.after) : policy.after,
          ...(policy.view_key?.trim()?{view_key:policy.view_key.trim()}:{}),
          ...(policy.view_note?.trim()?{view_note:policy.view_note.trim()}:{}),
        }} : row;
@@ -205,12 +241,12 @@ function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose,onSave
       <label className="space-y-1 text-sm"><FieldCaption>Действует с</FieldCaption><Input aria-label="Действует с" type="date" required value={value.valid_from} onChange={e=>set({valid_from:e.target.value})}/></label>
       <label className="space-y-1 text-sm"><FieldCaption>Действует по</FieldCaption><Input aria-label="Действует по" type="date" value={value.valid_until??""} onChange={e=>set({valid_until:e.target.value||null})}/></label>
     </div></RuleSection>
-    <RuleSection title="Трудоёмкость и состав" summary={`${value.norm_value??"Норма не задана"} ${unitLabel(value.norm_unit)} · ${value.duration_minutes??"—"} мин. · ${value.crew_size} чел.`} errors={errors}><div className="grid gap-4 sm:grid-cols-2">
-      <label className="space-y-1 text-sm"><FieldCaption>Сотрудников одновременно</FieldCaption><Input aria-label="Сотрудников одновременно" type="number" required min={1} max={100} value={value.crew_size} onChange={e=>set({crew_size:Number(e.target.value)})}/></label>
+    <RuleSection title="Трудоёмкость и состав" summary={`${value.norm_value??"Норма не задана"} ${unitLabel(value.norm_unit)} · ${value.duration_minutes??"—"} мин. · ${Number.isFinite(value.crew_size)?value.crew_size:"—"} чел.`} errors={errors}><div className="grid gap-4 sm:grid-cols-2">
+      <label className="space-y-1 text-sm"><FieldCaption>Сотрудников одновременно</FieldCaption><Input aria-label="Сотрудников одновременно" type="number" required min={1} max={100} step={1} value={crewSizeText} onChange={e=>{const next=normalizeIntDraft(e.target.value);setCrewSizeText(next);set({crew_size:next===""?NaN:Number(next)});}}/></label>
       <label className="space-y-1 text-sm"><FieldCaption>Исходная норма труда</FieldCaption><Input aria-label="Исходная норма труда" type="number" min={0} step="0.001" required={value.enabled} value={value.norm_value??""} onChange={e=>set({norm_value:e.target.value||null})}/></label>
       <label className="space-y-1 text-sm"><FieldCaption>Единица нормы</FieldCaption><Select aria-label="Единица нормы" required={value.enabled} value={value.norm_unit==="unconfirmed"?"":value.norm_unit} onChange={e=>set({norm_unit:(e.target.value||"unconfirmed") as "person_hour"|"elapsed_hour"|"unconfirmed"})}><option value="">Выберите единицу</option><option value="person_hour">Человеко-часы, всего на работу</option><option value="elapsed_hour">Часы работы всего состава</option></Select></label>
       <label className="space-y-1 text-sm"><FieldCaption>Длительность работы, минут</FieldCaption><Input aria-label="Длительность работы, минут" type="number" min={1} max={46080} required={value.enabled} value={value.duration_minutes??""} onChange={e=>set({duration_minutes:e.target.value?Number(e.target.value):null})}/></label>
-      <label className="space-y-1 text-sm"><FieldCaption>Разрешено раньше срока, дней</FieldCaption><Input aria-label="Разрешено раньше срока, дней" type="number" min={0} max={366} required value={value.allowed_lead_days} onChange={e=>set({allowed_lead_days:Number(e.target.value)})}/></label>
+      <label className="space-y-1 text-sm"><FieldCaption>Разрешено раньше срока, дней</FieldCaption><Input aria-label="Разрешено раньше срока, дней" type="number" min={0} max={366} step={1} required value={leadDaysText} onChange={e=>{const next=normalizeIntDraft(e.target.value);setLeadDaysText(next);set({allowed_lead_days:next===""?NaN:Number(next)});}}/></label>
     </div><p className="text-xs text-muted">Норма труда и длительность задаются отдельно. Значение нормы не превращается автоматически в минуты.</p>
     </RuleSection>
     <RuleSection title="Периодичность" summary={periodSummary} open errors={errors}>
@@ -262,24 +298,38 @@ function ChecklistEditor({value,onChange}:{value:ChecklistDraft[];onChange:(valu
 
 function PhotoPolicyFields({item,number,onChange}:{item:ChecklistDraft;number:number;onChange:(part:Partial<ChecklistDraft>)=>void}) {
   const policy=item.photo_policy;
-  const mode=item.draftPhotoMode??(policy==null?"legacy":policy.before||policy.after?"minimums":"none");
+  const mode=photoModeOf(item);
+  const [defaultViewOpen]=useState(()=>Boolean(policy?.view_key||policy?.view_note));
+  const beforeValue=item.draftPhotoBefore??(policy&&Number.isFinite(policy.before)?String(policy.before):"");
+  const afterValue=item.draftPhotoAfter??(policy&&Number.isFinite(policy.after)?String(policy.after):"");
   return <fieldset className="space-y-2 text-sm">
     <label className="block"><FieldCaption>Фотофиксация</FieldCaption>
       <Select aria-label={`Фотофиксация, пункт ${number}`} value={mode} onChange={e=>{
         const next=e.target.value as PhotoMode;
-        onChange({draftPhotoMode:next,photo_policy:next==="legacy"?null:next==="none"?{before:0,after:0}:{before:NaN,after:0}});
+        onChange({draftPhotoMode:next,draftPhotoBefore:next==="minimums"?"":undefined,draftPhotoAfter:next==="minimums"?"0":undefined,
+          photo_policy:next==="legacy"?null:next==="none"?{before:0,after:0}:{before:NaN,after:0}});
       }}><option value="legacy">Не настроено</option><option value="none">Не требуется</option><option value="minimums">Требуется</option></Select>
     </label>
     {mode==="legacy"&&<label className="flex items-center gap-2"><input type="checkbox" checked={item.photo_required} onChange={e=>onChange({photo_required:e.target.checked})}/>Требуются фото до и после по прежнему правилу</label>}
     {mode==="minimums"&&policy&&<>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label><FieldCaption>Минимум фото до</FieldCaption><Input aria-label={`Минимум фото до, пункт ${number}`} type="number" inputMode="numeric" required min={policy.after>0?0:1} max={100} step={1}
-          value={Number.isFinite(policy.before)?policy.before:""} onChange={e=>onChange({draftPhotoMode:mode,photo_policy:{...policy,before:e.target.valueAsNumber}})}/></label>
-        <label><FieldCaption>Минимум фото после</FieldCaption><Input aria-label={`Минимум фото после, пункт ${number}`} type="number" inputMode="numeric" required min={0} max={100} step={1}
-          value={Number.isFinite(policy.after)?policy.after:""} onChange={e=>onChange({draftPhotoMode:mode,photo_policy:{...policy,after:e.target.valueAsNumber}})}/></label>
+        <label><FieldCaption>Минимум фото до</FieldCaption><Input aria-label={`Минимум фото до, пункт ${number}`} type="text" inputMode="numeric" autoComplete="off" required
+          value={beforeValue} onChange={e=>{
+            e.currentTarget.setCustomValidity("");
+            const next=normalizeIntDraft(e.target.value);
+            const parsed=parsePhotoMinimum(next).value;
+            onChange({draftPhotoMode:mode,draftPhotoBefore:next,photo_policy:{...policy,before:parsed??NaN}});
+          }}/></label>
+        <label><FieldCaption>Минимум фото после</FieldCaption><Input aria-label={`Минимум фото после, пункт ${number}`} type="text" inputMode="numeric" autoComplete="off" required
+          value={afterValue} onChange={e=>{
+            e.currentTarget.setCustomValidity("");
+            const next=normalizeIntDraft(e.target.value);
+            const parsed=parsePhotoMinimum(next).value;
+            onChange({draftPhotoMode:mode,draftPhotoAfter:next,photo_policy:{...policy,after:parsed??NaN}});
+          }}/></label>
       </div>
       <p className="text-xs text-muted">Поставьте 0, если снимки этой фазы не нужны. Хотя бы один минимум должен быть больше 0.</p>
-      <details><summary className="cursor-pointer">Ракурс и пояснение</summary><div className="mt-2 grid gap-3 sm:grid-cols-2">
+      <details open={defaultViewOpen||undefined}><summary className="cursor-pointer">Ракурс и пояснение</summary><div className="mt-2 grid gap-3 sm:grid-cols-2">
         <label><FieldCaption>Ракурс</FieldCaption><Input aria-label={`Ракурс, пункт ${number}`} maxLength={200} value={policy.view_key??""} placeholder="Любой ракурс"
           onChange={e=>onChange({draftPhotoMode:mode,photo_policy:{...policy,view_key:e.target.value}})}/></label>
         <label><FieldCaption>Что должно быть видно</FieldCaption><Input aria-label={`Что должно быть видно, пункт ${number}`} maxLength={1000} value={policy.view_note??""}

@@ -41,8 +41,24 @@ class ReportRulesTest {
     @Test fun `two copies of the same local frame do not satisfy a numeric minimum of two`() {
         val configured = check.copy(required = false, photoPolicy = PhotoPolicy(before = 0, after = 2))
         val configuredBundle = bundle.copy(execution = report.copy(checklist = listOf(configured), photos = emptyList()))
-        assertTrue(submissionIssues(configuredBundle, Draft(7, "e1", photos = listOf(photo, photo.copy(id = "duplicate")))).isNotEmpty())
+        val duplicateIssues = submissionIssues(configuredBundle, Draft(7, "e1", photos = listOf(photo, photo.copy(id = "duplicate"))))
+        assertTrue(duplicateIssues.isNotEmpty())
+        assertTrue(duplicateIssues.first().contains("«после» 1/2"))
+        assertTrue(duplicateIssues.first().contains("Повторяющийся файл засчитан один раз"))
         assertTrue(submissionIssues(configuredBundle, Draft(7, "e1", photos = listOf(photo, photo.copy(id = "different", sha256 = "different")))).isEmpty())
+    }
+
+    @Test fun `same local photo used in both before and after is rejected as a phase conflict`() {
+        val configured = check.copy(required = false, photoPolicy = PhotoPolicy(before = 1, after = 1, viewKey = "front"))
+        val configuredBundle = bundle.copy(execution = report.copy(checklist = listOf(configured), photos = emptyList()))
+        val sameInBoth = listOf(
+            LocalPhoto("p-before", "c1", "before", "front", "same-hash"),
+            LocalPhoto("p-after", "c1", "after", "front", "same-hash"),
+        )
+        val issues = submissionIssues(configuredBundle, Draft(7, "e1", photos = sameInBoth))
+        assertTrue(issues.isNotEmpty())
+        assertTrue(issues.first().contains("одинаковый файл отмечен обеими фазами"))
+        assertTrue(issues.first().contains("ракурс «front»"))
     }
 
     @Test fun `required acts can be attached offline as part of the same report`() {
