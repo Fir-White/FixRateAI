@@ -141,7 +141,8 @@ def test_photo_policy_uses_the_same_gate_for_readiness_and_submission(job, mode)
             capture(603)
             capture(603)
             capture(604, view='side')
-            check(ready=False, counts=(1, 0))
+            dup = check(ready=False, counts=(1, 0))
+            assert dup['duplicate_phases'] == ['before']
             capture(603, 'after')
             result = check(ready=False, counts=(0, 0))
             assert result['phase_conflicts'] == ['before', 'after']

@@ -46,6 +46,7 @@ export interface TaskBundle {
   photoAnalysisStatus?: "pending" | "ready" | "failed" | "not_requested";
   task: MaintenanceTask;
   execution: ExecutionReport | null;
+  plannedChecklist?: import("@/shared/types/domain").ChecklistItem[];
   review: PhotoReview | null;
   decision: EngineerDecision | null;
   allowedActions?: ("start" | "edit_report" | "upload_photo" | "submit" | "forecast" | "photo_review" | "review" | "cancel" | "reopen")[];

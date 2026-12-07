@@ -143,3 +143,23 @@ it("renders standard self-check limitation once even when included in review lim
   expect(await screen.findAllByText("Проверьте фотографии самостоятельно.")).toHaveLength(1);
   expect(screen.getByText("Низкая контрастность манометра")).toBeInTheDocument();
 });
+
+it("displays saved photo policy minimums on acceptance and marks zero-minimum phase as not required", async () => {
+  const data = bundle(["review"]);
+  data.execution!.checklist = [{
+    id: "point", text: "Проверить шильдик", answerKind: "boolean", unit: null, required: true,
+    visualVerifiability: "visible", photoRequired: true,
+    photoPolicy: { before: 2, after: 0, view_key: "side", view_note: "Виден серийный номер" }, answer: "done",
+  }];
+  data.execution!.photos = [
+    { id: "p1", checklistItemId: "point", phase: "before", viewKey: "side", label: "a.png", url: "/p1", capturedAt: null, uploadedAt: "2026-12-06T08:00:00Z", status: "uploaded" },
+    { id: "p2", checklistItemId: "point", phase: "before", viewKey: "side", label: "b.png", url: "/p2", capturedAt: null, uploadedAt: "2026-12-06T08:01:00Z", status: "uploaded" },
+  ];
+  setup(data);
+  const summary = await screen.findByLabelText("Сохранённые требования к фотографиям");
+  expect(summary).toHaveTextContent("Минимум фото: до — 2, после — 0");
+  expect(summary).toHaveTextContent("Ракурс: side");
+  expect(summary).toHaveTextContent("приложено: до — 2, после — 0");
+  expect(screen.getByText("Фото после не требуется")).toBeVisible();
+  expect(screen.queryByText(/Пара неполная/)).not.toBeInTheDocument();
+});

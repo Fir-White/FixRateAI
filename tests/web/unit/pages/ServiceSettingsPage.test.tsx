@@ -102,3 +102,69 @@ it.each(["none", "minimums", "legacy"])("saves an explicit %s photo setting with
       ? { before: 0, after: 0 } : { before: 2, after: 0, view_key: "side" } }) ],
   }), "rule"));
 });
+
+it("rejects negative, fractional, and dual-zero minimums, allows zero for one phase, and reopens saved policy with view_key visible", async () => {
+  const save = vi.spyOn(managementApi, "saveService").mockImplementation(async (_eq, payload) => {
+    service = { ...service, ...payload, revision: (service.revision ?? 1) + 1, rule_version: (service.rule_version ?? 1) + 1 };
+    return service;
+  });
+  const user = await open();
+  await user.click(screen.getByText("Чек-лист исполнения", { exact: true }));
+  await user.selectOptions(screen.getByLabelText("Фотофиксация, пункт 1"), "minimums");
+  const before = screen.getByLabelText("Минимум фото до, пункт 1");
+  const after = screen.getByLabelText("Минимум фото после, пункт 1");
+  const submit = screen.getByRole("button", { name: "Сохранить обслуживание" });
+
+  // Negative value rejected
+  await user.clear(before);
+  await user.type(before, "-1");
+  await user.clear(after);
+  await user.type(after, "1");
+  await user.click(submit);
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent(/Отрицательные значения не допускаются/);
+
+  // Fractional value rejected
+  await user.clear(before);
+  await user.type(before, "1.5");
+  await user.click(submit);
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent(/Дробные значения не допускаются/);
+
+  // Both zeros rejected in minimums mode
+  await user.clear(before);
+  await user.type(before, "0");
+  await user.clear(after);
+  await user.type(after, "0");
+  await user.click(submit);
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent(/Хотя бы один минимум/);
+
+  // Zero for one phase (0 before, 1 after) accepted
+  await user.clear(after);
+  await user.type(after, "1");
+  await user.click(submit);
+  await waitFor(() => expect(save).toHaveBeenCalledWith("eq", expect.objectContaining({
+    checklist: [expect.objectContaining({ photo_policy: { before: 0, after: 1 } })],
+  }), "rule"));
+
+  // Save 2 before and 1 after with view_key, then reopen and verify saved values are visible
+  await user.click(await screen.findByRole("button", { name: "Настроить" }));
+  await user.click(screen.getByText("Чек-лист исполнения", { exact: true }));
+  await user.clear(screen.getByLabelText("Минимум фото до, пункт 1"));
+  await user.type(screen.getByLabelText("Минимум фото до, пункт 1"), "2");
+  await user.click(screen.getByText("Ракурс и пояснение", { exact: true }));
+  await user.type(screen.getByLabelText("Ракурс, пункт 1"), "front");
+  await user.click(screen.getByRole("button", { name: "Сохранить обслуживание" }));
+  await waitFor(() => expect(save).toHaveBeenLastCalledWith("eq", expect.objectContaining({
+    checklist: [expect.objectContaining({ photo_policy: { before: 2, after: 1, view_key: "front" } })],
+  }), "rule"));
+
+  await user.click(await screen.findByRole("button", { name: "Настроить" }));
+  await user.click(screen.getByText("Чек-лист исполнения", { exact: true }));
+  expect(screen.getByLabelText("Фотофиксация, пункт 1")).toHaveValue("minimums");
+  expect(screen.getByLabelText("Минимум фото до, пункт 1")).toHaveValue("2");
+  expect(screen.getByLabelText("Минимум фото после, пункт 1")).toHaveValue("1");
+  expect(screen.getByLabelText("Ракурс, пункт 1")).toHaveValue("front");
+  expect(screen.getByLabelText("Ракурс, пункт 1").closest("details")).toHaveAttribute("open");
+});

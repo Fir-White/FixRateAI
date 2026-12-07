@@ -1,5 +1,28 @@
 # Проверки и доказательства
 
+## 06.12.2026 — P1-03: фотополитика пункта ТО от настройки до приёмки
+
+- Доработки:
+  - Backend ([photo_evidence.py](../../backend/app/integration/photo_evidence.py), [tool-agent.md](../../backend/app/assistant/prompts/tool-agent.md)): обнаружение и явное пояснение повтора одного и того же файла внутри одной фазы (`duplicate_phases` и текст в `photo_issues`); уточнение промпта v4-ассистента по `photoPolicy` и серверным счётчикам `readiness.photo_requirements`.
+  - Веб ([ServiceSettingsPage.tsx](../../frontend/src/pages/ServiceSettingsPage.tsx), [PhotoEvidenceUpload.tsx](../../frontend/src/entities/execution/PhotoEvidenceUpload.tsx), [ExecutorTaskPage.tsx](../../frontend/src/pages/ExecutorTaskPage.tsx), [EvidenceComparison.tsx](../../frontend/src/entities/execution/EvidenceComparison.tsx), [ChecklistSummary.tsx](../../frontend/src/entities/execution/ChecklistSummary.tsx), [QualityTaskPage.tsx](../../frontend/src/pages/QualityTaskPage.tsx), [TaskDetailPage.tsx](../../frontend/src/pages/TaskDetailPage.tsx)): явная валидация целых минимумов 0..100 с отказом на отрицательных, дробных и парно-нулевых значениях без сброса ввода; автоматическое раскрытие сохранённого ракурса и пояснения при повторном открытии настройки; подпись нетребуемой фазы (`0`) и пояснение повтора кадра рядом со счётчиком; отображение сохранённых требований наряда на карточке задания (включая неначатые) и в инженерной приёмке без ложного предупреждения «Пара неполная» для фазы с минимумом `0`.
+  - Android ([Model.kt](../../android/app/src/main/java/ru/fixrate/field/Model.kt), [ReportScreens.kt](../../android/app/src/main/java/ru/fixrate/field/ReportScreens.kt), [ReportRulesTest.kt](../../android/app/src/test/java/ru/fixrate/field/ReportRulesTest.kt)): согласованная с сервером локальная проверка конфликта фаз/пунктов и повторов кадров с выводом счётчиков и ракурса; показ сохранённой фотополитики и числа приложенных кадров на экране инженерной приёмки Android.
+- Проверенные команды (Python 3.12 `.venv`, временный PostgreSQL 18 с миграциями `001–038`, Node 22 в WSL2):
+  - `python scripts/validate_artifacts.py` — OK (27 JSON-примеров, схемы совпали, 2070 ссылок, 46 полей чек-листов).
+  - `python scripts/assistant_capabilities.py` — OK (`232 tools; no unaccounted user routes`; новые HTTP-маршруты не добавлялись, `contracts/assistant-tools.json` актуален).
+  - `pytest tests/backend/test_photo_analysis_and_requirements.py` — 9 passed (включая повтор кадра внутри фазы и ноль для одной фазы).
+  - На реальном PostgreSQL 18 (`001–038` + `seed_demo`):
+    - `pytest tests/backend/test_management.py -k photo_policy` — 1 passed (включая дробные/отрицательные значения 422, отказ исполнителю 403 и сохранность снимка старого наряда).
+    - `pytest tests/backend/test_evidence_readiness.py -k photo_policy` — 5 passed (`legacy`, `unconfigured`, `none`, `before_only`, `minimums` с `duplicate_phases`).
+    - `pytest tests/backend/test_assistant_capabilities.py -k "entire_authenticated or photo_policy"` — 2 passed (покрытие 232 инструментов и полный цикл `regulation_edit` с `photo_policy`: пустые/невалидные параметры, отказ исполнителю, явное подтверждение, идемпотентный повтор, защита при `uncertain`/потере ответа и смене роли).
+    - `pytest tests/backend/test_v4_report_photos_submit.py -k minimum_incomplete` — 1 passed.
+  - `python -m compileall -q backend/app ml_service tests && python -m pip check` — код 0, конфликтов зависимостей нет.
+  - Веб: `npm run build` (`tsc -b && vite build`, начальный JS — **139,58 кБ gzip** при бюджете 150 КиБ) и `tsc --noEmit -p ../tests/web/tsconfig.json` — код 0.
+  - Целевой Vitest (`ServiceSettingsPage`, `QualityTaskPage`, `ExecutorTaskPage`, `PublicationPanel`) — **39/39 passed**.
+  - Полный Vitest (`--maxWorkers=4 --testTimeout=15000`) — **84/85 файлов, 706 passed**; `router.test.tsx` упал по таймауту `beforeAll` при 4 воркерах, в изолированном прогоне `--maxWorkers=1 --hookTimeout=60000` — **24/25 passed** (единичный таймаут 1019 мс на `redirects to login without a session` из-за медленной подгрузки модуля по WSL2 `/mnt/c`).
+- Ограничения и оставшиеся шаги приёмки:
+  - Сборка Android APK/AAB и прогон Gradle unit-тестов (`ReportRulesTest.kt`) локально не выполнялись (на машине нет установленного Android SDK); их необходимо проверить в Android CI / на сборке с SDK.
+  - Браузерный E2E (`tests/web/e2e/photo-policy.spec.ts`), живые замеры производительности на desktop/mobile и ручная приёмка на телефоне и с реальным регламентом (включая старый и новый наряды, D-05) в этом локальном прогоне не выполнялись.
+
 ## 06.12.2026 — актуализация мобильного объёма и релизных метаданных
 
 - В текущем объёме веб и Android используют уведомления FixRate AI и общие серверные права. В исходниках рабочего транспорта для исключённого канала не найдено. Правки касаются документации и генерируемых описаний пакета.

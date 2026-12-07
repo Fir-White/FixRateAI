@@ -212,6 +212,16 @@ export function TaskDetailPage() {
                 </div>
               </div>
             </Card>
+          ) : query.data.plannedChecklist?.length ? (
+            <Card>
+              <CardHeader
+                title="Чек-лист и фототребования регламента"
+                description="Сохранённый снимок правил этого наряда; изменение регламента не меняет уже выданный наряд"
+              />
+              <div className="p-5 sm:p-6">
+                <ChecklistSummary items={query.data.plannedChecklist} />
+              </div>
+            </Card>
           ) : null}
         </div>
 

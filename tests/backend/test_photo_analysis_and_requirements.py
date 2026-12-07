@@ -109,6 +109,54 @@ def test_per_item_photo_required_validation_rules():
     validate([_item(item_opt, photo_required=False)], {str(item_opt): "done"}, [], {eq_1})
 
 
+def test_photo_policy_duplicate_in_same_phase_and_zero_phase_rules():
+    eq_1 = uuid4()
+    item_id = uuid4()
+    checklist = [{
+        **_item(item_id, photo_required=True),
+        "photoPolicy": {"before": 2, "after": 1, "view_key": "front"},
+    }]
+    duplicate_before = [
+        SimpleNamespace(stage="before", checklist_item_id=item_id, view_key="front", equipment_id=eq_1, sha256="a" * 64),
+        SimpleNamespace(stage="before", checklist_item_id=item_id, view_key="front", equipment_id=eq_1, sha256="a" * 64),
+    ]
+    results, gaps = photo_requirements(checklist, duplicate_before, {eq_1})
+    assert results[0]["mode"] == "minimums"
+    assert results[0]["ready"] is False
+    assert results[0]["counts"] == {"before": 1, "after": 0}
+    assert results[0]["duplicate_phases"] == ["before"]
+    assert len(gaps) == 1
+    assert "«до» 1/2" in gaps[0]
+    assert "«после» 0/1" in gaps[0]
+    assert "Повторяющийся файл засчитан один раз" in gaps[0]
+
+    # Complete unique set satisfies the rule
+    unique_complete = [
+        SimpleNamespace(stage="before", checklist_item_id=item_id, view_key="front", equipment_id=eq_1, sha256="a" * 64),
+        SimpleNamespace(stage="before", checklist_item_id=item_id, view_key="front", equipment_id=eq_1, sha256="b" * 64),
+        SimpleNamespace(stage="after", checklist_item_id=item_id, view_key="front", equipment_id=eq_1, sha256="c" * 64),
+    ]
+    results_ok, gaps_ok = photo_requirements(checklist, unique_complete, {eq_1})
+    assert results_ok[0]["ready"] is True
+    assert results_ok[0]["counts"] == {"before": 2, "after": 1}
+    assert results_ok[0]["duplicate_phases"] == []
+    assert gaps_ok == []
+
+    # Zero disables only the selected phase (0 before, 1 after)
+    after_only = [{
+        **_item(item_id, photo_required=True),
+        "photoPolicy": {"before": 0, "after": 1},
+    }]
+    res_zero, gaps_zero = photo_requirements(
+        after_only,
+        [SimpleNamespace(stage="after", checklist_item_id=item_id, view_key="side", equipment_id=eq_1, sha256="d" * 64)],
+        {eq_1},
+    )
+    assert res_zero[0]["ready"] is True
+    assert res_zero[0]["counts"] == {"before": 0, "after": 1}
+    assert gaps_zero == []
+
+
 def test_task_execution_missing_report_requires_same_equipment_and_view():
     eq_1, eq_2 = str(uuid4()), str(uuid4())
     item_req = str(uuid4())
