@@ -13,7 +13,7 @@ from app.scheduling.schemas import SchedulingBinding
 from app.scheduling.recurrence import occurrence_pairs
 from app.schemas.maintenance import CalendarPattern
 from tests.backend.test_scheduling import payload,event as accepted_event
-from tests.backend.test_management import managed,equipment,config
+from tests.backend.test_management import managed,equipment,config,join
 from tests.backend.test_runtime_integration import runtime,login,PREFIX
 from tests.backend.test_draft_plans import prepare
 
@@ -87,6 +87,186 @@ def test_confirmed_quarterly_requirements_are_identical_in_year_and_month_reads(
     ))]
     assert [item['source_date'] for item in annual] == ['2027-01-01', '2027-07-01', '2027-10-01']
     assert monthly == annual
+
+
+def test_source_month_projection_keeps_transferred_deadline_and_pins_snapshot(managed):
+    day='2027-01-31'  # Sunday; explicitly transferred to Monday in this fixture.
+    admin,_,configured=setup_rule(managed,valid_from=day,pattern=dict(
+        frequency='dates',anchor_date=day,dates=[day],weekend_policy='next_workday',
+    ))
+    body=YEAR|dict(binding_ids=[configured['binding_id']])
+    annual=admin.post(PATH,json=body).json()
+    assert annual['items'][0]['source_date']==day and annual['items'][0]['due_date']=='2027-02-01'
+    assert [(row['month'],row['requirements']) for row in annual['source_months']]==[('2027-01',1)]
+    assert [(row['month'],row['requirements']) for row in annual['months']]==[('2027-02',1)]
+    invocation=body|dict(expected_source_sha256=annual['source_sha256'])
+    january=admin.post(PATH,json=invocation|dict(source_month='2027-01')).json()
+    assert january['items']==annual['items'] and january['source_sha256']==annual['source_sha256']
+    february=admin.post(PATH,json=invocation|dict(source_month='2027-02')).json()
+    assert february['items']==[] and february['summary']==annual['summary']
+    assert admin.post(PATH,json=invocation|dict(source_month='2027-13')).status_code==422
+    response=admin.post(PATH,json=invocation|dict(source_month='2027-01',expected_source_sha256='0'*64))
+    assert response.status_code==409
+
+
+def test_year_boundary_transfer_keeps_three_distinct_source_dates(managed):
+    dates=['2028-12-30','2028-12-31','2029-01-01']
+    admin,_,configured=setup_rule(managed,valid_from=dates[0],pattern=dict(
+        frequency='dates',anchor_date=dates[0],dates=dates,weekend_policy='next_workday',
+    ))
+    scope=dict(starts_on=dates[0],ends_on=dates[-1],binding_ids=[configured['binding_id']])
+    response=admin.post(PATH,json=scope)
+    assert response.status_code==200,response.text
+    data=response.json()
+    assert sorted((row['source_date'],row['due_date']) for row in data['items'])==[(day,dates[-1]) for day in dates]
+    assert len({row['requirement_id'] for row in data['items']})==3
+    assert [(row['month'],row['requirements']) for row in data['source_months']]==[('2028-12',2),('2029-01',1)]
+    assert [(row['month'],row['requirements']) for row in data['months']]==[('2029-01',3)]
+
+
+@pytest.mark.parametrize("year,total,february,hours", [(2027,730,56,1095),(2028,732,58,1098)])
+def test_confirmed_daily_slots_are_a_complete_read_only_ledger(managed, year, total, february, hours):
+    engine,_,_,_,ids=managed
+    start=f'{year}-01-01'
+    admin,_,configured=setup_rule(managed,valid_from=start,norm_value="1.50",executions_per_day=2,pattern=dict(
+        frequency='day',anchor_date=start,interval=1,weekend_policy='none',
+    ))
+    assert configured['executions_per_day']==2
+    scope=dict(binding_ids=[configured['binding_id']])
+
+    def pages(start, end):
+        body=dict(scope,starts_on=start,ends_on=end)
+        first=admin.post(PATH,json=body)
+        assert first.status_code==200,first.text
+        data=first.json()
+        items=data['items']
+        for offset in range(25,data['total'],25):
+            page=admin.post(PATH,json=dict(body,offset=offset)).json()
+            assert page['source_sha256']==data['source_sha256']
+            items.extend(page['items'])
+        return data,items
+
+    result,annual=pages(start,f'{year}-12-31')
+    assert result['summary']['complete'] and len(annual)==total
+    assert Decimal(result['summary']['total_person_hours'])==hours
+    assert {item['execution_slot'] for item in annual}=={1,2}
+    assert len({item['requirement_id'] for item in annual})==total
+    monthly=[]
+    for month in range(1,13):
+        _,items=pages(f'{year}-{month:02}-01',f'{year}-{month:02}-{monthrange(year,month)[1]:02}')
+        if month==1:assert len(items)==62
+        if month==2:assert len(items)==february
+        monthly.extend(items)
+    assert annual==monthly
+    with engine.connect() as conn:
+        assert not conn.scalar(text('SELECT count(*) FROM schedule_entries WHERE site_id=:site'),ids)
+
+
+def test_unconfirmed_daily_count_is_not_read_as_one_or_as_multiple_slots(managed):
+    engine,_,_,_,ids=managed
+    admin,_,configured=setup_rule(managed,pattern=dict(frequency='day',anchor_date='2027-01-01',weekend_policy='none'))
+    with engine.begin() as conn:
+        conn.execute(text("""UPDATE maintenance_rules SET occurrences_per_period=2
+            WHERE site_id=:site AND maintenance_rule_id=(SELECT maintenance_rule_id FROM rule_equipment
+                WHERE site_id=:site AND binding_id=:binding)"""),dict(ids,binding=configured['binding_id']))
+    data=admin.post(PATH,json=YEAR|dict(binding_ids=[configured['binding_id']])).json()
+    assert data['summary']['total']==0 and not data['summary']['complete']
+    assert 'EXECUTION_SLOTS_UNCONFIRMED' in {issue['code'] for issue in data['issues']}
+
+
+def test_existing_slot_two_does_not_discharge_slot_one(managed):
+    engine,_,_,_,ids=managed
+    day='2027-01-10'
+    admin,_,configured=setup_rule(managed,pattern=dict(frequency='day',anchor_date=day,weekend_policy='none'))
+    binding=configured['binding_id']
+    body=dict(starts_on=day,ends_on=day,binding_ids=[binding])
+    keys=dict(ids,binding=binding,plan=uuid4(),entry=uuid4(),task=uuid4(),day=day)
+    with engine.begin() as conn:
+        keys['rule']=conn.scalar(text('SELECT maintenance_rule_id FROM rule_equipment WHERE site_id=:site AND binding_id=:binding'),keys)
+        conn.execute(text("""UPDATE maintenance_rules SET occurrences_per_period=2,
+            schedule_parameters=schedule_parameters || jsonb_build_object('executions_per_day',2)
+            WHERE site_id=:site AND maintenance_rule_id=:rule"""),keys)
+    first=admin.post(PATH,json=body).json()
+    slots={item['execution_slot']:item for item in first['items']}
+    assert set(slots)=={1,2}
+    keys['occurrence']=slots[2]['requirement_id']
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO schedule_plans(schedule_plan_id,site_id,period_year,period_month,created_by)
+            VALUES (:plan,:site,2027,1,:user)"""),keys)
+        conn.execute(text("""INSERT INTO schedule_entries(schedule_entry_id,site_id,system_id,schedule_plan_id,
+            maintenance_rule_id,binding_id,planned_date,source_date,regulatory_deadline_on,regulatory_deadline_at,source_occurrence_id,execution_slot)
+            VALUES (:entry,:site,:system,:plan,:rule,:binding,:day,:day,:day,'2027-01-11T00:00:00Z',:occurrence,2)"""),keys)
+        conn.execute(text("""INSERT INTO work_orders(work_order_id,site_id,system_id,maintenance_rule_id,schedule_entry_id,
+            status,required_people_snapshot,norm_hours_snapshot) VALUES (:task,:site,:system,:rule,:entry,'draft',2,2)"""),keys)
+    replay=admin.post(PATH,json=body).json()
+    slots={item['execution_slot']:item for item in replay['items']}
+    assert slots[1]['state']=='new' and not slots[1]['task_ids']
+    assert slots[2]['state']=='existing' and slots[2]['task_ids']==[str(keys['task'])]
+    with engine.begin() as conn:
+        conn.execute(text('UPDATE schedule_entries SET execution_slot=1 WHERE site_id=:site AND schedule_entry_id=:entry'),keys)
+    corrupt=admin.post(PATH,json=body).json()
+    assert {item['state'] for item in corrupt['items']}=={'review'}
+    with engine.begin() as conn:
+        conn.execute(text('UPDATE schedule_entries SET binding_id=NULL,execution_slot=2 WHERE site_id=:site AND schedule_entry_id=:entry'),keys)
+    orphan=admin.post(PATH,json=body).json()
+    slots={item['execution_slot']:item for item in orphan['items']}
+    assert slots[1]['state']=='new'
+    assert slots[2]['state']=='review' and slots[2]['task_ids']==[]
+
+
+def test_legacy_generation_cannot_issue_partial_month_with_multislot_policy(managed):
+    engine,_,admin,login_worker,ids=managed
+    _,_,single=setup_rule(managed)
+    asset=equipment(admin,ids|dict(marker=ids['marker']+'-multi'))
+    day=date(2027,1,10)
+    configured=admin.chief.post(f"{PREFIX}/equipment/{asset['equipment_id']}/service-configurations",json=config(day,code='DAILY-SLOTS',pattern=dict(
+        frequency='day',anchor_date=day.isoformat(),interval=1,weekend_policy='none',
+    )))
+    assert configured.status_code==201,configured.text
+    with engine.begin() as conn:
+        conn.execute(text("""UPDATE maintenance_rules SET occurrences_per_period=2,
+            schedule_parameters=schedule_parameters || jsonb_build_object('executions_per_day',2)
+            WHERE site_id=:site AND maintenance_rule_id=(SELECT maintenance_rule_id FROM rule_equipment
+                 WHERE site_id=:site AND binding_id=:binding)"""),dict(ids,binding=configured.json()['binding_id']))
+    _,address=join(managed,'dispatcher')
+    with closing(login_worker(address)) as dispatcher:
+        preview=dispatcher.get(PREFIX+'/ui/calendar/preview?year=2027&month=1').json()
+        assert any(item['bindingId']==single['binding_id'] for item in preview['items'])
+        assert any(row['code']=='MULTISLOT_RELEASE_UNSUPPORTED' for row in preview['diagnostics'])
+        result=dispatcher.post(PREFIX+'/calendar/generate',json=dict(year=2027,month=1,
+            preview_token=preview['generationToken'],idempotency_key=str(uuid4())))
+        assert result.status_code==409 and 'MULTISLOT_RELEASE_UNSUPPORTED' in result.json()['detail']
+    with engine.connect() as conn:
+        for table in ('schedule_plans','schedule_entries','work_orders','work_assignments','planning_runs'):
+            assert not conn.scalar(text(f'SELECT count(*) FROM {table} WHERE site_id=:site'),ids)
+
+
+def test_legacy_plan_approval_rechecks_membership_before_the_catalog_lock(managed):
+    engine,_,admin,_,ids=managed
+    keys=dict(ids,plan=uuid4())
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO schedule_plans(schedule_plan_id,site_id,period_year,period_month,created_by)
+            VALUES (:plan,:site,2027,1,:user)"""),keys)
+    revoked=False
+
+    def revoke_before_first_write_lock(conn,cursor,statement,parameters,context,many):
+        nonlocal revoked
+        if revoked or not ('FROM users' in statement and 'FOR SHARE' in statement
+                           or 'FROM schedule_plans' in statement and 'FOR UPDATE' in statement):
+            return
+        revoked=True
+        with engine.begin() as other:
+            other.execute(text("UPDATE site_memberships SET is_active=false WHERE site_id=:site AND user_id=:chief"),keys)
+
+    event.listen(engine,'before_cursor_execute',revoke_before_first_write_lock)
+    try:
+        result=admin.chief.post(PREFIX+f"/plans/{keys['plan']}/approve",json=dict(expected_revision=1,reason="TEST: stale role"))
+    finally:
+        event.remove(engine,'before_cursor_execute',revoke_before_first_write_lock)
+    assert revoked and result.status_code==403,result.text
+    with engine.connect() as conn:
+        assert conn.scalar(text('SELECT status FROM schedule_plans WHERE site_id=:site AND schedule_plan_id=:plan'),keys)=='draft'
+        assert not conn.scalar(text("""SELECT count(*) FROM audit_events WHERE site_id=:site AND entity_id=:plan AND action='approve'"""),keys)
 
 def test_unapproved_or_missing_norm_is_unknown_not_zero_and_changes_the_snapshot(managed):
     engine,_,_,_,ids=managed;admin,_,configured=setup_rule(managed)

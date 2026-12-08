@@ -1143,6 +1143,7 @@
           "crew_size",
           "duration_minutes",
           "enabled",
+          "executions_per_day",
           "expected_revision",
           "instructions",
           "maintenance_type",
@@ -1206,6 +1207,7 @@
           "crew_size",
           "duration_minutes",
           "enabled",
+          "executions_per_day",
           "expected_revision",
           "instructions",
           "maintenance_type",
@@ -2621,7 +2623,8 @@
         "body": [
           "kind",
           "policy",
-          "requirements"
+          "requirements",
+          "workbook_evidence"
         ]
       },
       "response_schemas": {
@@ -2675,6 +2678,56 @@
         "201": {
           "application/json": {
             "$ref": "#/components/schemas/DraftRecord"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "portfolio_workbook_evidence",
+      "title": "Сводка подтверждённых ссылок Excel в точной версии общего плана",
+      "method": "GET",
+      "path": "/api/v1/maintenance/portfolio-plans/{identity}/workbook-evidence",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.portfolio_plans:register_routes.<locals>.workbook_evidence",
+      "operation_id": "workbook_evidence_api_v1_maintenance_portfolio_plans__identity__workbook_evidence_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "identity"
+        ],
+        "query": [
+          "revision"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookEvidencePage"
           }
         },
         "422": {
@@ -2829,6 +2882,7 @@
           "identity"
         ],
         "query": [
+          "axis",
           "offset",
           "period",
           "q",
@@ -3773,6 +3827,7 @@
           "run_id"
         ],
         "query": [
+          "compare",
           "kind",
           "offset"
         ]
@@ -9778,10 +9833,12 @@
           "binding_ids",
           "catalog",
           "ends_on",
+          "expected_source_sha256",
           "include_regulations",
           "issue_offset",
           "offset",
           "q",
+          "source_month",
           "starts_on",
           "state"
         ]

@@ -93,3 +93,35 @@ def test_model_limits_never_claim_optimality_or_global_infeasibility(monkeypatch
     result=calculate(case(1));variant=result['result']['optimized']
     assert not result['result']['model_complete'] and result['result']['completion_reason']=='model_limit'
     assert variant is None or not variant['optimality_proven']
+
+
+def test_short_roster_cannot_partially_staff_a_two_person_occurrence():
+    payload=case(1,crew=2)
+    payload['resources']['workers']=payload['resources']['workers'][:1]
+    outcome=calculate(payload)
+    variant=outcome['result']['optimized']
+    assert variant['metrics']['covered_occurrences']==0
+    assert len(outcome['optimized_segments'])==1
+    assert outcome['optimized_segments'][0]['worker_ids']==[]
+    assert outcome['optimized_segments'][0]['start_at'] is None
+
+
+def test_actual_annual_two_slot_scope_above_segment_limit_is_not_infeasible():
+    payload=case(730)
+    shape=payload['occurrences'][0]
+    first=date(2027,1,1)
+    unique=[]
+    for index,segment in enumerate(payload['segments']):
+        day=first+timedelta(days=index//2)
+        start=datetime.combine(day,datetime.min.time(),timezone.utc)
+        identity=str(uuid4())
+        unique.append(dict(shape,occurrence_id=identity,source_date=day.isoformat(),earliest_date=day.isoformat(),
+            latest_date=day.isoformat(),total_person_hours='3',allowed_intervals=[
+                dict(start_at=start.isoformat(),end_at=(start+timedelta(days=1)).isoformat())]))
+        segment['occurrence_id']=identity
+    payload['occurrences']=unique
+    payload['source_snapshot']['input']['ends_on']='2027-12-31'
+    result=calculate(payload)['result']
+    assert result['diagnostic_counts'].get('SEGMENT_LIMIT')==1
+    assert 'MODEL_INFEASIBLE' not in result['diagnostic_counts']
+    assert not result['model_complete'] and result['optimized'] is None

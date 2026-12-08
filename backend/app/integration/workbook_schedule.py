@@ -19,6 +19,7 @@ from .draft_resources import equipment_reservations
 from .order_table import NewRow, _hours, _materialize, new_order_source, new_order_window
 from .projections import Views
 from .registry import lock_registry_catalog
+from .calendar import legacy_slot_issue, refuse_legacy_slots
 from .schedule_sources import explicit_columns, hidden_row, inspect_sources, location, purchase_header_column, value
 from .workbook_grid import PORTION, grid_row_start
 from .workbook_procurement import inspect_procurement
@@ -67,7 +68,7 @@ def _issue(message, row=None, column=None, order=None):
     return dict(message=message, sheet=row.sheet if row else SCHEDULE_SHEET, row=row.number if row else None,
                 offset=row.offset if row else 0,
                 column=(row.source_column or row.columns[ord(column)-ord("A")] or None) if row and column else None,
-                execution_slot=row.execution_slot if row and row.execution_slot > 1 else None,
+                 **(dict(execution_slot=row.execution_slot) if row and row.execution_slot > 1 else {}),
                 task_id=str(order.work_order_id) if order else None, task_title=order.operation_snapshot.get("title") if order else None)
 
 
@@ -421,6 +422,8 @@ def _calendar_plan(v, book_id, day):
 
 
 def _publish(v, book_id, version, changes, *, preparation_revision=None):
+    for change in changes:
+        refuse_legacy_slots(legacy_slot_issue(change["binding"].rule))
     tz = ZoneInfo(v.principal.timezone)
     plans = {}
     for change in changes:

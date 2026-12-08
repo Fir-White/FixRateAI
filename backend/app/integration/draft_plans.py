@@ -6,6 +6,7 @@ from collections import defaultdict
 from calendar import monthrange
 from datetime import date,datetime,time,timedelta,timezone
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID,uuid4
 from zoneinfo import ZoneInfo
 import json
@@ -258,19 +259,47 @@ def register_routes(app,views):
 
     @app.get(BASE+'/{identity}/occurrences',response_model=OccurrencePage)
     def occurrences_page(identity:UUID,response:Response,revision:int|None=Query(None,ge=1),offset:int=Query(0,ge=0,le=1000000),
-        q:str=Query('',max_length=320),period:str=Query('',pattern=r'^$|^(20\d{2}|21\d{2}|2200)-(0[1-9]|1[0-2])$'),v=Depends(views)):
+        q:str=Query('',max_length=320),period:str=Query('',pattern=r'^$|^(20\d{2}|21\d{2}|2200)-(0[1-9]|1[0-2])$'),
+        axis:Literal['window','source','due','start','overlap']='window',v=Depends(views)):
         _guard(v,*READ_ROLES);row=get_version(v,identity,revision,full=False)
         params=dict(site=v.principal.site_id,id=identity,revision=row['revision'],offset=offset,
             q='%'+q.strip().replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%')
         condition=" AND concat(o->>'title',' ',o->>'operation_code') ILIKE :q"
+        if not period and axis!='window':
+            raise HTTPException(422,'Выберите месяц для этой оси отображения.')
         if period:
-            year,month=map(int,period.split('-'));params.update(first=date(year,month,1),last=date(year,month,monthrange(year,month)[1]))
-            condition+=" AND (o->>'earliest_date')::date<=:last AND (o->>'latest_date')::date+CASE WHEN o->>'source_slot'='night' THEN 1 ELSE 0 END>=:first"
+            year,month=map(int,period.split('-'))
+            first,last=date(year,month,1),date(year,month,monthrange(year,month)[1])
+            params.update(first=first,last=last)
+            if axis=='window':
+                condition+=" AND (o->>'earliest_date')::date<=:last AND (o->>'latest_date')::date+CASE WHEN o->>'source_slot'='night' THEN 1 ELSE 0 END>=:first"
+            elif axis in ('source','due'):
+                field='source_date' if axis=='source' else 'latest_date'
+                condition+=f" AND (o->>'{field}')::date BETWEEN :first AND :last"
+            else:
+                timezone_name=v.session.scalar(text("""SELECT source_snapshot#>>'{source,timezone}' FROM planning_draft_versions
+                    WHERE site_id=:site AND draft_id=:id AND revision=:revision"""),params)
+                tz=ZoneInfo(timezone_name)
+                params.update(left=local_time(datetime.combine(first,time.min),tz),right=local_time(
+                    datetime.combine(last+timedelta(days=1),time.min),tz))
+                condition+=""" AND EXISTS(SELECT 1 FROM jsonb_array_elements(d.segments) s
+                    WHERE s->>'occurrence_id'=o->>'occurrence_id' AND (s->>'start_at')::timestamptz<:right AND """
+                condition+=("(s->>'start_at')::timestamptz>=:left)" if axis=='start' else "(s->>'end_at')::timestamptz>:left)")
         body=" FROM planning_draft_versions d,LATERAL jsonb_array_elements(d.occurrences) o WHERE d.site_id=:site AND d.draft_id=:id AND d.revision=:revision"+condition
         rows=v.session.execute(text('SELECT o'+body+" ORDER BY o->>'latest_date',o->>'occurrence_id' LIMIT 25 OFFSET :offset"),params).scalars().all()
         total=v.session.scalar(text('SELECT count(*)'+body),params)
         response.headers['Cache-Control']='private, no-store'
-        return dict(items=rows,total=total)
+        result=dict(items=rows,total=total)
+        if axis=='overlap' and rows:
+            result['placement_minutes']=dict(v.session.execute(text("""SELECT s->>'occurrence_id',
+                sum(extract(epoch FROM least((s->>'end_at')::timestamptz,:right)
+                    - greatest((s->>'start_at')::timestamptz,:left))/60)
+                FROM planning_draft_versions d,LATERAL jsonb_array_elements(d.segments) s
+                WHERE d.site_id=:site AND d.draft_id=:id AND d.revision=:revision
+                  AND s->>'occurrence_id'=ANY(CAST(:ids AS text[]))
+                  AND (s->>'start_at')::timestamptz<:right AND (s->>'end_at')::timestamptz>:left GROUP BY 1
+            """),dict(params,ids=[item['occurrence_id'] for item in rows])).all())
+        return result
 
     @app.get(BASE+'/{identity}/occurrences/{occurrence_id}/segments',response_model=SegmentPage)
     def segment_page(identity:UUID,occurrence_id:UUID,response:Response,revision:int|None=Query(None,ge=1),offset:int=Query(0,ge=0,le=1000000),v=Depends(views)):

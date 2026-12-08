@@ -26,6 +26,8 @@ FREQUENCIES = {'день':'day','неделя':'week','месяц':'month','кв
 def service_values(asset, service):
     pattern = service['pattern'] or {}
     extra = {k: service[k] for k in ('basis','allowed_lead_days','qualification_ids','checklist','measurement_requirements','required_acts')}
+    if "executions_per_day" in service:
+        extra["executions_per_day"]=service["executions_per_day"]
     return [asset, service['code'], service['title'], service['maintenance_type'], pattern.get('frequency'), pattern.get('interval'), pattern.get('anchor_date'), service['valid_from'], service['valid_until'], service['norm_value'], service['norm_unit'], service['crew_size'], service['duration_minutes'], service['instructions'], '\n'.join(c['text'] for c in service['checklist']), service['methodology_ref'], service['binding_id'], service['revision'], json.dumps(pattern, ensure_ascii=False), json.dumps(extra, ensure_ascii=False, default=str)]
 
 
@@ -159,6 +161,8 @@ def preview(v, content):
                 expected = dict(zip(WORK, service_values(asset,current)))
                 if all(row.get(k,'') == (str(value).strip() if value is not None else '') for k,value in expected.items()):
                     action('Работы',number,'unchanged',asset+' · '+code,None); continue
+                if current.get('executions_per_day',1)!=1:
+                    raise ValueError('Редакцию с несколькими выполнениями в сутки изменяйте через настройки ТО.')
             pattern = json.loads(row['Календарь (JSON)']) if row.get('Календарь (JSON)') else dict(frequency=FREQUENCIES.get(row.get('Периодичность'),row.get('Периодичность')),interval=int(row.get('Интервал') or 1),anchor_date=row.get('Опорная дата'),weekend_policy='none')
             # Visible Excel columns take precedence over the advanced round-trip fields.
             if row.get('Периодичность'):pattern['frequency']=FREQUENCIES.get(row['Периодичность'],row['Периодичность'])

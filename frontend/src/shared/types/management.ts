@@ -36,6 +36,7 @@ export type EquipmentInput = Omit<EquipmentRecord, "equipment_id" | "site_id" | 
   data_origin: "customer" | "synthetic_demo"; expected_revision?: number;
 };
 export interface ServiceConfiguration {
+  executions_per_day?: number;
   binding_id?: string; operation_id?: string; revision?: number; rule_version?: number; expected_revision?: number;
   code: string; title: string; instructions: string; maintenance_type: "ТО1" | "ТО2" | "ТО3";
   pattern: CalendarPattern | null; valid_from: string; valid_until: string | null; crew_size: number;

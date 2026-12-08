@@ -8,6 +8,7 @@ from sqlalchemy import text,event
 from app.scheduling.draft_validator import validate
 from app.scheduling.plan_load import project
 from tests.backend.test_draft_plans import pure_case,moment,prepare,save,worker,BASE
+from tests.backend.test_catalog_decisions import decision,write
 from tests.backend.test_portfolio_plans import active_counts
 from tests.backend.test_portfolio_publication import prepared_common
 from tests.backend.test_publication import approve,publishing,PATH
@@ -122,3 +123,51 @@ def test_night_after_full_horizon_preserves_hours_and_partial_calendar_months():
     assert len(result['days'])==367 and len(result['months'])==14
     assert result['months'][-1]['month']=='2028-02'
     assert sum(m['planned_person_hours'] for m in result['months'])==4
+
+
+@pytest.mark.parametrize('day,zone,first,last,norm,start,end,expected',[
+    ('2027-01-31',None,'2027-01-31T20:00:00+05:00','2027-02-01T04:00:00+05:00',
+     '1.50','2027-01-31T23:30','2027-02-01T01:00',{'2027-01':30,'2027-02':60}),
+    ('2027-03-27','Europe/Berlin','2027-03-27T20:00:00+01:00','2027-03-28T04:00:00+02:00',
+     '1.00','2027-03-28T01:30','2027-03-28T03:30',{'2027-03':60,'2027-04':0}),
+])
+def test_draft_months_distinguish_night_start_and_actual_intersection(managed,day,zone,first,last,norm,start,end,expected):
+    engine,_,_,_,ids=managed
+    if zone:
+        with engine.begin() as conn:
+            conn.execute(text('UPDATE sites SET timezone=:zone WHERE site_id=:site'),dict(ids,zone=zone))
+    admin,asset,catalog,_,_,request=prepare(managed)
+    row=admin.get(f'/api/v1/maintenance/catalog-imports/{catalog}/operations?q=0161').json()['items'][0]['row']
+    prepared=decision([asset['equipment_id']],interpretation='FIXED_EXECUTION',frequency_kind='daily_events',
+        frequency_interval=2,mark_slots='day_night',crew_size=1,norm_value=norm,qualifications_confirmed=True,
+        calendar_pattern=dict(frequency='day',anchor_date=day,weekend_policy='none'),
+        qualification_note='TEST: подтверждена бригада из одного человека')
+    assert write(admin.chief,catalog,row,prepared,confirm=True).status_code==200
+    person=worker(managed,'TEST: night fixture',starts_at=first,ends_at=last)
+    command=dict(request,starts_on=day,ends_on=day,row_numbers=[row],expansion='confirmed_rule',
+        policy=dict(request['policy'],day_start_minute=480,night_start_minute=1200))
+    ready=admin.post(BASE+'/preview',json=command).json()
+    assert ready['can_save'],ready['issues']
+    record,_,preview=save(admin,command)
+    root=next(item for item in preview['items'] if item['source_slot']=='night')['occurrence_id']
+    path=f"{BASE}/{record['draft_id']}"
+    segment=admin.get(f'{path}/occurrences/{root}/segments?revision=1').json()['items'][0]
+    before=active_counts(engine)
+    placed=admin.post(path+'/placements',json=dict(expected_revision=1,segment_id=segment['segment_id'],
+        start_local=start,end_local=end,worker_ids=[person],reason='TEST: ночное размещение'))
+    assert placed.status_code==200,placed.text
+
+    def month(axis,period,revision=2):
+        response=admin.get(path+'/occurrences',params=dict(revision=revision,period=period,axis=axis))
+        assert response.status_code==200,response.text
+        return response.json()
+
+    source_month=day[:7]
+    assert month('source',source_month)['total']==2
+    assert month('overlap',source_month,revision=1)['items']==[]
+    for period,minutes in expected.items():
+        assert [x['occurrence_id'] for x in month('start',period)['items']]==([root] if period==start[:7] else [])
+        found=month('overlap',period)
+        assert [item['occurrence_id'] for item in found['items']]==([root] if minutes else [])
+        assert Decimal(found.get('placement_minutes',{}).get(root,0))==minutes
+    assert active_counts(engine)==before

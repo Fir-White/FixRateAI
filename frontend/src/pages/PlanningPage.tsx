@@ -125,7 +125,7 @@ export function PlanningPage() {
         <CatalogImports mayImport={mayImport} mayConfirm={mayApprove} mayPlan={mayEditPlan} siteName={profile?.siteName}
           timezone={profile?.timezone} workspace={workspace} onOpenWorkbook={openWorkbook} openWorkbookId={opening}/>
       </>}
-      {(activeMode==='requirements'||visited.has('requirements'))&&<div hidden={activeMode!=='requirements'} inert={activeMode!=='requirements'}><RequirementsPanel mayApprove={mayApprove} mayEdit={mayEditPlan} workspace={portfolioWorkspace}
+      {(activeMode==='requirements'||visited.has('requirements'))&&<div hidden={activeMode!=='requirements'} inert={activeMode!=='requirements'}><RequirementsPanel mayApprove={mayApprove} mayEdit={mayEditPlan} maySources={mayEditWorkbooks} workspace={portfolioWorkspace}
         timezone={profile?.timezone??'UTC'} catalogId={params.get('requirements_catalog')??''}
         initialStart={params.get('requirements_start')??undefined} initialEnd={params.get('requirements_end')??undefined}
         mayConfigure={canOpenSection(profile?.role,'service_settings')} mayViewTasks={canOpenSection(profile?.role,'tasks')}

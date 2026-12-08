@@ -135,9 +135,11 @@ def _operation_payload(v, operation, rule=None) -> dict:
 
 
 def _calendar_response(v, year: int, month: int) -> dict:
-    from app.integration.calendar import preview_calendar
+    from app.integration.calendar import preview_calendar,refuse_legacy_slots
 
-    preview = preview_calendar(v, year, month)
+    preview = preview_calendar(v, year, month, normative_slots=True)
+    for diagnostic in preview["diagnostics"]:
+        refuse_legacy_slots(diagnostic["code"])
     items = []
     for item in preview["items"]:
         binding = v.one("rule_equipment", binding_id=UUID(item["bindingId"]))
@@ -147,9 +149,10 @@ def _calendar_response(v, year: int, month: int) -> dict:
         occurrence_date = date.fromisoformat(item["occurrenceDate"])
         planned = []
         for entry in v.rows("schedule_entries", binding_id=binding.binding_id):
-            if entry.planned_date == occurrence_date:
+            if (entry.source_occurrence_id==UUID(item["id"]) if "executionSlot" in item else
+                entry.planned_date == occurrence_date and entry.execution_slot == 1):
                 planned.extend(v.rows("work_orders", schedule_entry_id=entry.schedule_entry_id))
-        status = "planned"
+        status = "draft" if "executionSlot" in item and not planned else "planned"
         if planned and planned[0].status == "completed":
             status = "fulfilled"
         elif planned and planned[0].status == "cancelled":
@@ -166,6 +169,8 @@ def _calendar_response(v, year: int, month: int) -> dict:
                 "equipment_id": binding.equipment_id,
                 "operation_version_id": rule.maintenance_rule_id,
                 "occurrence_date": occurrence_date,
+                **(dict(execution_slot=item['executionSlot'],source_date=date.fromisoformat(item['sourceDate']))
+                   if 'executionSlot' in item else {}),
                 "maintenance_type": typ.name,
                 "recurrence": rule.source_text,
                 "crew_size": rule.required_people,

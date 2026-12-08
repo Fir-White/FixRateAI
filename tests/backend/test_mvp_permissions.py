@@ -51,20 +51,26 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "propose_workbook_instruction", "download_operation_xlsx", "propose_workbook_operation",
             "preview_task_instruction_change", "propose_task_instruction_change",
             "preview_started_instruction_change", "propose_started_instruction_change",
+            "preview_workbook_replacement", "find_workbook_row_links", "preview_workbook_row_links",
+            "propose_workbook_row_links", "inspect_workbook_norm", "propose_workbook_norm_decision",
         }
         assert chief_api - engineer_api == {
             "workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
+            "workbook_from_registry", "workbook_cells_save", "workbook_type", "workbook_delete",
             "workbook_issued_orders", "workbook_order_rows", "workbook_order_preview", "workbook_order_apply",
             "instruction_xlsx_export", "workbook_instruction_preview", "workbook_instruction_apply",
             "operation_xlsx_export", "workbook_operation_preview", "workbook_operation_apply",
             "task_instruction_change_preview", "task_instruction_change_confirm",
             "started_instruction_preview", "started_instruction_propose",
+            "workbook_replacement_preview", "workbook_row_links", "workbook_row_links_preview",
+            "workbook_row_links_save", "workbook_norm_review", "workbook_norm_decide",
+            "portfolio_workbook_evidence",
         }
         assert engineer_native <= chief_native and engineer_api <= chief_api
-        assert {"find_source_workbooks", "download_source_workbook"} <= engineer_native
+        assert {"find_source_workbooks", "download_source_workbook", "compare_workbook_versions"} <= engineer_native
         assert {
             "order_table_apply", "report_review", "task_assign",
-            "workbooks_list", "workbook_versions", "workbook_version", "workbook_download",
+            "workbooks_list", "workbook_versions", "workbook_version", "workbook_version_diff", "workbook_download",
         } <= engineer_api
         assert not ({"late_authorize", "publication_approve", "staff_edit"} & set(scopes[0].registry))
         xlsx = f"{API}/equipment/{uuid4()}/service-configurations/{uuid4()}/xlsx"

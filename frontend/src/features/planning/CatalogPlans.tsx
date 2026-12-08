@@ -1,5 +1,5 @@
 import { lazy,Suspense,useDeferredValue,useRef,useState } from 'react';
-import { draftPlansApi as api,type DraftRecord,type GenerationInput,type GenerationPreview,type PlanValidation,type WorkOccurrence,type WorkSegment } from '@/shared/api/draftPlans';
+import { draftPlansApi as api,type DraftMonthAxis,type DraftRecord,type GenerationInput,type GenerationPreview,type PlanValidation,type WorkOccurrence,type WorkSegment } from '@/shared/api/draftPlans';
 import { catalogImportsApi } from '@/shared/api/catalogImports';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
 import { todayAt,formatDate,formatDateTime,formatPersonHours } from '@/shared/lib/format';
@@ -88,10 +88,14 @@ function CreateDraft({id,timezone,onSaved}:{id:string;timezone:string;onSaved:(r
 export function SavedPlan({record,timezone,mayEdit,mayApprove,onPickVersion,onSaved,workspace}:{record:DraftRecord;timezone:string;mayEdit:boolean;mayApprove:boolean;onPickVersion:(r:DraftRecord)=>void;onSaved:(r:DraftRecord)=>void;workspace?:CatalogWorkspace}) {
   const [undoOpen,setUndoOpen]=useState(false),[undoVisited,setUndoVisited]=useState(false),[loadVisited,setLoadVisited]=useState(false);
   const [period,setPeriod]=useState(''),[search,setSearch]=useState(''),[offset,setOffset]=useState(0),[root,setRoot]=useState<string|null>(null),[history,setHistory]=useState(false);
+  const [axis,setAxis]=useState<DraftMonthAxis>('window');
   const [validation,setValidation]=useState<PlanValidation|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const needle=useDeferredValue(search);
   const overview=useApiQuery(()=>api.overview(record.draft_id,record.revision),[record.draft_id,record.revision],undefined,`draft-overview:${record.draft_id}:${record.revision}`);
-  const rows=useApiQuery(()=>api.occurrences(record.draft_id,record.revision,offset,needle,period),[record.draft_id,record.revision,offset,needle,period],undefined,`draft-occurrences:${JSON.stringify([record.draft_id,record.revision,offset,needle,period])}`);
+  const activeAxis=period?axis:'window';
+  const rows=useApiQuery(()=>api.occurrences(record.draft_id,record.revision,offset,needle,period,activeAxis),
+    [record.draft_id,record.revision,offset,needle,period,activeAxis],undefined,
+    `draft-occurrences:${JSON.stringify([record.draft_id,record.revision,offset,needle,period,activeAxis])}`);
   const work=<>
     <PlanPolicyPanel record={record} mayEdit={mayEdit} timezone={timezone} onSaved={onSaved}/>
     {overview.status==='loading'&&<LoadingState/>}{overview.status==='error'&&<ErrorState description={overview.error}/>}
@@ -100,8 +104,14 @@ export function SavedPlan({record,timezone,mayEdit,mayApprove,onPickVersion,onSa
     </>}
     <Button variant="secondary" disabled={busy} onClick={async()=>{setBusy(true);setError('');try{setValidation(await api.validate(record.draft_id,record.revision));}catch(e){setError(failure(e));}finally{setBusy(false);}}}>{busy?'Проверка…':'Проверить по текущим данным'}</Button>{error&&<p role="alert">{error}</p>}
     <label className="block"><FieldCaption>Поиск работ версии</FieldCaption><Input aria-label="Поиск работ версии" value={search} onChange={e=>{setSearch(e.target.value);setOffset(0);}}/></label>
+    {period&&<label className="block"><FieldCaption>Что относится к месяцу</FieldCaption>
+      <Select aria-label="Что относится к месяцу" value={axis} onChange={e=>{setAxis(e.target.value as DraftMonthAxis);setOffset(0);}}>
+        <option value="window">Допустимое окно</option><option value="source">Исходная дата</option><option value="due">Крайний срок</option>
+        <option value="start">Начало размещения</option><option value="overlap">Пересечение размещения с месяцем</option>
+      </Select></label>}
     {rows.status==='loading'&&<LoadingState/>}{rows.status==='error'&&<ErrorState description={rows.error}/>}
-    {rows.status==='success'&&<><ul className="space-y-3" aria-label="Работы версии плана">{rows.data.items.map(item=><li className="rounded-xl border border-line p-4" key={item.occurrence_id}><Button variant="ghost" onClick={()=>setRoot(item.occurrence_id)}>{item.operation_code} · {item.title}</Button><p className="mt-2 text-sm">{item.maintenance_type} · {formatDate(item.earliest_date)} — {formatDate(item.latest_date)} · <span className="whitespace-nowrap">{formatPersonHours(item.total_person_hours)} чел.-ч</span> · бригада {item.crew_size}</p><p className="text-xs text-muted">{item.source_kind==='regulation'?'Действующий регламент':`Строка ${item.source_row}, решение v${item.decision_revision}`} · {item.source_slot==='day'?'Дневное событие':item.source_slot==='night'?'Ночное событие':'В пределах допустимых дат'}</p></li>)}</ul>{!rows.data.total&&<p>В этом представлении работ нет.</p>}<PlanningPages offset={offset} total={rows.data.total} onPage={setOffset}/></>}
+    {rows.status==='success'&&<><ul className="space-y-3" aria-label="Работы версии плана">{rows.data.items.map(item=><li className="rounded-xl border border-line p-4" key={item.occurrence_id}><Button variant="ghost" onClick={()=>setRoot(item.occurrence_id)}>{item.operation_code} · {item.title}</Button><p className="mt-2 text-sm">{item.maintenance_type} · {formatDate(item.earliest_date)} — {formatDate(item.latest_date)} · <span className="whitespace-nowrap">{formatPersonHours(item.total_person_hours)} чел.-ч</span> · бригада {item.crew_size}</p><p className="text-xs text-muted">{item.source_kind==='regulation'?'Действующий регламент':`Строка ${item.source_row}, решение v${item.decision_revision}`} · {item.source_slot==='day'?'Дневное событие':item.source_slot==='night'?'Ночное событие':'В пределах допустимых дат'}</p>
+      {rows.data.placement_minutes?.[item.occurrence_id]&&<p className="text-sm">В выбранном месяце: {Number(rows.data.placement_minutes[item.occurrence_id]).toLocaleString('ru-RU',{maximumFractionDigits:2})} мин. размещённых сегментов</p>}</li>)}</ul>{!rows.data.total&&<p>В этом представлении работ нет.</p>}<PlanningPages offset={offset} total={rows.data.total} onPage={setOffset}/></>}
     {workspace&&<div className="journey-footer"><span className="text-sm text-muted">Проверьте состав и перейдите к распределению дат и бригад.</span><Button onClick={()=>workspace.selectPlanView('schedule')}>Распределить работы →</Button></div>}
   </>;
   const optimization=<Suspense fallback={<LoadingState/>}><OptimizationPanel simple={!!workspace} record={record} timezone={timezone} mayEdit={mayEdit} onSaved={onSaved}/>{workspace&&<div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('work')}>← Состав работ</Button><Button onClick={()=>workspace.selectPlanView('load')}>Проверить нагрузку →</Button></div>}</Suspense>;

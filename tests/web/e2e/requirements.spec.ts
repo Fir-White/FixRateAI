@@ -28,6 +28,12 @@ for(const width of [1440,390,320])test.describe(`Requirements at ${width}px`,()=
       await expect(result.getByText('Известная трудоёмкость',{exact:true}).locator('..')).toContainText('5 чел.-ч');
       await expect(result).toContainText('вне выбранного состава: 216');
       await expect(result.getByRole('region',{name:'Что нужно уточнить для расчёта'})).toHaveCount(0);
+      const sourceMonth=result.getByRole('combobox',{name:'Месяц исходной даты'});
+      await sourceMonth.selectOption(scenario.ruleDay.slice(0,7));
+      await expect(result.getByRole('list',{name:'Работы общего состава'}).getByRole('listitem')).toHaveCount(1);
+      await expect(result.getByText('Обязательных работ',{exact:true}).locator('..')).toContainText('2');
+      await sourceMonth.selectOption('');
+      await expect(result.getByRole('list',{name:'Работы общего состава'}).getByRole('listitem')).toHaveCount(2);
       const search=result.getByLabel('Поиск обязательных работ');
       await search.pressSequentially('TEST approved',{delay:15});
       await expect(result.getByRole('list',{name:'Работы общего состава'}).getByRole('listitem')).toHaveCount(1);

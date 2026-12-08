@@ -1980,6 +1980,13 @@
           "default": null,
           "title": "Source Date"
         },
+        "execution_slot": {
+          "default": 1,
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Execution Slot",
+          "type": "integer"
+        },
         "occurrence_date": {
           "format": "date",
           "title": "Occurrence Date",
@@ -2231,6 +2238,14 @@
           ],
           "title": "Weekend Policy",
           "type": "string"
+        },
+        "executions_per_day": {
+          "default": 1,
+          "description": "More than one requires a fixed daily calendar with no transfers or lead time (server validation).",
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Executions Per Day",
+          "type": "integer"
         }
       },
       "required": [

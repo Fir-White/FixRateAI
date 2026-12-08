@@ -330,6 +330,20 @@
           "title": "Source Slot",
           "type": "string"
         },
+        "execution_slot": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution Slot"
+        },
         "earliest_date": {
           "format": "date",
           "title": "Earliest Date",
@@ -544,6 +558,14 @@
           "title": "Months",
           "type": "array"
         },
+        "source_months": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Source Months",
+          "type": "array"
+        },
         "items": {
           "items": {
             "$ref": "#/$defs/Requirement"
@@ -581,6 +603,7 @@
         "source_sha256",
         "summary",
         "months",
+        "source_months",
         "items",
         "total",
         "issues",
@@ -658,6 +681,32 @@
           ],
           "title": "State",
           "type": "string"
+        },
+        "source_month": {
+          "anyOf": [
+            {
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Month"
+        },
+        "expected_source_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Source Sha256"
         }
       },
       "required": [

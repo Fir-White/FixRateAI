@@ -85,7 +85,9 @@ def workload_preview(v, year, month, capacity):
                 data_origin=row['dataOrigin'], **facts)
     workbook_entries = {entry.schedule_entry_id: entry for entry in saved_entries
                         if first <= entry.planned_date <= last and entry.schedule_entry_id not in used_entries
-                        and entry.rule_snapshot.get('workbook_schedule') and entry.schedule_entry_id in orders}
+                         and (entry.rule_snapshot.get('workbook_schedule') or
+                              (entry.rule_snapshot.get('occurrence') or {}).get('execution_slot') is not None)
+                         and entry.schedule_entry_id in orders}
     if workbook_entries:
         equipment_names = dict(v.session.execute(text("""
             SELECT s.schedule_entry_id,e.name FROM schedule_entries s

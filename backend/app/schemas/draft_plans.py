@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, AwareDatetime, model_validator, model_serializer
+from app.schemas.maintenance import ExecutionSlot
 
 class Model(BaseModel):
     model_config=ConfigDict(extra='forbid',str_strip_whitespace=True)
@@ -126,6 +127,7 @@ class WorkOccurrence(Model):
     source_cells: list[str]
     source_date: date
     source_slot: Literal['whole_day','day','night']
+    execution_slot: ExecutionSlot | None = Field(default=None,exclude_if=lambda value:value is None)
     date_basis: Literal['source_january','confirmed_rule','regulation_rule','accepted_history'] = 'source_january'
     source_kind: Literal['catalog','regulation'] = 'catalog'
     binding_id: UUID | None = None
@@ -154,7 +156,7 @@ class WorkOccurrence(Model):
     @model_validator(mode='after')
     def lineage(self):
         if self.source_kind=='catalog':
-            if self.import_id is None or self.source_row is None or self.decision_revision is None or any((self.binding_id,self.rule_id,self.regulation_id)):
+            if self.import_id is None or self.source_row is None or self.decision_revision is None or any((self.binding_id,self.rule_id,self.regulation_id,self.execution_slot)):
                 raise ValueError('Каталожная работа должна ссылаться на строку исходного Excel')
         elif self.import_id is not None or self.source_row is not None or self.decision_revision is not None or not all((self.binding_id,self.rule_id,self.regulation_id,self.minimum_duration_minutes)):
             raise ValueError('Регламентная работа должна ссылаться на реальные привязку/правило/редакцию и подтверждённую длительность')
@@ -308,6 +310,7 @@ class DraftList(Model):
 class OccurrencePage(Model):
     items: list[WorkOccurrence]
     total: int
+    placement_minutes: dict[str,Decimal] = Field(default_factory=dict,exclude_if=lambda value:not value)
 
 class SegmentPage(Model):
     occurrence: WorkOccurrence

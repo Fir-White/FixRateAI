@@ -40,11 +40,11 @@ def _source(extra=0):
     return stream.getvalue()
 
 
-def _choice(workbook_site, checked_on):
+def _choice(workbook_site, checked_on, **rule):
     engine, _, admin, _, ids = workbook_site
     asset = equipment(admin, ids)
     result = admin.chief.post(f"{PREFIX}/equipment/{asset['equipment_id']}/service-configurations",
-                              json=config(checked_on))
+                               json=config(checked_on, **rule))
     assert result.status_code == 201, result.text
     with engine.connect() as conn:
         row = conn.execute(text("""

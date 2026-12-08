@@ -7,6 +7,7 @@ from app.schemas.optimization import (StartOptimization,OptimizationRun,Optimiza
 from app.schemas.draft_plans import DraftRecord,GenerationInput,WorkOccurrence,WorkSegment
 from app.scheduling.draft_validator import digest
 from app.schemas.portfolio import planning_input
+from app.security.permissions import permits
 from .draft_plans import BASE,EDIT_ROLES,get_version,source_snapshot,clean,checked,persist,metadata,_lock_catalog
 from .catalog_imports import READ_ROLES
 from .management import _guard,_edit,_audit
@@ -23,6 +24,29 @@ def get_run(v,identity,*,full=False,lock=False):
 
 
 def public(row): return {key:row.get(key) for key in (*PUBLIC.split(','),'result')}
+
+
+def _placement_context(v,roots,params):
+    records={row['id']:dict(source_date=row['source_date'],earliest_date=row['earliest_date'],due_date=row['due_date'],
+                            published=[],workbook_evidence=[]) for row in roots}
+    if not records:
+        return records
+    if permits(v.principal.role,'edit_source_workbook'):
+        evidence=v.session.execute(text("""SELECT f FROM planning_draft_versions d,
+            LATERAL jsonb_array_elements(d.source_snapshot->'workbook_evidence') f
+            WHERE d.site_id=:site AND d.draft_id=:draft AND d.revision=:revision
+              AND f->>'requirement_id'=ANY(CAST(:ids AS text[]))"""),params).scalars()
+        for item in evidence:
+            records[item['requirement_id']]['workbook_evidence'].append(item)
+    published=v.session.execute(text("""SELECT t.occurrence_id,w.work_order_id AS task_id,w.status,p.revision,
+               w.planned_start_at AS start_at,w.planned_end_at AS end_at
+        FROM published_catalog_tasks t JOIN draft_publications p USING(site_id,publication_id)
+        JOIN work_orders w ON w.site_id=t.site_id AND w.work_order_id=t.work_order_id
+        WHERE t.site_id=:site AND p.draft_id=:draft AND t.occurrence_id=ANY(CAST(:ids AS uuid[]))
+        ORDER BY p.revision,w.planned_start_at,w.work_order_id"""),params).mappings()
+    for row in published:
+        records[str(row['occurrence_id'])]['published'].append({k:val for k,val in row.items() if k!='occurrence_id'})
+    return records
 
 
 def register_routes(app,views):
@@ -48,7 +72,11 @@ def register_routes(app,views):
             if duplicate: raise HTTPException(409,'Расчёт этого черновика уже выполняется')
             occurrences=[WorkOccurrence.model_validate(o) for o in row['occurrences']];segments=[WorkSegment.model_validate(s) for s in row['segments']]
             report,facts=checked(v,snapshot,occurrences,segments,capture=True)
-            payload=dict(source_snapshot=snapshot,occurrences=row['occurrences'],segments=row['segments'],resources=facts,options=command.options.model_dump(mode='json'),resource_sha256=report.resource_sha256)
+            calculation_source=snapshot
+            if 'workbook_evidence' in snapshot:
+                calculation_source={key:value for key,value in snapshot.items() if key!='workbook_evidence'}
+                calculation_source['input']={key:value for key,value in snapshot['input'].items() if key!='workbook_evidence'}
+            payload=dict(source_snapshot=calculation_source,occurrences=row['occurrences'],segments=row['segments'],resources=facts,options=command.options.model_dump(mode='json'),resource_sha256=report.resource_sha256)
             serialized=json.dumps(payload,default=str)
             if len(serialized.encode())>24*1024*1024: raise HTTPException(422,'Снимок слишком велик: сократите горизонт или состав сценария')
             v.session.execute(text('SELECT pg_advisory_xact_lock(:key)'),dict(key=268413094625719))
@@ -91,7 +119,8 @@ def register_routes(app,views):
         response.headers['Cache-Control']='private, no-store';return result
 
     @app.get(path+'/placements',response_model=OptimizationPlacements)
-    def placements(run_id:UUID,response:Response,kind:str=Query(...,pattern='^(baseline|optimized)$'),offset:int=Query(0,ge=0,le=1000000),v=Depends(views)):
+    def placements(run_id:UUID,response:Response,kind:str=Query(...,pattern='^(baseline|optimized)$'),offset:int=Query(0,ge=0,le=1000000),
+                   compare:bool=False,v=Depends(views)):
         _guard(v,*READ_ROLES);run=get_run(v,run_id)
         params=dict(site=v.principal.site_id,id=run_id,offset=offset)
         # Column name is constrained by the enum above; all values remain bound.
@@ -102,11 +131,17 @@ def register_routes(app,views):
         labels={str(r['user_id']):r['full_name'] for r in v.session.execute(text('''SELECT u.user_id,u.full_name FROM users u JOIN site_memberships m USING(user_id)
             WHERE m.site_id=:site AND u.user_id=ANY(CAST(:ids AS uuid[]))'''),dict(site=v.principal.site_id,ids=list(ids))).mappings()}
         root_ids=list({s['occurrence_id'] for s in rows})
-        roots=v.session.execute(text('''SELECT s->>'occurrence_id' AS id,(s->>'operation_code')||' · '||(s->>'title') AS label
+        root_params=dict(site=v.principal.site_id,draft=run['draft_id'],revision=run['base_revision'],ids=root_ids)
+        roots=v.session.execute(text('''SELECT s->>'occurrence_id' AS id,(s->>'operation_code')||' · '||(s->>'title') AS label,
+            s->>'source_date' AS source_date,s->>'earliest_date' AS earliest_date,s->>'latest_date' AS due_date
             FROM planning_draft_versions r,LATERAL jsonb_array_elements(r.occurrences) s
             WHERE r.site_id=:site AND r.draft_id=:draft AND r.revision=:revision
-              AND s->>'occurrence_id'=ANY(CAST(:ids AS text[]))'''),dict(site=v.principal.site_id,draft=run['draft_id'],revision=run['base_revision'],ids=root_ids)).mappings()
-        response.headers['Cache-Control']='private, no-store';return dict(items=rows,total=total,worker_labels=labels,occurrence_labels={r['id']:r['label'] for r in roots})
+              AND s->>'occurrence_id'=ANY(CAST(:ids AS text[]))'''),root_params).mappings().all()
+        response.headers['Cache-Control']='private, no-store'
+        output=dict(items=rows,total=total,worker_labels=labels,occurrence_labels={r['id']:r['label'] for r in roots})
+        if compare:
+            output['comparison']=_placement_context(v,roots,root_params)
+        return output
 
     @app.post(path+'/apply',response_model=DraftRecord)
     def apply(run_id:UUID,command:ApplyOptimization,response:Response,v=Depends(views)):

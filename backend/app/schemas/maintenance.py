@@ -14,6 +14,7 @@ Hours = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=3)]
 Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Text = Annotated[str, Field(min_length=1)]
 Origin = Literal["customer", "synthetic_demo"]
+ExecutionSlot = Annotated[int, Field(strict=True, ge=1, le=64)]
 
 
 class Value(BaseModel):
@@ -154,6 +155,8 @@ class RecurrenceRule(Contract):
     source_ref: Text
     pattern: CalendarPattern | None = Field(default=None, exclude_if=lambda value: value is None)
     weekend_policy: Literal["none", "next_workday"] = "none"
+    executions_per_day: ExecutionSlot = Field(default=1, exclude_if=lambda value: value == 1,
+        description="More than one requires a fixed daily calendar with no transfers or lead time (server validation).")
 
     @model_validator(mode="after")
     def confirmed_rule_is_explicit(self):
@@ -161,6 +164,14 @@ class RecurrenceRule(Contract):
             raise ValueError("duplicate recurrence date")
         if self.explicit_dates != sorted(self.explicit_dates):
             raise ValueError("explicit dates must be sorted")
+        if self.executions_per_day > 1:
+            fixed_interval = (self.kind == "calendar_interval" and self.basis == "fixed_calendar"
+                              and self.calendar_unit == "day" and self.interval == 1 and self.anchor_date is not None)
+            daily_pattern = (self.kind == "calendar_pattern" and self.pattern is not None
+                             and self.pattern.frequency == "day" and self.pattern.interval == 1
+                             and self.pattern.weekend_policy == "none")
+            if not (fixed_interval or daily_pattern) or self.weekend_policy != "none" or self.allowed_lead_days:
+                raise ValueError("execution slots require a fixed daily calendar without transfers or lead time")
         if not self.confirmed:
             return self
         if self.kind == "calendar_pattern":
@@ -328,6 +339,7 @@ class PlanOccurrence(Value):
     rule_version_id: UUID
     operation_version_id: UUID
     source_date: date | None = None
+    execution_slot: ExecutionSlot = Field(default=1, exclude_if=lambda value: value == 1)
     occurrence_date: date
     earliest_date: date | None
     mandatory_due_date: date | None

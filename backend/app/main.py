@@ -455,15 +455,17 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     @app.post("/api/v1/maintenance_jobs", status_code=201, response_model=MaintenanceJobResponse, operation_id="maintenance_jobs_create")
     @app.post(prefix + "/jobs", status_code=201, response_model=MaintenanceJobResponse)
     def maintenance_job_create(command: MaintenanceJobCreate, v=Depends(views)):
+        from app.integration.management import _edit
         require_role(v.principal, "admin", "dispatcher")
-        order = create_job(
-            v,
-            command.schedule_entry_id,
-            command.equipment_id,
-            command.maintenance_rule_id,
-            command.planned_start_at,
-        )
-        return _job_payload(v, order)
+        with _edit(v,roles=("admin","dispatcher")):
+            order = create_job(
+                v,
+                command.schedule_entry_id,
+                command.equipment_id,
+                command.maintenance_rule_id,
+                command.planned_start_at,
+            )
+            return _job_payload(v, order)
 
     @app.get("/api/v1/maintenance_jobs/{job_id}", response_model=MaintenanceJobResponse, operation_id="maintenance_jobs_read")
     @app.get(prefix + "/jobs/{job_id}", response_model=MaintenanceJobResponse)

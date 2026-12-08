@@ -18,6 +18,8 @@ from .draft_plans import BASE,EDIT_ROLES,get_version,source_snapshot,clean,check
 from .catalog_imports import READ_ROLES
 from .management import _guard,_edit,_audit
 from .assignments import _lock
+from .assignment import local_time
+from .calendar import _execution_slots
 from .photo_evidence import photo_policy_field
 
 PATH='/api/v1/maintenance/publication-proposals'
@@ -196,8 +198,9 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
     binding_ids={r.binding_id for r in roots if r.source_kind=='regulation'}
     actual_rules={r.maintenance_rule_id:r for r in v.session.scalars(select(rule_cls).where(rule_cls.site_id==site,rule_cls.maintenance_rule_id.in_(rule_ids)))}
     actual_bindings={r.binding_id:r for r in v.session.scalars(select(binding_cls).where(binding_cls.site_id==site,binding_cls.binding_id.in_(binding_ids)))}
-    sequence={(r['schedule_plan_id'],r['binding_id'],r['planned_date']):r['sequence_no'] for r in v.session.execute(text('''SELECT schedule_plan_id,binding_id,planned_date,max(sequence_no) AS sequence_no
-        FROM schedule_entries WHERE site_id=:site AND binding_id=ANY(CAST(:ids AS uuid[])) GROUP BY schedule_plan_id,binding_id,planned_date'''),dict(site=site,ids=list(binding_ids))).mappings()} if binding_ids else {}
+    sequence={(r['schedule_plan_id'],r['maintenance_rule_id'],r['planned_date']):r['sequence_no'] for r in v.session.execute(text('''SELECT schedule_plan_id,maintenance_rule_id,planned_date,max(sequence_no) AS sequence_no
+        FROM schedule_entries WHERE site_id=:site AND maintenance_rule_id=ANY(CAST(:ids AS uuid[]))
+        GROUP BY schedule_plan_id,maintenance_rule_id,planned_date'''),dict(site=site,ids=list(rule_ids))).mappings()} if rule_ids else {}
     for item in proposal['items']:
         root=by_root[item['occurrence_id']];profile=item['execution'];a=datetime.fromisoformat(item['start_at']);b=datetime.fromisoformat(item['end_at'])
         local=a.astimezone(tz);period=(local.year,local.month);assets=[source['equipment'][i] for i in item['equipment_ids']]
@@ -220,6 +223,9 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
         duration=int((b-a).total_seconds()/60)
         if root.source_kind=='regulation':
             rule=actual_rules[root.rule_id];bindings=[actual_bindings[root.binding_id]]
+            slots,slot_issue=_execution_slots(rule)
+            if slot_issue or (slots>1 and (root.execution_slot is None or root.execution_slot>slots)) or (slots==1 and (root.execution_slot or 1)>1):
+                raise HTTPException(409,'Кратность обязательства не совпадает с утверждённым регламентом. Пересчитайте состав.')
             namespace='regulation:'+str(root.regulation_id)
             checks=[dict(id=identity,text=c['text'],answerKind=c['answer_kind'],unit=c['unit'],required=c['required'],
                  visualVerifiability=c['visual_verifiability'],photoRequired=c['photo_required'],
@@ -253,13 +259,18 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
             for asset in assets:bindings.append(v.repo.add('rule_equipment',site_id=site,system_id=system,maintenance_rule_id=rule.maintenance_rule_id,
                 equipment_id=UUID(asset['equipment_id']),valid_from=root.earliest_date,valid_to=root.latest_date+timedelta(days=root.source_slot=='night')))
             for skill in root.qualification_ids:v.repo.add('rule_required_skills',site_id=site,maintenance_rule_id=rule.maintenance_rule_id,skill_id=skill,minimum_holders=root.crew_size)
-        deadline=max(w.end_at for w in root.allowed_intervals);due=(deadline.astimezone(tz)-timedelta(microseconds=1)).date()
+        if root.source_kind=='regulation':
+            due=root.latest_date
+            deadline=local_time(datetime.combine(due+timedelta(days=1),time.min),tz)
+        else:
+            deadline=max(w.end_at for w in root.allowed_intervals);due=(deadline.astimezone(tz)-timedelta(microseconds=1)).date()
         task_id=tasks_by_segment[item['segment_ids'][0]]
-        sequence_key=(plans[period].schedule_plan_id,bindings[0].binding_id,local.date())
+        sequence_key=(plans[period].schedule_plan_id,rule.maintenance_rule_id,local.date())
         sequence[sequence_key]=sequence.get(sequence_key,0)+1
         entry=v.repo.add('schedule_entries',site_id=site,system_id=system,schedule_plan_id=plans[period].schedule_plan_id,
             maintenance_rule_id=rule.maintenance_rule_id,binding_id=bindings[0].binding_id,planned_date=local.date(),planned_at=a,
-            source_date=root.source_date,source_occurrence_id=root.occurrence_id if root.source_kind=='regulation' else UUID(item['item_id']),earliest_date=root.earliest_date,sequence_no=sequence[sequence_key],
+             source_date=root.source_date,source_occurrence_id=root.occurrence_id if root.source_kind=='regulation' else UUID(item['item_id']),earliest_date=root.earliest_date,sequence_no=sequence[sequence_key],
+             execution_slot=root.execution_slot or 1,
             regulatory_deadline_on=due,regulatory_deadline_at=deadline,rule_snapshot=dict(operation=dict(code=root.operation_code,title=root.title,maintenance_type=root.maintenance_type),
                 occurrence=root.model_dump(mode='json'),catalog_publication_id=str(publication_id),segment_ids=item['segment_ids']))
         deps=sorted({str(tasks_by_segment[str(d)]) for sid in item['segment_ids'] for d in by_segment[sid].depends_on_segment_ids
@@ -272,7 +283,8 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
                 engineer_note=profile['engineer_note'],safety_notes=profile['safety_notes'],operation_namespace=namespace,
                 catalog_publication_id=str(publication_id),catalog_proposal_id=str(proposal['proposal_id']),source_sha256=root.source_sha256,
                 source_row=root.source_row,source_cells=root.source_cells,source_date=str(root.source_date),earliest_date=str(root.earliest_date),
-                source_occurrence_id=str(root.occurrence_id),segment_ids=item['segment_ids'],depends_on_task_ids=deps,checklist=checks,
+                 source_occurrence_id=str(root.occurrence_id),segment_ids=item['segment_ids'],depends_on_task_ids=deps,checklist=checks,
+                 **(dict(execution_slot=root.execution_slot) if root.execution_slot is not None else {}),
                 qualification_ids=list(map(str,root.qualification_ids)),norm_unit='person_hour',planning_duration_minutes=duration,
                 duration_basis='approved:catalog-segments',**(dict(publication_source_kind='regulation',binding_id=str(root.binding_id),rule_id=str(root.rule_id),regulation_id=str(root.regulation_id),
                     measurement_requirements=profile['measurement_requirements'],required_acts=profile['required_acts']) if root.source_kind=='regulation' else {}),label='Утверждено главным инженером: '+proposal['decision_reason']))

@@ -6,7 +6,8 @@ import RequirementsPanel from '@/features/planning/RequirementsPanel';
 import { requirementsApi,type RequirementsPreview } from '@/shared/api/requirements';
 import { portfolioPlansApi } from '@/shared/api/portfolioPlans';
 
-const result:RequirementsPreview={method_version:'requirements-v1',starts_on:'2027-01-01',ends_on:'2027-12-31',timezone:'UTC',calculated_at:'2026-11-14T00:00:00Z',source_sha256:'a'.repeat(64),summary:{total:1,known_person_hours:'3',total_person_hours:'3',new_person_hours:'3',unknown_hours_count:0,state_counts:{new:1},source_counts:{regulation:1},binding_count:1,selected_catalog_rows:0,unselected_catalog_rows:0,complete:true},months:[{month:'2027-01',known_person_hours:'3',requirements:1,unknown_hours_count:0}],items:[{requirement_id:'requirement',source_kind:'regulation',binding_id:'binding',rule_id:'rule',regulation_id:'regulation',source_revision:1,import_id:null,source_row:null,source_ref:'TEST ONLY real source reference',equipment_ids:['asset'],equipment_labels:['Насос № 1'],operation_code:'ТО-1',title:'Проверка насоса',maintenance_type:'ТО2',source_date:'2027-01-10',source_slot:'whole_day',earliest_date:'2027-01-01',due_date:'2027-01-10',person_hours:'3',crew_size:1,qualification_ids:[],state:'new',task_ids:[],explanation:'Проверенное календарное правило',issues:[],synthetic:false}],total:1,issues:[],total_issues:0,ready_for_real_plan:false};
+const january={month:'2027-01',known_person_hours:'3',requirements:1,unknown_hours_count:0};
+const result:RequirementsPreview={method_version:'requirements-v1',starts_on:'2027-01-01',ends_on:'2027-12-31',timezone:'UTC',calculated_at:'2026-11-14T00:00:00Z',source_sha256:'a'.repeat(64),summary:{total:1,known_person_hours:'3',total_person_hours:'3',new_person_hours:'3',unknown_hours_count:0,state_counts:{new:1},source_counts:{regulation:1},binding_count:1,selected_catalog_rows:0,unselected_catalog_rows:0,complete:true},months:[january],source_months:[january],items:[{requirement_id:'requirement',source_kind:'regulation',binding_id:'binding',rule_id:'rule',regulation_id:'regulation',source_revision:1,import_id:null,source_row:null,source_ref:'TEST ONLY real source reference',equipment_ids:['asset'],equipment_labels:['Насос № 1'],operation_code:'ТО-1',title:'Проверка насоса',maintenance_type:'ТО2',source_date:'2027-01-10',source_slot:'whole_day',execution_slot:1,earliest_date:'2027-01-01',due_date:'2027-01-10',person_hours:'3',crew_size:1,qualification_ids:[],state:'new',task_ids:[],explanation:'Проверенное календарное правило',issues:[],synthetic:false}],total:1,issues:[],total_issues:0,ready_for_real_plan:false};
 beforeEach(()=>{vi.restoreAllMocks();vi.spyOn(requirementsApi,'preview').mockResolvedValue(result);});
 function mount(props:Partial<Parameters<typeof RequirementsPanel>[0]>={}){return render(<MemoryRouter><RequirementsPanel timezone="UTC" catalogId="" initialStart="2027-01-01" initialEnd="2027-12-31" mayConfigure onCatalog={vi.fn()} onCalculate={vi.fn()} onPrepare={vi.fn()} {...props}/></MemoryRouter>);}
 
@@ -37,8 +38,21 @@ it('keeps the search input and focus while the next page of results is loading',
   vi.mocked(requirementsApi.preview).mockImplementation(()=>new Promise(resolve=>{release=resolve;}));
   const search=screen.getByLabelText('Поиск обязательных работ');await user.type(search,'Насос');
   expect(screen.getByLabelText('Поиск обязательных работ')).toBe(search);expect(search).toHaveFocus();
-  await waitFor(()=>expect(requirementsApi.preview).toHaveBeenLastCalledWith(expect.objectContaining({q:'Насос'})));
+   await waitFor(()=>expect(requirementsApi.preview).toHaveBeenLastCalledWith(expect.objectContaining({
+     q:'Насос',expected_source_sha256:result.source_sha256,
+   })));
   release(result);await screen.findByRole('heading',{name:'ТО-1 · Проверка насоса'});
+});
+
+it('keeps the selected period and pins a source-month view to the same snapshot',async()=>{
+  const user=userEvent.setup();mount();await user.click(screen.getByRole('button',{name:'Рассчитать план обслуживания'}));
+  const month=await screen.findByRole('combobox',{name:'Месяц исходной даты'});
+  await user.selectOptions(month,'2027-01');
+  await waitFor(()=>expect(requirementsApi.preview).toHaveBeenLastCalledWith(expect.objectContaining({
+    source_month:'2027-01',expected_source_sha256:result.source_sha256,starts_on:result.starts_on,ends_on:result.ends_on,
+  })));
+  expect(await screen.findByText(/Итоги показаны за весь период/)).toBeVisible();
+  expect(screen.getByRole('combobox',{name:'Месяц исходной даты'})).toBe(month);
 });
 
 it('retains source input after failure and never silently replaces the previous calculation',async()=>{

@@ -67,6 +67,8 @@ py -3.12 -m venv .venv
 **Дополнительные режимы:** [Ollama и AI Tunnel](docs/service/runtime.md). Для первоначальной установки из готовых образов — [Quick Start](quick_start/README.md).
 
 [Встроенный редактор Excel](docs/releases/2026-12-06-lightweight-xlsx.md) — загрузка и проверка графиков, сохранение в календарь ППР, версии, реестр и сводка закупок.
+
+[Локальный кандидат Excel → ППР](docs/releases/2026-12-08-excel-planning-candidate.md) — сопоставление, норматив, CP-SAT и учебный выпуск с протоколом ограничений.
 [Приёмка Excel и планирования](docs/development/EXCEL_UX_ACCEPTANCE.md) — сценарии, результаты пяти книг из ТЗ, снимки и ограничения.
 
 ## Что ещё есть в продукте

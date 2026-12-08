@@ -802,6 +802,20 @@
         "total": {
           "title": "Total",
           "type": "integer"
+        },
+        "placement_minutes": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "title": "Placement Minutes",
+          "type": "object"
         }
       },
       "required": [
@@ -1352,6 +1366,20 @@
           ],
           "title": "Source Slot",
           "type": "string"
+        },
+        "execution_slot": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution Slot"
         },
         "date_basis": {
           "default": "source_january",

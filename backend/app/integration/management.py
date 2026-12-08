@@ -30,7 +30,7 @@ from app.scheduling.recurrence import pattern_description,occurrence_dates,occur
 from app.scheduling.shifts import expand_shift,employment_availability
 from app.security.permissions import permission_profile, permits
 from .assignments import _lock
-from .calendar import _json_value, configured_pattern, checklist_for_rule
+from .calendar import _json_value, configured_pattern, checklist_for_rule, legacy_slot_issue
 from .photo_evidence import photo_policy_field
 
 PREFIX='/api/v1/maintenance'
@@ -189,6 +189,8 @@ def service_configurations(v,equipment_id,*,include_effectivity=False):
                  **photo_policy_field(parameters.get('checklist_metadata',{}).get(str(r.checklist_template_id),{})))
                 for r in checklist_for_rule(v,op.operation_template_id,parameters)],
              enabled=rule.publication_status=='published',source_text=rule.source_text,methodology_ref=parameters.get('methodology_ref'),measurement_requirements=parameters.get('measurement_requirements',[]),required_acts=parameters.get('required_acts',[])))
+        if "executions_per_day" in parameters:
+            rows[-1]["executions_per_day"]=parameters["executions_per_day"]
         if include_effectivity:
             edition = rule.edition
             ends = [day for day in (binding.valid_to, rule.active_until, edition.effective_to) if day is not None]
@@ -251,6 +253,10 @@ def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
                 raise HTTPException(403,'Утверждённый регламент изменяется только отдельным согласованием')
             if old.rule.schedule_parameters.get('catalog_publication_id'):
                 raise HTTPException(409,'Утверждённая версия каталога неизменяема; подготовьте новый план')
+            if old.rule.schedule_parameters.get('superseded_binding'):
+                raise HTTPException(409,'Эта редакция уже заменена. Откройте актуальную настройку обслуживания.')
+            if "executions_per_day" in old.rule.schedule_parameters and "executions_per_day" not in data.model_fields_set:
+                raise HTTPException(409,'Укажите кратность выполнения явно при изменении этой редакции.')
             if data.expected_revision is None:
                 raise HTTPException(422,'Для изменения нужна ревизия настройки')
             _revision(old,data.expected_revision)
@@ -280,6 +286,23 @@ def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
                 op=v.repo.add('operation_templates',site_id=eq.site_id,system_id=eq.system_id,code=data.code,
                     title=data.title,description=data.instructions,maintenance_type_id=typ.maintenance_type_id)
                 version=1
+        if data.enabled and (old is not None or data.operation_id is not None):
+            binding_model, rule_model = (v.models[name] for name in ('rule_equipment', 'maintenance_rules'))
+            siblings = v.session.scalars(select(binding_model).join(binding_model.rule).where(
+                binding_model.site_id==eq.site_id, binding_model.equipment_id==eq.equipment_id,
+                rule_model.operation_template_id==op.operation_template_id, rule_model.publication_status=='published',
+            ).options(joinedload(binding_model.rule).joinedload(rule_model.edition)))
+            for binding in siblings:
+                if old is not None and binding.binding_id==old.binding_id:
+                    continue
+                rule,edition=binding.rule,binding.rule.edition
+                if not edition.is_approved or (data.executions_per_day==1 and not legacy_slot_issue(rule)):
+                    continue
+                starts=max(binding.valid_from,rule.active_from,edition.effective_from)
+                ends=min((bound for bound in (binding.valid_to,rule.active_until,edition.effective_to) if bound is not None),
+                         default=date.max)
+                if max(starts,data.valid_from)<=min(ends,data.valid_until or date.max):
+                    raise HTTPException(409,'Редакции одной операции на оборудовании пересекаются. Измените действующую привязку или выберите непересекающиеся сроки.')
         if old and 'checklist_ids' not in old.rule.schedule_parameters:
             checks={}
             for check in v.rows('checklist_templates',operation_template_id=op.operation_template_id):
@@ -310,11 +333,13 @@ def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
             allowed_lead_days=data.allowed_lead_days,checklist_ids=checks,checklist_metadata=check_metadata,
             operation_metadata=dict(code=data.code,title=data.title,instructions=data.instructions))
         frequency=data.pattern.frequency
+        if data.executions_per_day>1:parameters['executions_per_day']=data.executions_per_day
         rule=v.repo.add('maintenance_rules',site_id=eq.site_id,system_id=eq.system_id,operation_template_id=op.operation_template_id,
             regulation_edition_id=edition.regulation_edition_id,supersedes_rule_id=old.maintenance_rule_id if old else None,rule_version=version,
             period_unit=frequency if frequency in ('day','month','quarter','year') else 'year' if frequency in ('dates','yearly_count') else 'day',
-            period_count=data.pattern.interval,occurrences_per_period=data.pattern.count_per_year or 1,scheduling_mode='calendar_window',
-            source_text=pattern_description(data.pattern),source_ref=f'configured:{document.regulation_document_id}',schedule_parameters=parameters,
+            period_count=data.pattern.interval,occurrences_per_period=data.pattern.count_per_year or data.executions_per_day,scheduling_mode='calendar_window',
+            source_text=pattern_description(data.pattern)+(f'; выполнений за выбранный день: {data.executions_per_day}' if data.executions_per_day>1 else ''),
+            source_ref=f'configured:{document.regulation_document_id}',schedule_parameters=parameters,
             required_people=data.crew_size,norm_hours=data.norm_value,norm_hours_basis='total_person_hours' if data.norm_unit=='person_hour' else 'per_person',
             active_from=data.valid_from,active_until=data.valid_until,publication_status='published' if data.enabled else 'draft',
             data_origin=eq.properties.get('data_origin','customer'))
@@ -327,7 +352,8 @@ def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
             if data.valid_from<=old.valid_from:
                 old.rule.publication_status='archived'
             else:
-                old.valid_to=data.valid_from-timedelta(days=1)
+                end=data.valid_from-timedelta(days=1)
+                old.valid_to=min(old.valid_to,end) if old.valid_to is not None else end
             old.revision+=1
             old.rule.schedule_parameters=dict(old.rule.schedule_parameters,superseded_binding=str(new.binding_id))
         eq.revision+=1

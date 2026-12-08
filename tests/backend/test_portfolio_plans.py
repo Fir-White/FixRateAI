@@ -133,6 +133,10 @@ def test_common_solver_adoption_preserves_regulation_duration_and_old_revisions(
     root=next(x for x in preview['items'] if x.get('source_kind')=='regulation')
     piece=next(s for s in result['optimized_segments'] if s['occurrence_id']==root['occurrence_id'])
     assert (datetime.fromisoformat(piece['end_at'])-datetime.fromisoformat(piece['start_at'])).total_seconds()>=240*60
+    explained=admin.get(RUNS+run['run_id']+'/placements',params=dict(kind='optimized',compare=True)).json()
+    context=explained['comparison'][root['occurrence_id']]
+    assert context['source_date']==root['source_date'] and context['due_date']==root['latest_date']
+    assert context['published']==[] and context.get('workbook_evidence',[])==[]
     response=admin.post(RUNS+run['run_id']+'/apply',json=dict(expected_revision=1,kind='optimized',reason='TEST ONLY reviewed common placement'))
     assert response.status_code==200,response.text
     assert response.json()['revision']==2 and response.json()['source_kind']=='portfolio'

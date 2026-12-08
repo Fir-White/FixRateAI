@@ -1,4 +1,5 @@
 import { request } from './request';
+export type DraftMonthAxis='window'|'source'|'due'|'start'|'overlap';
 
 export type ConfirmationStatus='unknown'|'provisional'|'confirmed';
 export interface ServiceWindow {weekday:number;start_minute:number;end_minute:number}
@@ -26,7 +27,8 @@ export const draftPlansApi={
   list:(import_id:string,offset=0)=>request<{items:DraftRecord[];total:number}>(`${base}?${new URLSearchParams({import_id,offset:String(offset)})}`),
   overview:(id:string,revision:number)=>request<DraftOverview>(`${base}/${encodeURIComponent(id)}?${revisionQuery(revision)}`),
   versions:(id:string,offset:number)=>request<{items:DraftRecord[];total:number}>(`${base}/${encodeURIComponent(id)}/versions?offset=${offset}`),
-  occurrences:(id:string,revision:number,offset:number,q:string,period:string)=>request<{items:WorkOccurrence[];total:number}>(`${base}/${encodeURIComponent(id)}/occurrences?${new URLSearchParams({revision:String(revision),offset:String(offset),q,period})}`),
+  occurrences:(id:string,revision:number,offset:number,q:string,period:string,axis:DraftMonthAxis='window')=>
+    request<{items:WorkOccurrence[];total:number;placement_minutes?:Record<string,string>}>(`${base}/${encodeURIComponent(id)}/occurrences?${new URLSearchParams({revision:String(revision),offset:String(offset),q,period,...(axis==='window'?{}:{axis})})}`),
   segments:(id:string,revision:number,root:string,offset:number)=>request<{occurrence:WorkOccurrence;items:WorkSegment[];total:number;worker_labels:Record<string,string>}>(`${base}/${encodeURIComponent(id)}/occurrences/${encodeURIComponent(root)}/segments?${new URLSearchParams({revision:String(revision),offset:String(offset)})}`),
   validate:(id:string,revision:number)=>request<PlanValidation>(`${base}/${encodeURIComponent(id)}/validate?${revisionQuery(revision)}`,{method:'POST'},{readOnly:true}),
   edit:(id:string,body:{expected_revision:number;occurrence_id:string;segments:WorkSegment[];replace_segment_ids:string[];unlock:boolean;reason:string})=>request<DraftRecord>(`${base}/${encodeURIComponent(id)}/segments`,{method:'POST',body:JSON.stringify(body)}),

@@ -18,6 +18,7 @@ def prepare_common_planning(engine, base_url: str, password: str):
         ids = managed[4]
         asset = equipment(admin, dict(ids, marker=ids["marker"] + "-rules"))
         rule = config(rule_day, code="TEST-REG-01", title="TEST approved pump inspection",
+                      valid_from=date(year, 2, 10).isoformat(), allowed_lead_days=5,
                       methodology_ref="TEST-REG-PUMP")
         response = admin.chief.post(f"{PREFIX}/equipment/{asset['equipment_id']}/service-configurations", json=rule)
         response.raise_for_status()
@@ -43,7 +44,7 @@ def prepare_common_planning(engine, base_url: str, password: str):
                 year=year, ruleDay=rule_day.isoformat(), sourceRef=source_ref)
 
 
-def read_common_planning_outcome(engine, site_id: str):
+def read_common_planning_outcome(engine, site_id: str, *, published: bool = False):
     with engine.connect() as conn:
         outcome = dict(conn.execute(text("""
             SELECT
@@ -53,8 +54,34 @@ def read_common_planning_outcome(engine, site_id: str):
               (SELECT count(*) FROM schedule_entries WHERE site_id=:site) AS calendar_entries,
               (SELECT count(*) FROM work_orders WHERE site_id=:site) AS work_orders,
               (SELECT count(*) FROM work_assignments WHERE site_id=:site) AS assignments,
-              (SELECT count(*) FROM draft_publication_proposals WHERE site_id=:site) AS publication_proposals
+              (SELECT count(*) FROM draft_publication_proposals WHERE site_id=:site) AS publication_proposals,
+              (SELECT count(*) FROM draft_publications WHERE site_id=:site) AS publication_receipts,
+              (SELECT count(*) FROM published_catalog_obligations WHERE site_id=:site) AS published_obligations,
+              (SELECT count(*) FROM published_catalog_tasks WHERE site_id=:site) AS published_tasks,
+              (SELECT count(*) FROM audit_events WHERE site_id=:site AND entity_type='draft_publications' AND action='publish') AS publication_events
         """), dict(site=site_id)).mappings().one())
-    if any(outcome[key] for key in ("schedules", "calendar_entries", "work_orders", "assignments", "publication_proposals")):
-        raise RuntimeError(f"Common planning review wrote to the live-schedule tables: {outcome}")
+        if published:
+            exact = conn.scalar(text("""
+                SELECT count(*) FROM draft_publications p
+                JOIN draft_publication_proposals q USING(site_id,proposal_id)
+                JOIN planning_draft_versions d ON d.site_id=p.site_id AND d.draft_id=p.draft_id AND d.revision=p.revision
+                JOIN published_catalog_tasks t ON t.site_id=p.site_id AND t.publication_id=p.publication_id
+                JOIN work_orders w ON w.site_id=t.site_id AND w.work_order_id=t.work_order_id
+                JOIN schedule_entries s ON s.site_id=w.site_id AND s.schedule_entry_id=w.schedule_entry_id
+                WHERE p.site_id=:site AND q.state='published' AND q.publication_id=p.publication_id
+                  AND p.revision=2 AND t.occurrence_id=s.source_occurrence_id
+                  AND s.regulatory_deadline_on=s.source_date
+                  AND w.regulatory_deadline_at=s.regulatory_deadline_at AND w.status='assigned'
+                  AND jsonb_array_length(d.source_snapshot->'workbook_evidence')=2
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(d.source_snapshot->'workbook_evidence') e
+                                  WHERE e->>'requirement_id' IS DISTINCT FROM t.occurrence_id::text)
+            """), dict(site=site_id))
+            outcome["matched_publication"] = exact
+    expected = dict.fromkeys(outcome, 0)
+    expected.update(drafts=outcome["drafts"], versions=outcome["versions"])
+    if published:
+        expected = dict.fromkeys(outcome, 1)
+        expected.update(versions=2, assignments=2)
+    if outcome != expected:
+        raise RuntimeError(f"Unexpected common planning outcome: {outcome}; expected {expected}")
     return outcome

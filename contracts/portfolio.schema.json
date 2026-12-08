@@ -284,6 +284,14 @@
         },
         "policy": {
           "$ref": "#/$defs/DraftPolicy"
+        },
+        "workbook_evidence": {
+          "items": {
+            "$ref": "#/$defs/WorkbookEvidenceClaim"
+          },
+          "maxItems": 100,
+          "title": "Workbook Evidence",
+          "type": "array"
         }
       },
       "required": [
@@ -366,6 +374,13 @@
         "requirements_sha256": {
           "title": "Requirements Sha256",
           "type": "string"
+        },
+        "workbook_evidence": {
+          "items": {
+            "$ref": "#/$defs/WorkbookEvidenceFact"
+          },
+          "title": "Workbook Evidence",
+          "type": "array"
         }
       },
       "required": [
@@ -455,6 +470,32 @@
           ],
           "title": "State",
           "type": "string"
+        },
+        "source_month": {
+          "anyOf": [
+            {
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Month"
+        },
+        "expected_source_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Source Sha256"
         }
       },
       "required": [
@@ -608,6 +649,20 @@
           ],
           "title": "Source Slot",
           "type": "string"
+        },
+        "execution_slot": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution Slot"
         },
         "date_basis": {
           "default": "source_january",
@@ -830,6 +885,219 @@
         "policy_note"
       ],
       "title": "WorkOccurrence",
+      "type": "object"
+    },
+    "WorkbookEvidenceClaim": {
+      "additionalProperties": false,
+      "properties": {
+        "book_id": {
+          "format": "uuid",
+          "title": "Book Id",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        },
+        "sheet": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Sheet",
+          "type": "string"
+        },
+        "address": {
+          "pattern": "^[A-Z]{1,3}[1-9][0-9]{0,6}$",
+          "title": "Address",
+          "type": "string"
+        },
+        "link_revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Link Revision",
+          "type": "integer"
+        },
+        "requirement_id": {
+          "format": "uuid",
+          "title": "Requirement Id",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "book_id",
+        "version",
+        "source_sha256",
+        "sheet",
+        "address",
+        "link_revision",
+        "requirement_id",
+        "reason"
+      ],
+      "title": "WorkbookEvidenceClaim",
+      "type": "object"
+    },
+    "WorkbookEvidenceFact": {
+      "additionalProperties": false,
+      "properties": {
+        "book_id": {
+          "format": "uuid",
+          "title": "Book Id",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        },
+        "sheet": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Sheet",
+          "type": "string"
+        },
+        "address": {
+          "pattern": "^[A-Z]{1,3}[1-9][0-9]{0,6}$",
+          "title": "Address",
+          "type": "string"
+        },
+        "link_revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Link Revision",
+          "type": "integer"
+        },
+        "requirement_id": {
+          "format": "uuid",
+          "title": "Requirement Id",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "book_name": {
+          "title": "Book Name",
+          "type": "string"
+        },
+        "anchor_address": {
+          "title": "Anchor Address",
+          "type": "string"
+        },
+        "confirmed_by": {
+          "format": "uuid",
+          "title": "Confirmed By",
+          "type": "string"
+        },
+        "normative_title": {
+          "title": "Normative Title",
+          "type": "string"
+        },
+        "normative_source_date": {
+          "format": "date",
+          "title": "Normative Source Date",
+          "type": "string"
+        },
+        "normative_due_date": {
+          "format": "date",
+          "title": "Normative Due Date",
+          "type": "string"
+        },
+        "normative_execution_slot": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Normative Execution Slot"
+        },
+        "raw": {
+          "title": "Raw",
+          "type": "string"
+        },
+        "cell_type": {
+          "title": "Cell Type",
+          "type": "string"
+        },
+        "element": {
+          "const": "calendar_mark",
+          "title": "Element",
+          "type": "string"
+        },
+        "observed_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Observed On"
+        },
+        "period_address": {
+          "title": "Period Address",
+          "type": "string"
+        },
+        "deadline_on": {
+          "title": "Deadline On",
+          "type": "null"
+        },
+        "placement": {
+          "title": "Placement",
+          "type": "null"
+        }
+      },
+      "required": [
+        "book_id",
+        "version",
+        "source_sha256",
+        "sheet",
+        "address",
+        "link_revision",
+        "requirement_id",
+        "reason",
+        "book_name",
+        "anchor_address",
+        "confirmed_by",
+        "normative_title",
+        "normative_source_date",
+        "normative_due_date",
+        "raw",
+        "cell_type",
+        "element",
+        "observed_on",
+        "period_address",
+        "deadline_on",
+        "placement"
+      ],
+      "title": "WorkbookEvidenceFact",
       "type": "object"
     }
   }

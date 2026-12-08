@@ -216,7 +216,14 @@ export function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose
     <RuleSection title="Периодичность" summary={periodSummary} open errors={errors}>
     <label className="block space-y-1 text-sm"><FieldCaption>Отсчёт обслуживания</FieldCaption><Select aria-label="Отсчёт обслуживания" value={value.basis??"fixed_calendar"} onChange={e=>set({basis:e.target.value as "fixed_calendar"|"after_accepted_completion",pattern:{...patternDefaults(value.pattern!.anchor_date,e.target.value==="after_accepted_completion" ? "month" : "week"),quarter_policy:"rolling_months",annual_policy:"from_anchor",weekend_policy:"next_workday"}})}><option value="fixed_calendar">Фиксированный календарь</option><option value="after_accepted_completion">От последнего принятого выполнения</option></Select></label>
     {value.basis==="after_accepted_completion"&&<p className="text-xs text-muted">Без истории опорная дата — первый срок. После приёмки следующий срок считается от даты выполнения. Будущие выполнения не предполагаются.</p>}
-    <CalendarPatternEditor value={value.pattern!} rolling={value.basis==="after_accepted_completion"} onChange={pattern=>set({pattern})}/>
+     <CalendarPatternEditor value={value.pattern!} rolling={value.basis==="after_accepted_completion"} onChange={pattern=>set({pattern})}/>
+     {(value.pattern?.frequency==='day'||(value.executions_per_day??1)>1)&&<label className="block space-y-1 text-sm">
+       <FieldCaption>Выполнений за день</FieldCaption>
+       <Input aria-label="Выполнений за день" type="number" min={1} max={64} step={1} required
+         value={value.executions_per_day??1} onChange={e=>set({executions_per_day:Number(e.target.value)})}/>
+       <p className="text-xs text-muted">Значение больше одного задавайте только по утверждённому ежедневному регламенту без переноса.
+         Норма и длительность выше относятся к одному выполнению. Смены назначаются отдельно.</p>
+     </label>}
     </RuleSection>
     <RuleSection title="Методика и доказательства" summary={`${value.measurement_requirements?.length??0} требований к показаниям · ${value.required_acts?.length??0} документов`} errors={errors}>
     <label className="block space-y-1 text-sm"><FieldCaption>Инструкция</FieldCaption><textarea aria-label="Инструкция" required className="w-full rounded-lg border border-line bg-canvas p-3" value={value.instructions} onChange={e=>set({instructions:e.target.value})}/></label>

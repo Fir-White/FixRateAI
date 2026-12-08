@@ -20,7 +20,7 @@ from app.security.permissions import permits
 from .analyst import workbook
 from .assignment import _job, assignment_preview, local_time
 from .assignments import _lock, save_assignment
-from .calendar import checklist_for_rule
+from .calendar import checklist_for_rule, legacy_slot_issue, refuse_legacy_slots
 from .photo_evidence import photo_policy_field
 from .draft_resources import ensure_equipment_free
 from .management import _edit
@@ -329,6 +329,7 @@ def _hours(value):
 
 def new_order_source(v, binding):
     rule, equipment = binding.rule, binding.equipment
+    refuse_legacy_slots(legacy_slot_issue(rule))
     op, edition, params = rule.operation, rule.edition, rule.schedule_parameters
     if (equipment.status != "active" or not v.one("engineering_systems", system_id=binding.system_id).is_active
         or not op.is_active or not edition.is_approved or rule.publication_status != "published"

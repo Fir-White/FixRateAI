@@ -2,12 +2,13 @@ import { useEffect,useRef,useState } from 'react';
 import { optimizationApi as api,type OptimizationOptions,type OptimizationRun,type OptimizationVariant } from '@/shared/api/optimization';
 import type { DraftRecord } from '@/shared/api/draftPlans';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
-import { formatDateTime } from '@/shared/lib/format';
+import { formatDate,formatDateTime } from '@/shared/lib/format';
 import { Button } from '@/shared/ui/Button';
 import { FieldCaption,Input,Select,Textarea } from '@/shared/ui/Form';
 import { LoadingState,ErrorState } from '@/shared/ui/States';
 import { Callout } from '@/shared/ui/Callout';
 import { PlanningPages } from './PlanningChoices';
+import { EvidenceFacts } from './PortfolioWorkbookEvidence';
 
 const active=(run:OptimizationRun)=>['queued','running','cancel_requested'].includes(run.state);
 const failure=(e:unknown)=>e instanceof Error?e.message:'Не удалось выполнить действие';
@@ -78,6 +79,7 @@ function Variant({variant:v,run,record,timezone,mayEdit,onSaved}:{variant:Optimi
   const m=v.metrics,percent=(value:string|null)=>value===null?'неизвестно':`${(Number(value)*100).toFixed(1)}%`;
   return <section className="min-w-0 space-y-3 rounded-xl border border-line p-3" aria-label={v.kind==='baseline'?'Базовый вариант':'Вариант с балансировкой'}>
     <h5 className="font-semibold">{v.kind==='baseline'?'Базовый вариант':'С балансировкой · CP-SAT'}</h5>
+    {v.kind==='baseline'&&<p className="text-sm text-muted">Эвристика расчёта, не исходное расписание из Excel.</p>}
     <p className="text-sm">{solverStates[v.solver_status]??v.solver_status} · покрытие {m.covered_occurrences}/{m.total_occurrences} · {v.optimality_proven?'Оптимум в рассмотренной модели доказан':'Оптимальность не доказана'}</p>
     <dl className="space-y-1 text-sm"><div><dt className="inline">Размещено: </dt><dd className="inline">{m.placed_person_hours} из {m.total_person_hours} чел.-ч</dd></div><div><dt className="inline">Пиковая нагрузка дня: </dt><dd className="inline">{m.peak_daily_person_hours} чел.-ч · {percent(m.peak_daily_utilization)} ёмкости</dd></div><div><dt className="inline">Использование людей: </dt><dd className="inline">{percent(m.staff_utilization)}</dd></div><div><dt className="inline">Разброс загрузки людей: </dt><dd className="inline">{percent(m.fairness_spread)}</dd></div><div><dt className="inline">Переназначений: </dt><dd className="inline">{m.changed_assignments} · неразмещённых сегментов {m.unplaced_segments}</dd></div></dl>
     <p className="text-sm">{v.validation.status==='valid'?'Проверенные ограничения соблюдены':v.validation.status==='incomplete'?'Требуются данные или размещение':'Есть нарушения'}</p>
@@ -91,5 +93,28 @@ function Variant({variant:v,run,record,timezone,mayEdit,onSaved}:{variant:Optimi
 function Placements({run,kind,timezone}:{run:string;kind:'baseline'|'optimized';timezone:string}) {
   const [offset,setOffset]=useState(0);const query=useApiQuery(()=>api.placements(run,kind,offset),[run,kind,offset]);
   if(query.status==='loading')return <LoadingState/>;if(query.status==='error')return <ErrorState description={query.error}/>;
-  return <><ul className="space-y-2 text-sm" aria-label="Размещения варианта">{query.data.items.map((item,index)=><li className="break-words" key={item.segment_id}><p className="font-semibold">{query.data.occurrence_labels[item.occurrence_id]??'Работа черновика'}</p>Сегмент {offset+index+1} · {item.person_hours} чел.-ч · {item.start_at?`${formatDateTime(item.start_at,timezone)} — ${formatDateTime(item.end_at,timezone)}`:'Не размещён'}<p>{item.worker_ids.map(id=>query.data.worker_labels[id]??'Сотрудник недоступен').join(', ')}{item.locked?' · Закреплён':''}</p></li>)}</ul><PlanningPages offset={offset} total={query.data.total} onPage={setOffset}/></>;
+  const data=query.data;
+  return <><ul className="space-y-3 text-sm" aria-label="Размещения варианта">{data.items.map((item,index)=>{
+    const context=data.comparison?.[item.occurrence_id];
+    const source=context?.workbook_evidence??[];
+    const outside=source.some(mark=>mark.observed_on&&(mark.observed_on<context!.earliest_date||mark.observed_on>context!.due_date));
+    return <li className="space-y-1 break-words border-t border-line pt-2" key={item.segment_id}>
+      <p className="font-semibold">{data.occurrence_labels[item.occurrence_id]??'Работа черновика'}</p>
+      {context&&<>
+        <p>Норматив: {formatDate(context.source_date)} · допустимые даты {formatDate(context.earliest_date)} — {formatDate(context.due_date)}</p>
+        {source.length>0&&<details><summary>Исходное расписание Excel · {source.length}</summary>
+          <EvidenceFacts items={source}/>
+          {outside&&<p>Есть исходная отметка вне допустимых дат. Она не участвует в ограничениях расчёта.</p>}
+        </details>}
+      </>}
+      <p>Вариант: сегмент {offset+index+1} · {item.person_hours} чел.-ч · {item.start_at?
+        `${formatDateTime(item.start_at,timezone)} — ${formatDateTime(item.end_at,timezone)}`:'Не размещён'}</p>
+      <p>{item.worker_ids.map(id=>data.worker_labels[id]??'Сотрудник недоступен').join(', ')}{item.locked?' · Закреплён':''}</p>
+      {context&&(context.published.length===0?<p className="text-muted">Календарь: не опубликовано из этого плана</p>:
+        <ul aria-label="Опубликованные работы">{context.published.map(p=><li key={p.task_id}>
+          Календарь: {p.status==='cancelled'?'наряд отменён':p.status==='completed'?'наряд завершён':'опубликовано'} · версия {p.revision}
+          {p.start_at&&` · ${formatDateTime(p.start_at,timezone)} — ${formatDateTime(p.end_at,timezone)}`}
+        </li>)}</ul>)}
+    </li>;
+  })}</ul><PlanningPages offset={offset} total={data.total} onPage={setOffset}/></>;
 }

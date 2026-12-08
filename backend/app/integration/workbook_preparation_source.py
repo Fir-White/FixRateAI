@@ -63,10 +63,12 @@ def _selected_columns(cells, inferred):
     }
 
 
-def _sheet_geometry(worksheet, *, source_merges=None):
+def _sheet_geometry(worksheet, *, source_merges=None, source_protected=None):
     merges = defaultdict(list)
     hidden = []
     for (left, top, right, bottom), merged in protected_ranges(worksheet):
+        if source_protected is not None:
+            source_protected.append((left,top,right,bottom))
         if merged and 1 <= left <= right <= 16384 and 1 <= top <= bottom <= 1048576:
             ref = f"{column(left)}{top}:{column(right)}{bottom}"
             merges[column(left)].append((top, bottom, ref))
@@ -461,6 +463,53 @@ def inspect_source_links(content, *, sheet, manual=None) -> dict[tuple[int, int,
     return facts
 
 
+def inspect_mark_evidence(content, *, sheet, manual, coordinates, deadline):
+    """Return only explicit literal mark evidence; never produce schedule rows."""
+    facts = {}
+    if manual and manual.axis == "operations":
+        manual = None  # The exact anchor must independently match a recognized calendar block.
+    _inspect_source(content, sheet=sheet, manual=manual, mark_facts=facts,
+                    mark_coordinates=coordinates, deadline=deadline)
+    return facts
+
+
+def _mark_evidence(rows, sections, coordinates, protected, hidden_columns):
+    cells_by_row = dict(rows)
+    choices = defaultdict(list)
+    for section in sections:
+        if section.axis != "days" or section.subject not in ("schedule","operations"):
+            continue
+        period_cells = {(candidate.column,candidate.value):candidate for candidate in section.candidates
+                        if candidate.field=="period"}
+        for operation in section.rows:
+            anchor = f"{operation.column}{operation.row}"
+            for mark in operation.marks:
+                key = (section.header_row,operation.row,anchor,mark.address)
+                if key not in coordinates:
+                    continue
+                header = period_cells.get((mark.column,str(mark.period)))
+                cell = cells_by_row[operation.row][mark.column]["comparison"]
+                if header is None or mark.formula or mark.raw_truncated or cell.text is None:
+                    continue
+                if not re.fullmatch(r"то\s*[123]",cell.text.strip().casefold()):
+                    continue
+                x = column_index(mark.column)
+                if _hidden_column(mark.column,hidden_columns) or any(
+                        left<=x<=right and (top<=operation.row<=bottom or top<=header.row<=bottom)
+                        for left,top,right,bottom in protected):
+                    continue
+                raw_header = cells_by_row[header.row][mark.column]
+                if raw_header["formula"] or raw_header["cell_type"] in ("e","b"):
+                    continue
+                period, explicit_day = _calendar_value(raw_header["value"],"days")
+                if period!=mark.period:
+                    continue
+                choices[key].append(dict(raw=cell.text,cell_type=cell.source_type,element="calendar_mark",
+                                         observed_on=explicit_day,period_address=header.address,
+                                         deadline_on=None,placement=None))
+    return {key:items[0] for key,items in choices.items() if len(items)==1}
+
+
 def _link_facts(rows, sections, norm_columns, source_merges, *, excluded_rows=()):
     cells_by_row = dict(rows)
     projected_merges = {}
@@ -517,21 +566,24 @@ def _registry_rows(name, rows):
             for number, _ in rows[start:end]}
 
 
-def _inspect_source(content, *, sheet, manual, link_facts=None):
+def _inspect_source(content, *, sheet, manual, link_facts=None, mark_facts=None, mark_coordinates=(), deadline=None):
     sheet_states = {}
-    workbook = read_workbook(content, datetime_cells=True, provenance=True, sheet_states=sheet_states)
+    comparison = {"sheets":{}} if mark_facts is not None else None
+    workbook = read_workbook(content, datetime_cells=True, provenance=True, sheet_states=sheet_states,
+                             comparison=comparison,deadline=deadline)
     if manual and (sheet not in workbook or sheet_states.get(sheet)):
         raise ValueError("Выберите существующий видимый лист книги.")
     sections = {}
     with ZipFile(BytesIO(content)) as package:
         parts = sheet_parts(package)
         for name, rows in workbook.items():
-            if sheet_states[name] or (name != sheet and (link_facts is not None or (sheet and not manual))):
+            if sheet_states[name] or (name != sheet and (link_facts is not None or mark_facts is not None or (sheet and not manual))):
                 continue
             norm_columns = {} if link_facts is not None else None
             source_merges = [] if link_facts is not None else None
+            source_protected = [] if mark_facts is not None else None
             try:
-                geometry = _sheet_geometry(xml(package.read(parts[name])), source_merges=source_merges)
+                geometry = _sheet_geometry(xml(package.read(parts[name])), source_merges=source_merges,source_protected=source_protected)
             except (TypeError, AttributeError, ValueError):
                 raise ValueError("Не удалось прочитать скрытые и объединённые области листа.") from None
             result = ([_manual_section(name, rows, geometry, manual, link_norm_columns=norm_columns)]
@@ -540,6 +592,8 @@ def _inspect_source(content, *, sheet, manual, link_facts=None):
             if link_facts is not None:
                 excluded_rows = _registry_rows(name, rows) if manual else ()
                 link_facts.update(_link_facts(rows, result, norm_columns, source_merges, excluded_rows=excluded_rows))
+            if mark_facts is not None:
+                mark_facts.update(_mark_evidence(rows,result,mark_coordinates,source_protected,geometry[1]))
             if result:
                 sections[name] = result
     return [PreparationSheet(name=name, sections=items) for name, items in sections.items()]

@@ -40,6 +40,8 @@ def main():
     parser.add_argument("--workbook-order", action="store_true", help="Publish a disposable order for the Excel review flow")
     parser.add_argument("--common-planning", action="store_true",
                         help="Prepare common requirements and portfolio fixtures and run the real solver")
+    parser.add_argument("--common-planning-publish", action="store_true",
+                        help="Publish exactly one synthetic regulation occurrence and verify its persisted receipt")
     parser.add_argument("--documentation", action="store_true", help="Capture the release gallery on a new local test database")
     parser.add_argument("--readme", action="store_true", help="Capture the public README walkthrough with pinned local Ollama")
     parser.add_argument("--documentation-local-ai", action="store_true",
@@ -54,6 +56,7 @@ def main():
     env.pop("FIXRATE_ORDER_TABLE_E2E", None)
     env.pop("FIXRATE_WORKBOOK_ISSUED_ORDER", None)
     env.pop("FIXRATE_COMMON_PLANNING_FIXTURE", None)
+    env.pop("FIXRATE_TEST_PUBLISH", None)
     env.pop("FIXRATE_DOCUMENTATION_CAPTURE", None)
     env.pop("FIXRATE_README_CAPTURE", None)
     if args.readme:
@@ -81,6 +84,12 @@ def main():
     if args.order_table:
         env.update(FIXRATE_ORDER_TABLE_E2E="1", FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_AGENT_LIVE="0",
                    AITUNNEL_API_KEY="", AI_TUNNEL_API_KEY="", MAINTENANCE_SCHEDULER="false", OPTIMIZATION_WORKER="false")
+    if args.common_planning_publish:
+        if args.grep:
+            parser.error("The synthetic publication gate selects its exact scenario")
+        args.common_planning = True
+        args.grep = "две книги"
+        env["FIXRATE_TEST_PUBLISH"] = "1"
     if args.common_planning:
         if args.documentation:
             parser.error("Common planning uses separate authenticated fixtures; run without documentation capture")
@@ -219,7 +228,9 @@ def main():
 
                 engine = make_engine(url)
                 try:
-                    outcome = read_common_planning_outcome(engine, common_planning["siteId"])
+                    outcome = read_common_planning_outcome(
+                        engine, common_planning["siteId"], published=args.common_planning_publish,
+                    )
                     (output / "common-planning-postgres.json").write_text(json.dumps(outcome, indent=2) + "\n", encoding="utf-8")
                 finally:
                     engine.dispose()
