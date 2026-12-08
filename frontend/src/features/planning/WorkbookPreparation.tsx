@@ -16,6 +16,7 @@ import { FormField, Input, Select } from '@/shared/ui/Form';
 import { Modal } from '@/shared/ui/Modal';
 import { ErrorState, LoadingState } from '@/shared/ui/States';
 import { WorkbookPreparationEquipment } from './WorkbookPreparationEquipment';
+import { WorkbookRowLinks } from './WorkbookRowLinks';
 import { preparationFields, WorkbookPreparationMapping } from './WorkbookPreparationMapping';
 import { PreparationNightAfterMidnight, PreparationQuantities, PreparationTimes } from './WorkbookPreparationRules';
 import './workbook-preparation.css';
@@ -23,9 +24,10 @@ import './workbook-preparation.css';
 type Props = {
   id:string; version:number; sheet:string; year?:number; open:boolean; portalTarget:HTMLElement|null;
   onClose:()=>void; onApplied:()=>void; onIssue:(issue:PreparationPreview['issues'][number])=>void;
+  onWriteLock?:(locked:boolean)=>void;sessionExpired?:boolean;onSessionExpired?:()=>void;
 };
 type Source = Awaited<ReturnType<typeof workbooks.preparation>>;
-type Stage = 'settings'|'mapping'|'equipment'|'preview'|'confirm'|'applied';
+type Stage = 'settings'|'mapping'|'equipment'|'row-links'|'preview'|'confirm'|'applied';
 type RowChoice = {included:boolean; asset:string; operation:string; hours:string; columns?:string[]; overrides?:Record<string,PreparationMarkOverride>};
 type Starts = 'regularTimes'|'dayTimes'|'nightTimes'|'nightAfterMidnightTimes';
 type Draft = {
@@ -58,13 +60,19 @@ function initialDraft(settings:PreparationSettings|null,year?:number):Draft {
     nightTimes:startTimes(settings?.night_times,settings?.night_start),combinedShift:settings?.combined_shift??'',
     nightAfterMidnightTimes:startTimes(settings?.night_after_midnight_times),
     confirmMarks:settings?.confirmed_marks??false,confirmDeadline:settings?.deadline_same_day??false,
-    deadlineDays:String(settings?.deadline_days??''),manual:settings?.manual,
+    deadlineDays:String(settings?.deadline_days??''),manual:settings?.manual??undefined,
     bindings:Object.fromEntries((settings?.bindings??[]).map(item=>[item.row,{
       included:true,asset:item.asset_code,operation:item.operation_code,hours:item.planned_hours??'',columns:item.columns??undefined,
       overrides:item.mark_overrides,
     }])),
     quantityRules:Object.fromEntries((settings?.quantity_rules??[]).map(rule=>[rule.header_row,rule])),
   };
+}
+
+function settingsStamp(settings:Source['settings_by_sheet']) {
+  return JSON.stringify(Object.fromEntries(Object.entries(settings).map(([sheet,settings])=>[sheet,initialDraft(settings)])),
+    (_key,value:unknown)=>value&&typeof value==='object'&&!Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b))) : value);
 }
 
 function sourceGroups(sheet:PreparationSheet|undefined):RowGroup[] {
@@ -146,7 +154,8 @@ export function WorkbookPreparation(props:Props) {
   </Modal>;
 }
 
-function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget,sheet,year,source}:Props&{source:Source}) {
+function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget,sheet,year,source,onWriteLock,
+  sessionExpired,onSessionExpired}:Props&{source:Source}) {
   const {profile}=useSession();
   const defaultSheet=source.settings?.sheet??(source.source_sheets.includes(sheet)?sheet:source.sheets[0]?.name??source.source_sheets[0]??'');
   const [updatedSource,setUpdatedSource]=useState<Source|null>(null);
@@ -157,6 +166,9 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
   const [manualSheets,setManualSheets]=useState<Record<string,PreparationSheet>>({});
   const [additionalChoices,setAdditionalChoices]=useState<PreparationChoice[]>([]);
   const [revision,setRevision]=useState(source.revision);
+  const serverSettings=useRef(source.settings_by_sheet);
+  const [linksLocked,setLinksLocked]=useState(false);
+  const [linksOpened,setLinksOpened]=useState(false);
   const [groupKey,setGroupKey]=useState('');
   const [assetFilter,setAssetFilter]=useState('');
   const [groupAsset,setGroupAsset]=useState('');
@@ -384,6 +396,7 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
     setNotice('');
     try {
       const result=await workbooks.preparationCommit(id,version,command);
+      serverSettings.current={...serverSettings.current,[command.settings.sheet]:result.settings??command.settings};
       setRevision(result.revision);
       setUncertain(null);
       if(result.applied) {
@@ -428,14 +441,22 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
     setBusy(true);
     try {
       const latest=await workbooks.preparation(id,version);
-      setUpdatedSource(latest);
       if(latest.revision!==revision) {
-        const next=latest.settings?.sheet??defaultSheet;
-        setDrafts(Object.fromEntries(Object.entries(latest.settings_by_sheet).map(([name,settings])=>[name,initialDraft(settings,year)])));
-        setManualSheets({});
-        resetRowView(next);
+        const changed=settingsStamp(latest.settings_by_sheet)!==settingsStamp(serverSettings.current);
+        if(changed) {
+          if(!window.confirm('Настройки ППР изменились. Заменить введённый черновик сохранёнными настройками?')) {
+            setNotice('Ваш черновик оставлен. Настройки на сервере не изменены.');
+            return;
+          }
+          const next=latest.settings?.sheet??defaultSheet;
+          setDrafts(Object.fromEntries(Object.entries(latest.settings_by_sheet).map(([name,settings])=>[name,initialDraft(settings,year)])));
+          setManualSheets({});
+          resetRowView(next);
+        }
         setRevision(latest.revision);
       }
+      serverSettings.current=latest.settings_by_sheet;
+      setUpdatedSource(latest);
       setStale(false);
       invalidatePreview();
       setNotice('Настройки сверены. Выполните новый предпросмотр.');
@@ -459,9 +480,9 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
     const day=response?.rows.find(row=>row.status==='create'||row.status==='update')?.start.slice(0,10);
     return day?'/calendar?'+new URLSearchParams({date:day}):'/calendar';
   }
-  const close=()=>{if(!busy)onClose();};
+  const close=()=>{if(!busy&&!linksLocked)onClose();};
   const footer=uncertain?<Button disabled={busy} onClick={()=>void commit(uncertain)}>Повторить запрос</Button>:
-    stage==='mapping'||stage==='equipment'?undefined:
+     stage==='mapping'||stage==='equipment'||stage==='row-links'?undefined:
     stage==='applied'?<><Button variant="secondary" onClick={close}>К таблице</Button>
       <Link to={openCalendar()} className={buttonClassName()}>Открыть календарь ППР</Link></>:
     stage==='confirm'?<><Button variant="secondary" disabled={busy} onClick={()=>setStage('preview')}>К предпросмотру</Button>
@@ -477,16 +498,25 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
     <div className="workbook-preparation__body" aria-busy={busy}>
       {error&&<div role="alert" ref={errorSummary} tabIndex={-1}><Callout tone="warning">{error}</Callout></div>}
       {notice&&<p role="status" className="text-sm text-ink-soft">{notice}</p>}
-      {stale&&<div className="grid gap-2">
+      {stale&&stage!=='row-links'&&<div className="grid gap-2">
         <p className="text-sm">Для нового предпросмотра сверьте настройки. Если их уже сохранили в другом окне, откроется сохранённый вариант.</p>
         <Button variant="secondary" disabled={busy} onClick={()=>void reloadSettings()}>Сверить настройки</Button>
       </div>}
       {stage==='settings'&&<div className="workbook-preparation__group-actions">
+        {activeSheet&&<Button variant="secondary" size="sm" disabled={locked||stale}
+          onClick={()=>{setError('');setNotice('');setLinksOpened(true);setStage('row-links');}}>Связи строк</Button>}
         <Button variant="secondary" size="sm" disabled={locked||stale||!data.source_sheets.length}
           onClick={()=>{setError('');setStage('mapping');}}>Сопоставить столбцы вручную</Button>
         {hasPermission(profile,'edit_equipment')&&<Button variant="secondary" size="sm" disabled={locked||stale}
           onClick={()=>{setError('');setStage('equipment');}}>Добавить оборудование</Button>}
       </div>}
+      {linksOpened&&activeSheet&&<div hidden={stage!=='row-links'}><WorkbookRowLinks key={activeSheet.name}
+        id={id} version={version} sourceSha={data.source_sha256} visible={open&&stage==='row-links'}
+        sheet={activeSheet} manual={draft.manual} revision={revision}
+        onRevisionSeen={value=>{if(value!==revision){setStale(true);setPreview(null);}}}
+        onSaved={(value,previous)=>{if(previous===revision)setRevision(value);else setStale(true);setPreview(null);}}
+        onLocked={value=>{setLinksLocked(value);onWriteLock?.(value);}} onBack={()=>setStage('settings')}
+        sessionExpired={sessionExpired} onSessionExpired={onSessionExpired}/></div>}
       {stage==='mapping'&&<>
         <h3 ref={stepHeading} tabIndex={-1}>Сопоставление исходного листа</h3>
         <WorkbookPreparationMapping id={id} version={version} sheet={sheetName} knownSheets={data.source_sheets}

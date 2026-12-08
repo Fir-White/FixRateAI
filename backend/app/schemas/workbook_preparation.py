@@ -3,6 +3,7 @@
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -194,3 +195,48 @@ class PreparationSection(BaseModel):
 class PreparationSheet(BaseModel):
     name: str
     sections: list[PreparationSection]
+
+
+class SourceRowLinkTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    binding_id: UUID
+    binding_revision: int = Field(ge=1, le=2_147_483_647)
+    equipment_id: UUID
+    operation_template_id: UUID
+    maintenance_rule_id: UUID
+    regulation_edition_id: UUID
+
+
+class SourceRowLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    row: int = Field(ge=2, le=1_048_576)
+    header_row: int = Field(ge=1, le=1_048_575)
+    address: str = Field(pattern=r"^[A-Z]{1,3}[1-9][0-9]{0,6}$")
+    target: SourceRowLinkTarget
+    supersedes_revision: int | None = Field(default=None, ge=1, le=2_147_483_647)
+
+
+class SourceRowLinksPreview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=0, le=2_147_483_646)
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    sheet: str = Field(min_length=1, max_length=255)
+    checked_on: date
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    manual: PreparationManualMapping | None = None
+    rows: list[SourceRowLink] = Field(min_length=1, max_length=300)
+
+    @model_validator(mode="after")
+    def validate_rows(self):
+        if len({item.row for item in self.rows}) != len(self.rows):
+            raise ValueError("Выберите каждую исходную строку не более одного раза.")
+        if any(item.header_row >= item.row for item in self.rows):
+            raise ValueError("Исходная строка должна находиться после заголовка блока.")
+        return self
+
+
+class SourceRowLinksSave(SourceRowLinksPreview):
+    request_id: UUID

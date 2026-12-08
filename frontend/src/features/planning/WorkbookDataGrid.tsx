@@ -147,6 +147,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   const fullscreenButton=useRef<HTMLButtonElement>(null);
   const sheetsBar=useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
+  const preparationWriteLocked=useRef(false);
   const saveSequence = useRef(0);
   const pageSequence = useRef(0);
   const sessionRevision = useRef(0);
@@ -196,7 +197,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   const historical=data!=null&&data.latest_version!==book.version;
   const conflict=!unconfirmedSave&&historical&&(wasCurrent.current||saveConflict||hasUnsavedWork);
   const guard = useBlocker(({currentLocation,nextLocation,historyAction})=>{
-    if(replacementLocked?.current)return true;
+    if(replacementLocked?.current||preparationWriteLocked.current)return true;
     if(leaving.current||(!hasUnsavedWork&&!inFlight.current))return false;
     if(currentLocation.pathname!==nextLocation.pathname||currentLocation.hash!==nextLocation.hash)return true;
     const before=new URLSearchParams(currentLocation.search),after=new URLSearchParams(nextLocation.search);
@@ -208,17 +209,20 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     return before.toString()!==after.toString();
   });
   useEffect(()=>{
-    if(guard.state==='blocked'&&replacementLocked?.current)guard.reset();
+    if(guard.state==='blocked'&&(replacementLocked?.current||preparationWriteLocked.current))guard.reset();
   },[guard,replacementLocked]);
   useBeforeUnload(useCallback(event => {
-    if (hasUnsavedWork || inFlight.current || replacementLocked?.current) {event.preventDefault();event.returnValue='';}
+    if (hasUnsavedWork || inFlight.current || replacementLocked?.current || preparationWriteLocked.current) {
+      event.preventDefault();event.returnValue='';
+    }
   },[hasUnsavedWork,replacementLocked]));
 
   useEffect(()=>registerSessionRecovery(()=>{
     const focused=document.activeElement;
     const workbookInput=focused instanceof HTMLInputElement&&surface.current?.contains(focused);
     const inlineEdit=workbookInput&&focused.closest('.workbook-editor__grid');
-    if (!sessionExpired&&!hasUnsavedWork&&!inFlight.current&&!inlineEdit&&!replacementOpen&&!replacementLocked?.current) return false;
+    if (!sessionExpired&&!hasUnsavedWork&&!inFlight.current&&!inlineEdit&&!replacementOpen&&!replacementLocked?.current
+        &&preparation!=='opened'&&!preparationWriteLocked.current) return false;
     // Finish the active edit while the grid still accepts its change event.
     if (workbookInput) focused.blur();
     saveSequence.current+=1;
@@ -226,7 +230,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     setSessionExpired(true);
     setSessionDialog(true);
     return true;
-  }),[registerSessionRecovery,sessionExpired,hasUnsavedWork,replacementOpen,replacementLocked]);
+  }),[registerSessionRecovery,sessionExpired,hasUnsavedWork,replacementOpen,replacementLocked,preparation]);
 
   useEffect(()=>{
     const element=surface.current;
@@ -1054,7 +1058,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
      {surface.current&&workspaceDialogs?.(surface.current,sessionExpired,()=>{
        setSessionExpired(true);setSessionDialog(true);
      })}
-     {guard.state==='blocked'&&!replacementLocked?.current&&<Callout tone="warning">
+     {guard.state==='blocked'&&!replacementLocked?.current&&!preparationWriteLocked.current&&<Callout tone="warning">
       <p>{unconfirmedSave?'Результат сохранения ещё не подтверждён.':'Правки ещё не сохранены.'}</p>
       <div className="mt-2 flex flex-wrap gap-2">
         <Button onClick={()=>guard.reset()}>Остаться в таблице</Button>
@@ -1067,13 +1071,6 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
       <p>Войдите снова, чтобы продолжить работу с графиком.</p>
       <Button variant="secondary" onClick={()=>setSessionDialog(true)}>Войти снова</Button>
     </Callout></div>}
-    {sessionDialog&&<WorkbookSessionDialog email={profile?.email} portalTarget={surface.current} onClose={()=>setSessionDialog(false)} onRecover={async password=>{
-      await recoverSession(password);
-      sessionRevision.current+=1;
-      setSessionDialog(false);
-      setSessionExpired(false);
-      setRetry(value=>value+1);
-    }}/>}
     {unconfirmedSave&&!sessionExpired&&<div role="alert"><Callout tone="warning">
       <p>Ответ о сохранении не получен. Повторите сохранение, чтобы узнать результат.</p>
       {error&&<p>{error}</p>}
@@ -1349,14 +1346,23 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     </Modal>}
     {preparation!==null&&<Suspense fallback={<Modal open={preparation==='opened'} title="Подготовить ППР"
       onClose={()=>setPreparation('closed')} portalTarget={surface.current} fitVisualViewport><LoadingState/></Modal>}>
-      <WorkbookPreparation id={book.book_id} version={book.version} sheet={data?.sheet??sheet} year={preparationYear}
-        open={preparation==='opened'} portalTarget={surface.current} onClose={()=>setPreparation('closed')}
+       <WorkbookPreparation id={book.book_id} version={book.version} sheet={data?.sheet??sheet} year={preparationYear}
+         open={preparation==='opened'} portalTarget={surface.current} onClose={()=>setPreparation('closed')}
+         onWriteLock={locked=>{preparationWriteLocked.current=locked;}} sessionExpired={sessionExpired}
+         onSessionExpired={()=>{setSessionExpired(true);setSessionDialog(true);}}
         onApplied={()=>onPreparationApplied?.()} onIssue={issue=>{
           if(issue.row===null)return;
           const jump:WorkbookJump={target:{sheet:issue.sheet,number:issue.row,key:issue.column??'A',offset:issue.offset},source:'issue',issue};
           requestAnimationFrame(()=>openLocation(jump));
         }}/>
-    </Suspense>}
+     </Suspense>}
+     {sessionDialog&&<WorkbookSessionDialog email={profile?.email} portalTarget={surface.current} onClose={()=>setSessionDialog(false)} onRecover={async password=>{
+       await recoverSession(password);
+       sessionRevision.current+=1;
+       setSessionDialog(false);
+       setSessionExpired(false);
+       setRetry(value=>value+1);
+     }}/>}
     {removalCount>0&&<label className="grid max-w-xl gap-1 text-sm">
       Причина удаления ({removalCount})
       <textarea className="rounded border border-line bg-surface p-2" value={reason} maxLength={2000}

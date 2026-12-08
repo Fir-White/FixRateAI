@@ -11,13 +11,14 @@ BEGIN
         'assistant_conversations','assistant_turns','assistant_actions','assistant_attachments','assistant_model_preferences',
         'assistant_graph_threads','work_consumptions','source_workbooks','source_workbook_versions','source_workbook_editor_sessions',
         'technical_instruction_documents','technical_instruction_revisions','technical_instruction_operations',
-        'technical_instruction_search','source_workbook_equipment','source_workbook_schedule_rows','source_workbook_preparations'
+        'technical_instruction_search','source_workbook_equipment','source_workbook_schedule_rows','source_workbook_preparations',
+        'source_workbook_row_links'
     ]) name WHERE NOT EXISTS (
         SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('public.'||name) AND c.contype='p');
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime table/primary key: %',missing; END IF;
     SELECT count(*) INTO amount FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
         WHERE n.nspname='public' AND c.contype='p' AND c.conrelid<>coalesce(to_regclass('public.fixrate_schema_migrations'),0::oid);
-    IF amount<>74 THEN RAISE EXCEPTION 'Expected 74 application primary keys, found %',amount; END IF;
+    IF amount<>75 THEN RAISE EXCEPTION 'Expected 75 application primary keys, found %',amount; END IF;
     SELECT string_agg(expected.rel||'.'||expected.col,', ') INTO missing FROM (VALUES
         ('schedule_entries','source_date'),('work_orders','overdue_since_at'),('work_reports','execution_context'),('work_readings','phase'),('evidence_files','verification_context'),('equipment','revision'),('work_orders','revision'),('work_orders','planned_end_at'),
         ('work_reports','checklist_snapshot'),('acceptance_reviews','decision_context'),
@@ -34,7 +35,9 @@ BEGIN
         ('work_consumptions','idempotency_key'),('equipment_components','replacement_work_report_id'),
         ('source_workbooks','original_sha256'),('source_workbooks','schedule_applied_version'),('source_workbook_versions','content'),
         ('source_workbook_versions','size_bytes'),('source_workbook_versions','schedule_options'),
-        ('source_workbook_preparations','revision'),('source_workbook_preparations','settings'),
+         ('source_workbook_preparations','revision'),('source_workbook_preparations','settings'),
+         ('source_workbook_row_links','supersedes_revision'),('source_workbook_row_links','source_sha256'),
+         ('source_workbook_row_links','provenance'),('source_workbook_row_links','regulation_edition_id'),
         ('source_workbook_editor_sessions','snapshot_sha256'),
         ('technical_instruction_revisions','original_content'),('technical_instruction_revisions','approved_by'),
         ('technical_instruction_operations','operation_id'),('technical_instruction_search','search_vector')
@@ -46,7 +49,7 @@ BEGIN
         'schedule_entries_source_occurrence','schedule_entries_binding_source_slot','employee_shift_rules_worker',
         'source_catalog_index_vector','assistant_graph_threads_conversation_idx','work_consumptions_attempt',
         'source_workbooks_site_created','source_workbook_editor_sessions_book','technical_instructions_by_operation',
-        'technical_instruction_search_words'
+         'technical_instruction_search_words','source_workbook_row_links_root'
     ]) name WHERE to_regclass('public.'||name) IS NULL;
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime indexes: %',missing; END IF;
 

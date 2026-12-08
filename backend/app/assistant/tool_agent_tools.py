@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from app.schemas.assistant import ReportAttachAndSubmit
 from app.schemas.catalog_decisions import DecisionPatch
+from app.schemas.workbook_preparation import SourceRowLinksPreview
 from app.integration.order_table import Preview as WorksheetPreview
 from app.security.permissions import has_role, permission_profile, permits
 from . import service
@@ -68,6 +69,18 @@ class CompareWorkbookVersions(StoredWorkbookVersion):
 
 class PreviewWorkbookReplacement(StoredWorkbookVersion):
     attachment_id: UUID
+
+
+class WorkbookRowLinksQuery(StoredWorkbookVersion):
+    sheet: str | None = Field(default=None, min_length=1, max_length=255)
+    checked_on: date | None = None
+    q: str = Field(default='', max_length=120)
+    history: bool = False
+    offset: int = Field(default=0, ge=0, le=100_000)
+
+
+class WorkbookRowLinksCommand(StoredWorkbookVersion):
+    links: SourceRowLinksPreview
 
 
 class WorkbookLookup(Arguments):
@@ -547,6 +560,16 @@ class ToolSession:
         if 'workbook_replacement_preview' in self.registry:
             self.definition['preview_workbook_replacement'] = (PreviewWorkbookReplacement,
                 'Сверить XLSX текущего сообщения с актуальной версией книги. Только сводка без записи и без публикации.')
+        if 'workbook_row_links' in self.registry:
+            self.definition.update({
+                'find_workbook_row_links': (WorkbookRowLinksQuery,
+                    'Укажите один сохранённый лист для чтения связей или дату, которую назвал пользователь, для поиска точных редакций.'),
+                'preview_workbook_row_links': (WorkbookRowLinksCommand,
+                    'Сверить выбранные пользователем строки с явно выбранными редакциями. Не трактует отметки и не пишет.'),
+                'propose_workbook_row_links': (WorkbookRowLinksCommand,
+                    'Только по явной просьбе подготовить подтверждение точных связей строк с указанными редакциями. '
+                    'Требует основание и дату пользователя; не утверждает нормы и не публикует ППР.'),
+            })
         if 'workbook_upload' in self.registry:
             self.definition.update({
                 'propose_workbook_write': (WorkbookWrite, 'Только по явной просьбе подготовить карточку. upload — новый оригинал; from_catalog — открыть оригинал сохранённого каталога; append_version — новая версия из указанного личного XLSX текущего сообщения, version — последняя сохранённая версия; prepare_catalog — черновик каталога из указанной версии. Не изменяет наряды.'),
@@ -741,6 +764,19 @@ class ToolSession:
         result = await self.backend('workbook_replacement_preview', path={'book_id': str(args.book_id)},
             body={**self._xlsx_attachment(args.attachment_id), 'expected_version': args.version})
         return Observation(result, resources=(result['resource'],))
+
+    async def find_workbook_row_links(self, args):
+        return await self.backend('workbook_row_links', path=args.model_dump(mode='json', include={'book_id','version'}),
+            query=args.model_dump(mode='json', exclude={'book_id','version'}, exclude_none=True))
+
+    async def preview_workbook_row_links(self, args):
+        return await self.backend('workbook_row_links_preview', path=args.model_dump(mode='json', include={'book_id','version'}),
+            body=args.links.model_dump(mode='json'))
+
+    async def propose_workbook_row_links(self, args):
+        return await self._propose_change('workbook_row_links_save', dict(
+            path=args.model_dump(mode='json', include={'book_id','version'}),
+            body=dict(args.links.model_dump(mode='json'), request_id=str(uuid4()))))
 
     async def _propose_change(self, name, arguments, note=''):
         if self.proposal:

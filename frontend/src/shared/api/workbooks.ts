@@ -91,6 +91,7 @@ export interface PreparationSettings {
 }
 interface PreparationData {
   sheets:PreparationSheet[]; source_sheets:string[]; choices:PreparationChoice[];
+  source_sha256:string;
   settings:PreparationSettings|null; settings_by_sheet:Record<string,PreparationSettings>;
   suggestions:Record<string,PreparationSettings>; revision:number;
 }
@@ -106,7 +107,39 @@ export interface PreparationPreview {
 export interface PreparationCommand {
   settings:PreparationSettings; request_id:string; expected_revision:number; confirmation_token?:string|null;
 }
-interface PreparationResult {preview:PreparationPreview; applied:boolean; revision:number}
+interface PreparationResult {preview:PreparationPreview; applied:boolean; revision:number; settings?:PreparationSettings}
+export type RowLinkTarget = {
+  binding_id:string;binding_revision:number;equipment_id:string;operation_template_id:string;
+  maintenance_rule_id:string;regulation_edition_id:string;
+};
+export type RowLinkChoice = RowLinkTarget & {
+  asset_code:string;asset_name:string;operation_code:string;operation_name:string;
+  system_name:string;rule_version:number;edition_code:string;effective_from:string;effective_until:string|null;
+};
+export type RowLinkInput = {
+  row:number;header_row:number;address:string;target:RowLinkTarget;supersedes_revision?:number|null;
+};
+export type RowLinksPreviewInput = {
+  sheet:string;checked_on:string;source_sha256:string;expected_revision:number;reason:string;
+  manual?:PreparationManualMapping|null;rows:RowLinkInput[];
+};
+export type RowLinksCommand = RowLinksPreviewInput & {request_id:string};
+export type RowLinkFacts = RowLinkInput & {
+  rule:string;range:string|null;rule_version:number;edition_code:string;
+  norm_source:{address:string|null;state:'unmapped'|'missing'|'blank'|'literal'|'formula'|'merged'|'ambiguous'|'error';
+    range?:string;anchor?:string};
+};
+export type SavedRowLink = RowLinkFacts & {
+  revision:number;book_id:string;version:number;sheet:string;source_sha256:string;
+  checked_on:string;reason:string;author_id:string;confirmed_at:string;
+};
+export type RowLinksPreview = {
+  revision:number;can_confirm:boolean;links:RowLinkFacts[];
+  issues:{code:string;message:string;sheet:string;row:number;address:string}[];
+};
+export type RowLinksResult = {revision:number;confirmed_count:number;applied:false;links:SavedRowLink[]};
+type RowLinksPage<T> = {revision:number;items:T[];next_offset:number|null};
+const rowLinks = (id:string,version:number) => `${ver(id,version)}/preparation/row-links`;
 export interface ScheduleFile {
   book_id:string|null; catalog_id:string|null; filename:string; document_type:WorkbookType; version:number|null;
   created_at:string; starts_on:string|null; ends_on:string|null; state:ScheduleState;
@@ -234,6 +267,18 @@ export const workbooks = {
     request<PreparationPreview>(`${ver(id,version)}/preparation/preview`,post(settings),{readOnly:true}),
   preparationCommit: (id:string,version:number,command:PreparationCommand)=>
     request<PreparationResult>(`${ver(id,version)}/preparation`,post(command)),
+  rowLinkChoices: (id:string,version:number,checked_on:string,q:string,offset:number,signal?:AbortSignal)=>
+    request<RowLinksPage<RowLinkChoice>>(`${rowLinks(id,version)}?${new URLSearchParams({checked_on,q,offset:String(offset)})}`,{signal}),
+  rowLinkHistory: (id:string,version:number,sheet:string,history:boolean,offset:number,signal?:AbortSignal)=>
+    request<RowLinksPage<SavedRowLink>>(`${rowLinks(id,version)}?${new URLSearchParams({sheet,history:String(history),offset:String(offset),limit:'50'})}`,{signal}),
+  rowLinkCurrent: (id:string,version:number,sheet:string,rows:number[],signal?:AbortSignal)=>{
+    const query=new URLSearchParams({sheet});rows.forEach(row=>query.append('rows',String(row)));
+    return request<RowLinksPage<SavedRowLink>>(`${rowLinks(id,version)}?${query}`,{signal});
+  },
+  rowLinkPreview: (id:string,version:number,command:RowLinksPreviewInput,signal?:AbortSignal)=>
+    request<RowLinksPreview>(`${rowLinks(id,version)}/preview`,{...post(command),signal},{readOnly:true}),
+  rowLinkSave: (id:string,version:number,command:RowLinksCommand)=>
+    request<RowLinksResult>(rowLinks(id,version),post(command)),
   list: (offset: number) => request<WorkbookPage>(`${root}?offset=${offset}`),
   details: (id: string, version: number) => request<WorkbookVersion>(ver(id,version)),
   versions: (id: string, offset: number, signal?:AbortSignal) => request<WorkbookPage>(`${versions(id)}?offset=${offset}`,{signal}),

@@ -7856,6 +7856,167 @@
       "operator": "unavailable"
     },
     {
+      "name": "workbook_row_links",
+      "title": "Прочитать подтверждённые связи строк листа или найти точные действующие редакции на указанную дату",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_source_links:register_routes.<locals>.list_links",
+      "operation_id": "list_links_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "checked_on",
+          "history",
+          "limit",
+          "offset",
+          "q",
+          "recorded_revision",
+          "rows",
+          "sheet"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_row_links_preview",
+      "title": "Проверить выбранные строки и конкретные редакции, не сохраняя связи и не публикуя ППР",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_source_links:register_routes.<locals>.preview_links",
+      "operation_id": "preview_links_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links_preview_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "checked_on",
+          "expected_revision",
+          "manual",
+          "reason",
+          "rows",
+          "sheet",
+          "source_sha256"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_row_links_save",
+      "title": "Подтвердить только точные связи строк с действующими редакциями. Не утверждает норму и не публикует ППР",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_source_links:register_routes.<locals>.save_links",
+      "operation_id": "save_links_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "checked_on",
+          "expected_revision",
+          "manual",
+          "reason",
+          "request_id",
+          "rows",
+          "sheet",
+          "source_sha256"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
       "name": "workbook_versions",
       "title": "Получить историю версий исходной книги Excel",
       "method": "GET",

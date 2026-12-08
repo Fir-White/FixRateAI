@@ -20,7 +20,8 @@ EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
 SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'catalog_decision', 'instruction_generate',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
-                                 'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete'}
+                                  'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
+                                  'workbook_row_links_save'}
 _SUMMARIES = {
     'confirmed': 'Изменение проверено по сохранённому состоянию.',
     'failed': 'Сохранённое состояние не подтверждает запрошенное изменение.',
@@ -470,6 +471,33 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
     # rechecks it. A tool descriptor does not confer authorization.
     from .tools import TOOLS
     try:
+        if tool.name == 'workbook_row_links_save':
+            from app.schemas.workbook_preparation import SourceRowLinksSave
+            command = SourceRowLinksSave.model_validate(arguments['body']).model_dump(mode='json')
+            value = _unwrap(receipt) or {}
+            revision = command['expected_revision']+1
+            if value.get('revision') != revision or value.get('applied') is not False:
+                return _outcome('unverified', 'row_links_receipt_mismatch', before, receipt, None)
+            read = next(item for item in TOOLS if item.name == 'workbook_row_links')
+            after = []
+            offset = 0
+            for _ in range(12):
+                page = await invoke(app, read, validate_arguments(app, read, {
+                    'path': arguments['path'], 'query': {'sheet': command['sheet'], 'recorded_revision': revision,
+                                                       'offset': offset, 'limit': 100},
+                }), headers)
+                after.extend(page['items'])
+                offset = page['next_offset']
+                if offset is None:
+                    break
+            keys = ('row','header_row','address','target','supersedes_revision')
+            expected = [{k: row[k] for k in keys} for row in sorted(command['rows'], key=lambda row: row['row'])]
+            actual = [{k: row[k] for k in keys} for row in after]
+            checks = (offset is None, expected == actual, after == value.get('links'),
+                      all(row['source_sha256'] == command['source_sha256'] and row['checked_on'] == command['checked_on']
+                          and row['reason'] == command['reason'] for row in after))
+            return _outcome('confirmed' if all(checks) else 'failed', 'row_links_readback', before, receipt,
+                            {'revision': revision}, checks)
         if tool.name == 'workbook_delete':
             book_id = arguments['path']['book_id']
             version = arguments['query']['expected_version']

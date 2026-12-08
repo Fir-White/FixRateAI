@@ -21,7 +21,7 @@ from app.schemas.workbook_preparation import (
 from app.scheduling.recurrence import evenly_spaced_positions, occurrence_dates
 from app.workbook_cells import column_index, protected_ranges, sheet_parts
 
-from .schedule_sources import MONTHS, _source_sections, heading, hidden_row, location, normalized_columns, value
+from .schedule_sources import CAPTIONS, MONTHS, _source_sections, heading, hidden_row, location, normalized_columns, value
 from .workbook_grid import PORTION, grid_row_start
 from .workbook_schedule import ScheduleRow
 
@@ -63,13 +63,15 @@ def _selected_columns(cells, inferred):
     }
 
 
-def _sheet_geometry(worksheet):
+def _sheet_geometry(worksheet, *, source_merges=None):
     merges = defaultdict(list)
     hidden = []
     for (left, top, right, bottom), merged in protected_ranges(worksheet):
         if merged and 1 <= left <= right <= 16384 and 1 <= top <= bottom <= 1048576:
             ref = f"{column(left)}{top}:{column(right)}{bottom}"
             merges[column(left)].append((top, bottom, ref))
+            if source_merges is not None:
+                source_merges.append((left, top, right, bottom, ref))
     for node in worksheet.findall(f"{{{NS}}}cols/{{{NS}}}col"):
         if node.get("hidden") in ("1", "true"):
             hidden.append((int(node.get("min", "0")), int(node.get("max", "0"))))
@@ -191,7 +193,7 @@ def _header_context(name, rows, merges, start, header, calendar):
     return context
 
 
-def _section(name, rows, layout, start, end, geometry, *, manual=None, subject="schedule"):
+def _section(name, rows, layout, start, end, geometry, *, manual=None, subject="schedule", link_norm_columns=None):
     axis, columns, calendar, header, first, header_row, _ = layout
     merges, hidden_columns = geometry
     by_number = dict(rows)
@@ -271,6 +273,12 @@ def _section(name, rows, layout, start, end, geometry, *, manual=None, subject="
     scope_context = [candidate for field, candidate in raw_context.items() if field in CONTEXT_FIELDS]
     header_unit = None
     norm_col = aliases.get("norm", "")
+    if link_norm_columns is not None and subject in ("schedule", "operations"):
+        titles = {col for col, label in normalized_columns(split_headers).items()
+                  if label in CAPTIONS["title"] and not _hidden_column(col, hidden_columns)}
+        if manual or len(titles | {title_col}) == 1:
+            link_norm_columns[header_row] = (norm_col if norm_col and norm_col not in calendar
+                                             and column_index(norm_col) <= 16384 else "")
     if heading(value(split_headers, norm_col)) == "норма чел ч" and "norm_unit" not in aliases:
         unit_row = header_row if value(header_cells, norm_col) else period_row
         header_unit = _candidate("norm_unit", name, unit_row, norm_col, split_headers[norm_col],
@@ -372,22 +380,29 @@ def _noncalendar_layouts(rows):
         yield ("operations", aliases | {"title": title_col}, [], index, index, number, number), subject
 
 
-def _automatic_sections(name, rows, geometry):
+def _section_layouts(name, rows):
     layouts = {layout[3]: (layout, start, "schedule" if layout[0] != "operations" else "operations")
                for _, _, layout, start, _ in _source_sections({name: rows})}
     for layout, subject in _noncalendar_layouts(rows):
-        layouts.setdefault(layout[3], (layout, layout[3], subject))
+        if layout[3] not in layouts:
+            layouts[layout[3]] = layout, layout[3], subject
+    return layouts
+
+
+def _automatic_sections(name, rows, geometry, *, link_norm_columns=None):
+    layouts = _section_layouts(name, rows)
     headers = sorted(layouts)
     sections = []
     for i, header in enumerate(headers):
         layout, start, subject = layouts[header]
         end = headers[i + 1] if i + 1 < len(headers) else len(rows)
-        if section := _section(name, rows, layout, start, end, geometry, subject=subject):
+        if section := _section(name, rows, layout, start, end, geometry, subject=subject,
+                               link_norm_columns=link_norm_columns):
             sections.append(section)
     return sections
 
 
-def _manual_section(name, rows, geometry, manual):
+def _manual_section(name, rows, geometry, manual, *, link_norm_columns=None):
     positions = {number: index for index, (number, _) in enumerate(rows)}
     heading_row, period_row = manual.header_row, manual.period_row or manual.header_row
     for number in (heading_row, period_row):
@@ -412,8 +427,12 @@ def _manual_section(name, rows, geometry, manual):
     for col in [*sorted(mapped), *calendar]:
         if col not in visible_columns or _hidden_column(col, hidden):
             raise ValueError(f"Колонка {col} отсутствует или скрыта. Выберите видимую колонку.")
+    layouts = _section_layouts(name, rows) if link_norm_columns is not None else {}
     if manual.axis != "operations":
         subject = "schedule"
+    elif (recognized := layouts.get(positions[heading_row])) \
+            and recognized[2] in ("schedule", "operations") and recognized[0][1]["title"] == manual.title_column:
+        subject = "operations"
     elif manual.columns.get("part"):
         subject = "parts"
     elif manual.columns.get("equipment") or manual.columns.get("equipment_code"):
@@ -422,7 +441,9 @@ def _manual_section(name, rows, geometry, manual):
         subject = "operations"
     header = positions[heading_row]
     layout = (manual.axis, {"title": manual.title_column}, calendar, header, positions[period_row], heading_row, period_row)
-    section = _section(name, rows, layout, 0, len(rows), geometry, manual=manual, subject=subject)
+    end = min((index for index in layouts if index>header), default=len(rows))
+    section = _section(name, rows, layout, 0, end, geometry, manual=manual, subject=subject,
+                       link_norm_columns=link_norm_columns)
     if not section:
         raise ValueError("В выбранных строках нет названий. Проверьте колонку и границы данных.")
     return section
@@ -430,6 +451,73 @@ def _manual_section(name, rows, geometry, manual):
 
 def inspect_preparation(content, *, sheet=None, manual=None):
     """Read supported source blocks without changing the stored XLSX."""
+    return _inspect_source(content, sheet=sheet, manual=manual)
+
+
+def inspect_source_links(content, *, sheet, manual=None) -> dict[tuple[int, int, str], dict]:
+    """Return coordinates and cell states, not values or planning decisions."""
+    facts = {}
+    _inspect_source(content, sheet=sheet, manual=manual, link_facts=facts)
+    return facts
+
+
+def _link_facts(rows, sections, norm_columns, source_merges, *, excluded_rows=()):
+    cells_by_row = dict(rows)
+    projected_merges = {}
+    def spans_for(col):
+        if col not in projected_merges:
+            index = column_index(col)
+            spans = sorted((top, bottom, ref) for left, top, right, bottom, ref in source_merges
+                           if left <= index <= right)
+            ambiguous = any(previous[1] >= following[0] for previous, following in zip(spans, spans[1:]))
+            projected_merges[col] = None if index > 16384 or ambiguous else {col: spans}
+        return projected_merges[col]
+
+    for section in sections:
+        if section.header_row not in norm_columns or section.header_row in excluded_rows:
+            continue
+        norm_col = norm_columns[section.header_row]
+        for row in section.rows:
+            if row.row in excluded_rows:
+                continue
+            col = row.column
+            merges = spans_for(col)
+            if merges is None:
+                continue
+            cells = cells_by_row[row.row]
+            anchor = cells[col]
+            address = anchor["address"]
+            span = _merged_span(merges, row.row, col)
+            if anchor["formula"] or anchor["cell_type"] == "e" or (span and span[2].split(":")[0] != address):
+                continue
+            cell = cells.get(norm_col)
+            norm_source = dict(address=f"{norm_col}{row.row}" if norm_col else None)
+            if not norm_col:
+                norm_source["state"] = "unmapped"
+            elif (norm_merges := spans_for(norm_col)) is None:
+                norm_source["state"] = "ambiguous"
+            elif norm_span := _merged_span(norm_merges, row.row, norm_col):
+                norm_source.update(state="merged", range=norm_span[2], anchor=norm_span[2].split(":")[0])
+            else:
+                norm_source["state"] = ("missing" if cell is None else "formula" if cell["formula"] else
+                                        "error" if cell["cell_type"] == "e" else "literal" if cell["text"] != "" else "blank")
+            yield (section.header_row, row.row, address), dict(
+                address=address, rule="manual_column" if section.manual else "recognized_header",
+                range=span[2] if span else None,
+                norm_source=norm_source,
+            )
+
+
+def _registry_rows(name, rows):
+    layouts = _section_layouts(name, rows)
+    headers = sorted(layouts)
+    return {number
+            for start, end in zip(headers, headers[1:] + [len(rows)])
+            if layouts[start][2] in ("equipment", "parts")
+            for number, _ in rows[start:end]}
+
+
+def _inspect_source(content, *, sheet, manual, link_facts=None):
     sheet_states = {}
     workbook = read_workbook(content, datetime_cells=True, provenance=True, sheet_states=sheet_states)
     if manual and (sheet not in workbook or sheet_states.get(sheet)):
@@ -438,14 +526,20 @@ def inspect_preparation(content, *, sheet=None, manual=None):
     with ZipFile(BytesIO(content)) as package:
         parts = sheet_parts(package)
         for name, rows in workbook.items():
-            if sheet_states[name] or (sheet and not manual and name != sheet):
+            if sheet_states[name] or (name != sheet and (link_facts is not None or (sheet and not manual))):
                 continue
+            norm_columns = {} if link_facts is not None else None
+            source_merges = [] if link_facts is not None else None
             try:
-                geometry = _sheet_geometry(xml(package.read(parts[name])))
+                geometry = _sheet_geometry(xml(package.read(parts[name])), source_merges=source_merges)
             except (TypeError, AttributeError, ValueError):
                 raise ValueError("Не удалось прочитать скрытые и объединённые области листа.") from None
-            result = ([_manual_section(name, rows, geometry, manual)] if manual and name == sheet else
-                      _automatic_sections(name, rows, geometry))
+            result = ([_manual_section(name, rows, geometry, manual, link_norm_columns=norm_columns)]
+                      if manual and name == sheet else
+                      _automatic_sections(name, rows, geometry, link_norm_columns=norm_columns))
+            if link_facts is not None:
+                excluded_rows = _registry_rows(name, rows) if manual else ()
+                link_facts.update(_link_facts(rows, result, norm_columns, source_merges, excluded_rows=excluded_rows))
             if result:
                 sections[name] = result
     return [PreparationSheet(name=name, sections=items) for name, items in sections.items()]

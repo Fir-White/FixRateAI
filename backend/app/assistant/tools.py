@@ -434,6 +434,13 @@ async def invoke(app,tool,args,headers):
     return payload
 
 async def preflight(app,tool,args,headers,*,assignment_summary=None):
+    if tool.name == 'workbook_row_links_save':
+        read = next(t for t in TOOLS if t.name == 'workbook_row_links_preview')
+        body = {key:value for key,value in args['body'].items() if key != 'request_id'}
+        preview = await invoke(app, read, validate_arguments(app, read, dict(path=args['path'], body=body)), headers)
+        if not preview['can_confirm']:
+            raise HTTPException(409, 'Сопоставление содержит конфликт. Сверьте строки или редакции.')
+        return {key: preview[key] for key in ('source_sha256','revision','links')}
     if tool.name == 'workbook_preparation_save' and args['body'].get('confirmation_token'):
         read = next(t for t in TOOLS if t.name == 'workbook_preparation_preview')
         body = args['body']

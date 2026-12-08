@@ -107,6 +107,7 @@ def _suggestions(v, scope, sheets, saved):
     previous = v.session.scalars(text("""
         SELECT settings FROM source_workbook_preparations
         WHERE site_id=:site AND (book_id<>:book OR version<>:version)
+          AND settings ? 'by_sheet'
         ORDER BY updated_at DESC LIMIT 25
     """), scope)
     suggestions = {}
@@ -558,7 +559,7 @@ def register_routes(app, views):
                     updated_by=EXCLUDED.updated_by,updated_at=now()
             """), dict(scope, revision=revision+1, actor=actor, settings=json.dumps(stored, ensure_ascii=False)))
             result["confirmation_token"] = None
-            receipt = dict(preview=result, applied=apply, revision=revision+1)
+            receipt = dict(preview=result, applied=apply, revision=revision+1, settings=settings)
             v.repo.add("audit_events", audit_event_id=identity, site_id=scope["site"], actor_type="user",
                        actor_user_id=actor, entity_type="source_workbooks", entity_id=book_id,
                        action="apply_preparation" if apply else "save_preparation",
