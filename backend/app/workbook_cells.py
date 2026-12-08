@@ -238,14 +238,23 @@ def patch_sheet(content, title, sheet_rows, spans, updates, added, removed=(), *
         if any(cell["formula"] for cell in known[number].values()) or any(
                 top <= number <= bottom for (_, top, _, bottom), _ in spans):
             raise ValueError(f"Строка {number}: формулы, объединения или защита листа.")
-    changes = dict(updates) | {next_row + i: values for i, values in enumerate(added)}
-    for number, values in changes.items():
+    candidates = dict(updates) | {next_row + i: values for i, values in enumerate(added)}
+    changes = {}
+    for number, values in candidates.items():
+        existing = known.get(number, {})
+        edited = {}
         for col, value in values.items():
-            old = known.get(number, {}).get(col, {})
+            old = existing.get(col, {})
             if column_index(col) > 16384 or XML_CONTROL.search(value):
                 raise ValueError(f"{col}{number}: недопустимое значение или колонка.")
             if old.get("formula") or cell_is_protected(col, number, spans):
                 raise ValueError(f"{col}{number}: формула или защищённая ячейка.")
+            # Compare literal strings with whitespace, but keep the serial behind a displayed date.
+            key = "text" if old.get("cell_type") in {"s", "inlineStr", "str"} else "value"
+            if old.get(key) != value:
+                edited[col] = value
+        if edited or number >= next_row:
+            changes[number] = edited
     result = BytesIO()
     with ZipFile(BytesIO(content)) as source:
         member = sheet_parts(source)[title]
@@ -288,15 +297,16 @@ def patch_sheet(content, title, sheet_rows, spans, updates, added, removed=(), *
                     first = f"{column(min(left, *cols))}{min(top, *rows)}"
                     last = f"{column(max(right, *cols))}{max(bottom, *rows)}"
                     dimensions[0].setAttribute("ref", first if first == last else f"{first}:{last}")
-            patched = document.toxml(encoding="utf-8")
-        with ZipFile(result, "w", ZIP_DEFLATED) as target:
-            for entry in source.infolist():
-                # A repeat of the same patch must not change the checksum through ZIP timestamps.
-                info = ZipInfo(entry.filename, entry.date_time)
-                if info.is_dir():
-                    info.external_attr = (0o40775 << 16) | 0x10
-                target.writestr(info, patched if entry.filename == member else source.read(entry), compress_type=ZIP_DEFLATED)
-    data = result.getvalue()
+            patched = document.toxml(encoding="utf-8") if changes or removed else None
+        if patched is not None:
+            with ZipFile(result, "w", ZIP_DEFLATED) as target:
+                for entry in source.infolist():
+                    # A repeat of the same patch must not change the checksum through ZIP timestamps.
+                    info = ZipInfo(entry.filename, entry.date_time)
+                    if info.is_dir():
+                        info.external_attr = (0o40775 << 16) | 0x10
+                    target.writestr(info, patched if entry.filename == member else source.read(entry), compress_type=ZIP_DEFLATED)
+    data = content if patched is None else result.getvalue()
     if validate_result or not data or len(data) > MAX_FILE:
         read_workbook(data)
     return data

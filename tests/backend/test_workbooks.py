@@ -5,13 +5,14 @@ from io import BytesIO
 from pathlib import Path
 from random import Random
 from uuid import uuid4
+from xml.etree import ElementTree as ET
 import zipfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from sqlalchemy import text
 
-from app.catalog_excel import MAX_FILE, column, read_workbook, write_workbook
+from app.catalog_excel import MAX_FILE, NS, column, read_workbook, write_workbook
 from app.integration.registry_excel import PART, WORK
 from app.security.sessions import COOKIE, digest
 from app.workbook_cells import add_sheet, cell_is_protected, patch_sheet, read_sheet, sheet_parts
@@ -100,6 +101,100 @@ def test_independent_save_of_identical_cells_keeps_the_existing_version(workbook
             part.filename: part.date_time for part in after.infolist()
         }
     assert [item["version"] for item in chief.get(versions).json()["items"]] == [2, 1]
+
+
+def test_saving_original_value_does_not_create_first_revision(workbook_site):
+    engine, _, admin, _, ids = workbook_site
+    chief = admin.chief
+    original = write_workbook({"Лист": [["Без изменений"]], "Контроль": [["Второй лист"]]})
+    uploaded = upload(chief, original)
+    assert uploaded.status_code == 201
+    book = uploaded.json()["book_id"]
+    versions = f"{BASE}/{book}/versions"
+    for _ in range(2):
+        response = chief.post(versions + "/1/cells", json=dict(
+            sheet="Лист", request_id=str(uuid4()), edits=[dict(row=1, values={"A": "Без изменений"})]))
+        assert response.status_code == 200, response.text
+        assert response.json()["workbook"]["version"] == 1
+        assert response.json()["workbook"]["sha256"] == sha256(original).hexdigest()
+
+    assert chief.get(versions + "/1/xlsx").content == original
+    with engine.connect() as conn:
+        scope = dict(site=ids["site"], book=book)
+        rows = conn.execute(text("""SELECT version,sha256,content FROM source_workbook_versions
+            WHERE site_id=:site AND book_id=:book"""), scope).all()
+        assert [(version, digest, bytes(content)) for version, digest, content in rows] == [
+            (1, sha256(original).hexdigest(), original)]
+        assert conn.scalar(text("""SELECT count(*) FROM audit_events WHERE site_id=:site
+            AND entity_type='source_workbooks' AND entity_id=:book AND action='save_version'"""), scope) == 0
+
+
+def test_mixed_patch_preserves_unmodified_rich_text_and_numeric_date():
+    original = write_workbook({"Лист": [["Значение", "До", "Дата"]], "Контроль": [["Второй лист"]]})
+    buffer = BytesIO()
+    with ZipFile(BytesIO(original)) as source, ZipFile(buffer, "w") as target:
+        member = sheet_parts(source)["Лист"]
+        for entry in source.namelist():
+            if entry == member:
+                target.writestr(entry, f'''<worksheet xmlns="{NS}"><sheetData><row r="1">
+                  <c r="A1" t="inlineStr"><is><r><rPr><b/></rPr><t>Тест</t></r><r><t> XLSX</t></r></is></c>
+                  <c r="B1" t="inlineStr"><is><t>До</t></is></c><c r="C1" s="1"><v>46023.5</v></c>
+                  </row></sheetData></worksheet>''')
+            else:
+                target.writestr(entry, source.read(entry))
+        target.writestr("xl/styles.xml", f'''<styleSheet xmlns="{NS}">
+            <cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>''')
+    content = buffer.getvalue()
+    rows = read_workbook(content, provenance=True)["Лист"]
+    assert rows[0][1]["C"]["value"] == "2026-01-01"
+    result = patch_sheet(content, "Лист", rows, [], {1: {"A": "Тест XLSX", "B": "После", "C": "2026-01-01"}}, [])
+
+    def cells(package):
+        root = ET.fromstring(package.read(member))
+        return {node.get("r"): node for node in root.findall(f".//{{{NS}}}c")}
+
+    with ZipFile(BytesIO(content)) as before, ZipFile(BytesIO(result)) as after:
+        old, new = cells(before), cells(after)
+        for key in ("A1", "C1"):
+            assert ET.tostring(new[key]) == ET.tostring(old[key])
+        assert new["B1"].findtext(f"{{{NS}}}is/{{{NS}}}t") == "После"
+        assert after.namelist() == before.namelist()
+        assert all(before.read(name) == after.read(name) for name in before.namelist() if name != member)
+
+
+@pytest.mark.parametrize(("cell", "value"), [("A", "15"), ("C", "")])
+def test_unchanged_protected_cells_cannot_be_saved(cell, value):
+    original = write_workbook({"Лист": [[15, "Группа", None, "До"]]})
+    buffer = BytesIO()
+    with ZipFile(BytesIO(original)) as source, ZipFile(buffer, "w") as target:
+        member = sheet_parts(source)["Лист"]
+        for entry in source.namelist():
+            data = source.read(entry)
+            if entry == member:
+                root = ET.fromstring(data)
+                formula = root.find(f'.//{{{NS}}}c[@r="A1"]')
+                formula.clear()
+                formula.set("r", "A1")
+                ET.SubElement(formula, f"{{{NS}}}f").text = "10+5"
+                ET.SubElement(formula, f"{{{NS}}}v").text = "15"
+                merges = ET.SubElement(root, f"{{{NS}}}mergeCells", count="1")
+                ET.SubElement(merges, f"{{{NS}}}mergeCell", ref="B1:C1")
+                data = ET.tostring(root)
+            target.writestr(entry, data)
+    content = buffer.getvalue()
+    rows, spans = read_sheet(content, read_workbook(content, provenance=True), "Лист")
+    with pytest.raises(ValueError, match=rf"{cell}1: формула или защищённая ячейка"):
+        patch_sheet(content, "Лист", rows, spans, {1: {cell: value, "D": "После"}}, [])
+
+
+def test_literal_whitespace_change_is_not_a_noop():
+    content = write_workbook({"Лист": [["  Тест  "]]})
+    rows = read_workbook(content, provenance=True)["Лист"]
+    assert patch_sheet(content, "Лист", rows, [], {1: {"A": "  Тест  "}}, []) == content
+    result = patch_sheet(content, "Лист", rows, [], {1: {"A": "Тест"}}, [])
+    with ZipFile(BytesIO(result)) as package:
+        root = ET.fromstring(package.read("xl/worksheets/sheet1.xml"))
+        assert root.findtext(f".//{{{NS}}}t") == "Тест"
 
 
 def test_expired_workbook_session_cannot_write_and_same_scope_can_retry(workbook_site):
