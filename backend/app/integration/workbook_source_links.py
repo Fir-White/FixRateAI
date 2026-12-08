@@ -18,7 +18,7 @@ from .workbooks import CACHE, lock_book, read_version, require_editor
 
 LINKS = PREPARATION + "/row-links"
 _TARGET_FIELDS = tuple(SourceRowLinkTarget.model_fields)
-_ELIGIBLE = """
+_CHOICE_FIELDS = """
     SELECT b.binding_id, b.revision AS binding_revision, b.equipment_id, b.maintenance_rule_id,
            r.operation_template_id, r.regulation_edition_id, r.rule_version, d.edition_code,
            e.asset_code,e.name AS asset_name,s.name AS system_name,
@@ -26,6 +26,8 @@ _ELIGIBLE = """
            coalesce(nullif(r.schedule_parameters->'operation_metadata'->>'title',''),o.title) AS operation_name,
            greatest(b.valid_from, r.active_from, d.effective_from) AS effective_from,
            least(b.valid_to, r.active_until, d.effective_to) AS effective_until
+"""
+_ELIGIBLE_JOINS = """
     FROM rule_equipment b
     JOIN equipment e USING (site_id,equipment_id)
     JOIN engineering_systems s ON (s.site_id,s.system_id)=(b.site_id,b.system_id)
@@ -41,6 +43,13 @@ _ELIGIBLE = """
       AND (least(b.valid_to, r.active_until, d.effective_to) IS NULL
            OR :checked_on<=least(b.valid_to, r.active_until, d.effective_to))
 """
+
+_ELIGIBLE = _CHOICE_FIELDS + _ELIGIBLE_JOINS
+_NORM_ELIGIBLE = _CHOICE_FIELDS + """
+           ,r.norm_hours,r.norm_hours_basis,r.schedule_parameters->>'norm_unit' AS norm_unit,
+           r.schedule_parameters->>'methodology_ref' AS methodology_ref,
+           doc.regulation_document_id,r.source_ref AS rule_source_ref,d.source_sha256 AS edition_sha256
+""" + _ELIGIBLE_JOINS
 
 _CURRENT = """ AND NOT EXISTS (
     SELECT 1 FROM source_workbook_row_links newer

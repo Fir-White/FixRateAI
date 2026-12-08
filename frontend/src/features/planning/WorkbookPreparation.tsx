@@ -145,17 +145,42 @@ function preparationSettings(sheet:string,draft:Draft,annual:Set<number>):Prepar
 export function WorkbookPreparation(props:Props) {
   const {id,version,open,onClose,portalTarget}=props;
   const [retry,setRetry]=useState(0);
-  const query=useApiQuery(()=>workbooks.preparation(id,version),[id,version,retry],undefined,
+  const [receiptPanel,setReceiptPanel]=useState('');
+  const key=`${id}:${version}`;
+  const previous=useRef<{key:string;source:Source}|null>(null);
+  const query=useApiQuery(async()=>{
+    try {return await workbooks.preparation(id,version);}
+    catch(error) {
+      if(error instanceof ApiError&&error.status===422)return {unavailable:error.message};
+      throw error;
+    }
+  },[id,version,retry],undefined,
     `workbook-preparation:${id}:${version}`,{retainOnUnavailable:true});
-  if(query.status==='success')return <PreparationForm {...props} source={query.data}/>;
+  const source=query.status==='success'&&!('unavailable' in query.data)?query.data:null;
+  const unavailable=query.status==='success'&&'unavailable' in query.data?query.data.unavailable:null;
+  useLayoutEffect(()=>{if(source)previous.current={key,source};},[key,source]);
+  // Keep the exact pending request and its receipt mounted even if this book is no longer a schedule.
+  const retained=unavailable!==null&&receiptPanel===key&&previous.current?.key===key?previous.current.source:null;
+  const formSource=source??retained;
+  const onWriteLock=useRef(props.onWriteLock);
+  onWriteLock.current=props.onWriteLock;
+  useLayoutEffect(()=>{
+    if(!formSource&&query.status==='error')onWriteLock.current?.(false);
+  },[formSource,query.status]);
+  const setLock=(value:boolean,normReview?:boolean)=>{if(value&&normReview)setReceiptPanel(key);onWriteLock.current?.(value);};
+  const close=()=>{setReceiptPanel('');onClose();};
+  if(formSource)return <PreparationForm {...props} key={key} source={formSource} onClose={close}
+    onWriteLock={setLock} reviewUnavailable={!!retained} onReviewExit={()=>setReceiptPanel('')}/>;
   return <Modal open={open} title="Подготовить ППР" onClose={onClose} portalTarget={portalTarget} fitVisualViewport>
     {query.status==='loading'?<LoadingState label="Проверяем листы и привязки"/>
-      :<ErrorState description={query.error} action={<Button onClick={()=>setRetry(value=>value+1)}>Повторить</Button>}/>}
+      :<ErrorState description={unavailable??query.error??'Подготовка ППР недоступна.'} action={<Button onClick={()=>setRetry(value=>value+1)}>Повторить</Button>}/>}
   </Modal>;
 }
 
 function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget,sheet,year,source,onWriteLock,
-  sessionExpired,onSessionExpired}:Props&{source:Source}) {
+  sessionExpired,onSessionExpired,reviewUnavailable,onReviewExit}:Omit<Props,'onWriteLock'>&{
+    source:Source;reviewUnavailable:boolean;onReviewExit:()=>void;onWriteLock:(value:boolean,normReview?:boolean)=>void;
+  }) {
   const {profile}=useSession();
   const defaultSheet=source.settings?.sheet??(source.source_sheets.includes(sheet)?sheet:source.sheets[0]?.name??source.source_sheets[0]??'');
   const [updatedSource,setUpdatedSource]=useState<Source|null>(null);
@@ -515,7 +540,8 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
         sheet={activeSheet} manual={draft.manual} revision={revision}
         onRevisionSeen={value=>{if(value!==revision){setStale(true);setPreview(null);}}}
         onSaved={(value,previous)=>{if(previous===revision)setRevision(value);else setStale(true);setPreview(null);}}
-        onLocked={value=>{setLinksLocked(value);onWriteLock?.(value);}} onBack={()=>setStage('settings')}
+         onLocked={(value,normReview)=>{setLinksLocked(value);onWriteLock(value,normReview);}} onBack={()=>setStage('settings')}
+         reviewUnavailable={reviewUnavailable} onReviewExit={onReviewExit}
         sessionExpired={sessionExpired} onSessionExpired={onSessionExpired}/></div>}
       {stage==='mapping'&&<>
         <h3 ref={stepHeading} tabIndex={-1}>Сопоставление исходного листа</h3>

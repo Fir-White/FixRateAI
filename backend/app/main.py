@@ -1113,6 +1113,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_workbook_preparation(app, views)
     from app.integration.workbook_source_links import register_routes as register_workbook_source_links
     register_workbook_source_links(app, views)
+    from app.integration.workbook_norm_review import register_routes as register_workbook_norm_review
+    register_workbook_norm_review(app, views)
     from app.integration.technical_instructions import register_routes as register_technical_instructions
     register_technical_instructions(app, views)
     from app.integration.task_instructions import register_routes as register_task_instructions

@@ -140,6 +140,27 @@ export type RowLinksPreview = {
 export type RowLinksResult = {revision:number;confirmed_count:number;applied:false;links:SavedRowLink[]};
 type RowLinksPage<T> = {revision:number;items:T[];next_offset:number|null};
 const rowLinks = (id:string,version:number) => `${ver(id,version)}/preparation/row-links`;
+export type WorkbookNormCandidate = {
+  id:string;value:string;unit:'person_hour'|'elapsed_hour';scope:'per_asset';
+  evidence:RowLinkTarget & {edition_code:string;rule_version:number;methodology_ref:string;rule_source_ref:string;
+    asset_code:string;operation_name:string;checked_on:string};
+};
+export type WorkbookNormDecision = {
+  revision:number;action:'accept'|'correct'|'reject';previous_candidate:WorkbookNormCandidate;
+  reviewed_candidate:WorkbookNormCandidate|null;author_id:string;decided_at:string;reason:string;
+};
+export type WorkbookNormCommand = {
+  request_id:string;expected_revision:number;action:WorkbookNormDecision['action'];candidate_id:string;
+  reason:string;replacement_binding_id?:string;replacement_candidate_id?:string;
+};
+export type WorkbookNormReviewData = {
+  candidate:WorkbookNormCandidate|null;decision_revision:number;last_decision:WorkbookNormDecision|null;
+  status:'CANDIDATE'|'UNKNOWN'|'HISTORICAL'|'NOT_APPLICABLE';
+  history?:WorkbookNormDecision[];next_offset?:number|null;affects_normative:false;
+};
+type LinkCoordinate = Pick<SavedRowLink,'sheet'|'row'|'revision'>;
+const normReview=(id:string,version:number,link:LinkCoordinate,fields:Record<string,string>)=>
+  `${rowLinks(id,version)}/${link.row}/norm-review?${new URLSearchParams({sheet:link.sheet,link_revision:String(link.revision),...fields})}`;
 export interface ScheduleFile {
   book_id:string|null; catalog_id:string|null; filename:string; document_type:WorkbookType; version:number|null;
   created_at:string; starts_on:string|null; ends_on:string|null; state:ScheduleState;
@@ -279,6 +300,10 @@ export const workbooks = {
     request<RowLinksPreview>(`${rowLinks(id,version)}/preview`,{...post(command),signal},{readOnly:true}),
   rowLinkSave: (id:string,version:number,command:RowLinksCommand)=>
     request<RowLinksResult>(rowLinks(id,version),post(command)),
+  normReview:(id:string,version:number,link:LinkCoordinate,fields:Record<string,string>={},signal?:AbortSignal)=>
+    request<WorkbookNormReviewData>(normReview(id,version,link,fields),{signal}),
+  normDecide:(id:string,version:number,link:LinkCoordinate,command:WorkbookNormCommand)=>
+    request<WorkbookNormDecision>(normReview(id,version,link,{}),post(command)),
   list: (offset: number) => request<WorkbookPage>(`${root}?offset=${offset}`),
   details: (id: string, version: number) => request<WorkbookVersion>(ver(id,version)),
   versions: (id: string, offset: number, signal?:AbortSignal) => request<WorkbookPage>(`${versions(id)}?offset=${offset}`,{signal}),

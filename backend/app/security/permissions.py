@@ -38,7 +38,7 @@ TOOL_PERMISSIONS = {
     **dict.fromkeys(("workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
                      "workbook_cells_save", "workbook_type", "workbook_from_registry", "workbook_delete",
                      "workbook_replacement_preview", "workbook_row_links", "workbook_row_links_preview",
-                     "workbook_row_links_save",
+                     "workbook_row_links_save", "workbook_norm_review", "workbook_norm_decide",
                      "workbook_issued_orders", "workbook_order_rows", "workbook_order_preview", "workbook_order_apply",
                      "instruction_xlsx_export", "workbook_instruction_preview", "workbook_instruction_apply",
                      "operation_xlsx_export", "workbook_operation_preview", "workbook_operation_apply"),

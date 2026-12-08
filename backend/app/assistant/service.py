@@ -479,7 +479,8 @@ async def confirm(app,session,principal,row,headers,secret_values=None):
             value=_workbook_operation_result(value,before)
         status='uncertain' if tool.name in ('catalog_decision','instruction_generate','workbook_instruction_apply',
             'workbook_operation_apply','task_instruction_change_confirm','started_instruction_propose',
-            'started_instruction_confirm','workbook_delete','workbook_row_links_save') and verification['status']!='confirmed' else 'succeeded'
+            'started_instruction_confirm','workbook_delete','workbook_row_links_save','workbook_norm_decide'
+            ) and verification['status']!='confirmed' else 'succeeded'
         result=dict(data=bounded(value),verification=verification)
     except HTTPException as exc:
         status='uncertain' if exc.status_code>=500 or exc.status_code==413 else 'failed'

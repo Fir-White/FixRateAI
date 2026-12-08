@@ -21,7 +21,7 @@ TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_subm
 SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'catalog_decision', 'instruction_generate',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
                                   'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
-                                  'workbook_row_links_save'}
+                                  'workbook_row_links_save','workbook_norm_decide'}
 _SUMMARIES = {
     'confirmed': 'Изменение проверено по сохранённому состоянию.',
     'failed': 'Сохранённое состояние не подтверждает запрошенное изменение.',
@@ -471,6 +471,20 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
     # rechecks it. A tool descriptor does not confer authorization.
     from .tools import TOOLS
     try:
+        if tool.name == 'workbook_norm_decide':
+            value = _unwrap(receipt) or {}
+            body = arguments['body']
+            revision = body['expected_revision']+1
+            read = next(item for item in TOOLS if item.name == 'workbook_norm_review')
+            after = await invoke(app, read, validate_arguments(app, read, {
+                'path': arguments['path'], 'query': {**{k:arguments['query'][k] for k in ('sheet','link_revision')},
+                                                     'recorded_revision':revision},
+            }), headers)
+            checks = (value.get('revision') == revision,
+                      value.get('action') == body['action'], value.get('affects_normative') is False,
+                      after.get('recorded_decision') == value)
+            return _outcome('confirmed' if all(checks) else 'failed', 'norm_review_readback', before, receipt,
+                            {'revision': after.get('decision_revision')}, checks)
         if tool.name == 'workbook_row_links_save':
             from app.schemas.workbook_preparation import SourceRowLinksSave
             command = SourceRowLinksSave.model_validate(arguments['body']).model_dump(mode='json')

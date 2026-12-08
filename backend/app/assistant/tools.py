@@ -434,6 +434,23 @@ async def invoke(app,tool,args,headers):
     return payload
 
 async def preflight(app,tool,args,headers,*,assignment_summary=None):
+    if tool.name == 'workbook_norm_decide':
+        read = next(t for t in TOOLS if t.name == 'workbook_norm_review')
+        query = {key:args['query'][key] for key in ('sheet','link_revision')}
+        body = args['body']
+        async def norm(query):
+            return await invoke(app, read, validate_arguments(app, read, dict(path=args['path'], query=query)), headers)
+        current = await norm(query)
+        if (current['decision_revision'] != body['expected_revision']
+                or (current.get('candidate') or {}).get('id') != body['candidate_id']):
+            raise HTTPException(409, 'Основание или решение изменились. Сверьте строку заново.')
+        result = dict(source=current['source'], decision_revision=current['decision_revision'], candidate=current['candidate'])
+        if body['action'] == 'correct':
+            alternative = await norm(dict(query, replacement_binding_id=body.get('replacement_binding_id')))
+            result['replacement'] = alternative.get('candidate')
+            if not result['replacement'] or result['replacement']['id'] != body.get('replacement_candidate_id'):
+                raise HTTPException(409, 'Альтернативное основание изменилось.')
+        return result
     if tool.name == 'workbook_row_links_save':
         read = next(t for t in TOOLS if t.name == 'workbook_row_links_preview')
         body = {key:value for key,value in args['body'].items() if key != 'request_id'}

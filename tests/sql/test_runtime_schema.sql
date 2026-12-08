@@ -12,13 +12,13 @@ BEGIN
         'assistant_graph_threads','work_consumptions','source_workbooks','source_workbook_versions','source_workbook_editor_sessions',
         'technical_instruction_documents','technical_instruction_revisions','technical_instruction_operations',
         'technical_instruction_search','source_workbook_equipment','source_workbook_schedule_rows','source_workbook_preparations',
-        'source_workbook_row_links'
+        'source_workbook_row_links','source_workbook_norm_reviews'
     ]) name WHERE NOT EXISTS (
         SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('public.'||name) AND c.contype='p');
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime table/primary key: %',missing; END IF;
     SELECT count(*) INTO amount FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
         WHERE n.nspname='public' AND c.contype='p' AND c.conrelid<>coalesce(to_regclass('public.fixrate_schema_migrations'),0::oid);
-    IF amount<>75 THEN RAISE EXCEPTION 'Expected 75 application primary keys, found %',amount; END IF;
+    IF amount<>76 THEN RAISE EXCEPTION 'Expected 76 application primary keys, found %',amount; END IF;
     SELECT string_agg(expected.rel||'.'||expected.col,', ') INTO missing FROM (VALUES
         ('schedule_entries','source_date'),('work_orders','overdue_since_at'),('work_reports','execution_context'),('work_readings','phase'),('evidence_files','verification_context'),('equipment','revision'),('work_orders','revision'),('work_orders','planned_end_at'),
         ('work_reports','checklist_snapshot'),('acceptance_reviews','decision_context'),
@@ -38,6 +38,7 @@ BEGIN
          ('source_workbook_preparations','revision'),('source_workbook_preparations','settings'),
          ('source_workbook_row_links','supersedes_revision'),('source_workbook_row_links','source_sha256'),
          ('source_workbook_row_links','provenance'),('source_workbook_row_links','regulation_edition_id'),
+         ('source_workbook_norm_reviews','link_revision'),('source_workbook_norm_reviews','reviewed_candidate'),
         ('source_workbook_editor_sessions','snapshot_sha256'),
         ('technical_instruction_revisions','original_content'),('technical_instruction_revisions','approved_by'),
         ('technical_instruction_operations','operation_id'),('technical_instruction_search','search_vector')

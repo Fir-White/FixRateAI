@@ -240,3 +240,24 @@ class SourceRowLinksPreview(BaseModel):
 
 class SourceRowLinksSave(SourceRowLinksPreview):
     request_id: UUID
+
+
+class WorkbookNormReviewCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: UUID
+    expected_revision: int = Field(ge=0, le=2_147_483_646)
+    action: Literal["accept", "correct", "reject"]
+    candidate_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+    replacement_binding_id: UUID | None = None
+    replacement_candidate_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+    @model_validator(mode="after")
+    def replacement(self):
+        complete = self.replacement_binding_id is not None and self.replacement_candidate_id is not None
+        if self.action == "correct" and not complete:
+            raise ValueError("Для исправления выберите проверяемую редакцию и её кандидат.")
+        if self.action != "correct" and (self.replacement_binding_id is not None or self.replacement_candidate_id is not None):
+            raise ValueError("Альтернативное основание передаётся только для исправления.")
+        return self

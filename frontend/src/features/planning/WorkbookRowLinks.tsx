@@ -5,6 +5,7 @@ import {workbooks,type PreparationManualMapping,type PreparationSheet,type RowLi
 import {Button} from '@/shared/ui/Button';
 import {Callout} from '@/shared/ui/Callout';
 import {FormField,Input,Select} from '@/shared/ui/Form';
+import {WorkbookNormReview} from './WorkbookNormReview';
 
 const normLabels={unmapped:'столбец нормы не указан',missing:'ячейка отсутствует',blank:'пусто',
   literal:'исходное значение не утверждено',formula:'формула не пересчитывается',merged:'объединённая область',
@@ -12,17 +13,21 @@ const normLabels={unmapped:'столбец нормы не указан',missing
 const errorText=(error:unknown)=>error instanceof Error?error.message:'Не удалось проверить связи строк.';
 const rowLimit=300;
 const pageSize=20;
+const describeNorm=(source:SavedRowLink['norm_source'])=>
+  `${source.address?`${source.address} · `:''}${normLabels[source.state]}${source.range?` ${source.range}, якорь ${source.anchor}`:''}`;
 const targetOf=(choice:RowLinkChoice):RowLinkTarget=>({
   binding_id:choice.binding_id,binding_revision:choice.binding_revision,equipment_id:choice.equipment_id,
   operation_template_id:choice.operation_template_id,maintenance_rule_id:choice.maintenance_rule_id,
   regulation_edition_id:choice.regulation_edition_id,
 });
 
-export function WorkbookRowLinks({id,version,sourceSha,sheet,manual,revision,onSaved,onRevisionSeen,onLocked,onBack,sessionExpired,onSessionExpired,visible}:{
+export function WorkbookRowLinks({id,version,sourceSha,sheet,manual,revision,onSaved,onRevisionSeen,onLocked,onBack,sessionExpired,onSessionExpired,
+  reviewUnavailable,onReviewExit,visible}:{
   id:string;version:number;sourceSha:string;sheet:PreparationSheet;manual?:PreparationManualMapping|null;
   revision:number;onSaved:(revision:number,previous:number)=>void;onRevisionSeen:(revision:number)=>void;
-  onLocked:(value:boolean)=>void;onBack:()=>void;
+  onLocked:(value:boolean,normReview?:boolean)=>void;onBack:()=>void;
   sessionExpired?:boolean;onSessionExpired?:()=>void;
+  reviewUnavailable:boolean;onReviewExit:()=>void;
   visible:boolean;
 }) {
   const [picked,setPicked]=useState<Set<string>>(()=>new Set());
@@ -46,6 +51,7 @@ export function WorkbookRowLinks({id,version,sourceSha,sheet,manual,revision,onS
   const [attempt,setAttempt]=useState<RowLinksCommand>();
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
+  const [normLink,setNormLink]=useState<SavedRowLink>();
   const focused=useRef<HTMLHeadingElement>(null);
   const reading=useRef<AbortController|null>(null);
   const mounted=useRef(true);
@@ -170,6 +176,11 @@ export function WorkbookRowLinks({id,version,sourceSha,sheet,manual,revision,onS
     } finally {finish();}
   }
 
+  if(normLink)return <WorkbookNormReview key={`${normLink.row}:${normLink.revision}`} id={id} version={version}
+    link={normLink} sourceLabel={describeNorm(normLink.norm_source)} unavailable={reviewUnavailable}
+    onBack={()=>{setNormLink(undefined);onReviewExit();}}
+    onLocked={value=>onLocked(value,true)} sessionExpired={sessionExpired} onSessionExpired={onSessionExpired}/>;
+
   return <section className="workbook-preparation__body" aria-busy={busy}>
     <h3 ref={focused} tabIndex={-1}>Связи строк · {sheet.name}</h3>
     <p className="text-sm text-muted">Выберите точную редакцию для строк. Связь не утверждает норму и не добавляет работы в календарь.</p>
@@ -230,8 +241,7 @@ export function WorkbookRowLinks({id,version,sourceSha,sheet,manual,revision,onS
       {preview.result.issues.map(issue=><p role="alert" key={issue.row}>{issue.address} · {issue.message}</p>)}
       <ul className="grid gap-1">{preview.result.links.map(link=><li key={link.row}>
         <span>{link.address} · редакция {link.edition_code}</span><br/>
-        <span className="text-sm text-muted">{link.norm_source.address?`${link.norm_source.address} · `:''}{normLabels[link.norm_source.state]}
-          {link.norm_source.range?` ${link.norm_source.range}, якорь ${link.norm_source.anchor}`:''}</span>
+        <span className="text-sm text-muted">{describeNorm(link.norm_source)}</span>
       </li>)}</ul>
       {!attempt&&<Button disabled={busy||!preview.result.can_confirm} onClick={()=>
         void save({...preview.input,request_id:crypto.randomUUID()})}>Подтвердить связи без публикации</Button>}
@@ -257,6 +267,9 @@ export function WorkbookRowLinks({id,version,sourceSha,sheet,manual,revision,onS
           {links.map(link=><li key={`${link.row}:${link.revision}`} className="min-w-0 break-words">
             {link.address} · редакция {link.edition_code} · решение {link.revision}
             <p className="text-sm text-muted">{link.checked_on} · {link.reason}</p>
+            <Button variant="secondary" size="sm" disabled={locked} onClick={()=>setNormLink(link)}>
+              Сверить норму {link.address}
+            </Button>
           </li>)}
         </ul>}
       {linksNext!==null&&<Button variant="secondary" size="sm" disabled={locked||conflict} onClick={()=>void loadLinks(history,linksNext)}>Показать ещё связи</Button>}

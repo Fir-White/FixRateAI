@@ -85,6 +85,8 @@ def extra_tools(T,P,ALL,PLAN,EDIT,OPERATE):
       T('workbook_row_links','Прочитать подтверждённые связи строк листа или найти точные действующие редакции на указанную дату','GET',VERSION+'/preparation/row-links',CHIEF),
       T('workbook_row_links_preview','Проверить выбранные строки и конкретные редакции, не сохраняя связи и не публикуя ППР','POST',VERSION+'/preparation/row-links/preview',CHIEF),
       T('workbook_row_links_save','Подтвердить только точные связи строк с действующими редакциями. Не утверждает норму и не публикует ППР','POST',VERSION+'/preparation/row-links',CHIEF,'write'),
+      T('workbook_norm_review','Проверить основание и историю решения по пробелу нормы точной связи строки Excel','GET',VERSION+'/preparation/row-links/{row}/norm-review',CHIEF),
+      T('workbook_norm_decide','Принять, исправить на подтверждённое основание или отклонить кандидат нормы Excel; не утверждает регламент и не публикует ППР','POST',VERSION+'/preparation/row-links/{row}/norm-review',CHIEF,'write'),
       T('workbook_versions','Получить историю версий исходной книги Excel','GET',VERSIONS,('chief_engineer','engineer')),
       T('workbook_version','Проверить метаданные указанной версии книги','GET',VERSION,('chief_engineer','engineer')),
       T('workbook_version_diff','Сравнить две сохранённые версии Excel. Только сводка и защищённая ссылка; без содержимого ячеек','GET',VERSION+'/diff',('chief_engineer','engineer')),

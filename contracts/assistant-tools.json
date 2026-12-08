@@ -8017,6 +8017,113 @@
       "operator": "confirmation"
     },
     {
+      "name": "workbook_norm_review",
+      "title": "Проверить основание и историю решения по пробелу нормы точной связи строки Excel",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links/{row}/norm-review",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_norm_review:register_routes.<locals>.read_review",
+      "operation_id": "read_review_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links__row__norm_review_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "row",
+          "version"
+        ],
+        "query": [
+          "history",
+          "link_revision",
+          "offset",
+          "recorded_revision",
+          "replacement_binding_id",
+          "sheet"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_norm_decide",
+      "title": "Принять, исправить на подтверждённое основание или отклонить кандидат нормы Excel; не утверждает регламент и не публикует ППР",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links/{row}/norm-review",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_norm_review:register_routes.<locals>.save_review",
+      "operation_id": "save_review_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links__row__norm_review_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "row",
+          "version"
+        ],
+        "query": [
+          "link_revision",
+          "sheet"
+        ],
+        "body": [
+          "action",
+          "candidate_id",
+          "expected_revision",
+          "reason",
+          "replacement_binding_id",
+          "replacement_candidate_id",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
       "name": "workbook_versions",
       "title": "Получить историю версий исходной книги Excel",
       "method": "GET",

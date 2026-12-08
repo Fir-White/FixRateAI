@@ -12,7 +12,7 @@ from sqlalchemy import text
 
 from app.schemas.assistant import ReportAttachAndSubmit
 from app.schemas.catalog_decisions import DecisionPatch
-from app.schemas.workbook_preparation import SourceRowLinksPreview
+from app.schemas.workbook_preparation import SourceRowLinksPreview, WorkbookNormReviewCommand
 from app.integration.order_table import Preview as WorksheetPreview
 from app.security.permissions import has_role, permission_profile, permits
 from . import service
@@ -81,6 +81,25 @@ class WorkbookRowLinksQuery(StoredWorkbookVersion):
 
 class WorkbookRowLinksCommand(StoredWorkbookVersion):
     links: SourceRowLinksPreview
+
+
+class WorkbookNormCoordinate(StoredWorkbookVersion):
+    row: int = Field(ge=2, le=1_048_576)
+    sheet: str = Field(min_length=1, max_length=255)
+    link_revision: int = Field(ge=1, le=2_147_483_647)
+
+
+class WorkbookNormReview(WorkbookNormCoordinate):
+    replacement_binding_id: UUID | None = None
+    history: bool = False
+
+
+class WorkbookNormDecision(WorkbookNormReviewCommand):
+    request_id: UUID = Field(default_factory=uuid4)
+
+
+class WorkbookNormAction(WorkbookNormCoordinate):
+    decision: WorkbookNormDecision
 
 
 class WorkbookLookup(Arguments):
@@ -570,6 +589,14 @@ class ToolSession:
                     'Только по явной просьбе подготовить подтверждение точных связей строк с указанными редакциями. '
                     'Требует основание и дату пользователя; не утверждает нормы и не публикует ППР.'),
             })
+        if 'workbook_norm_review' in self.registry:
+            self.definition.update({
+                'inspect_workbook_norm': (WorkbookNormReview,
+                    'Прочитать источник кандидата нормы конкретной уже подтверждённой строки. Нет основания — не придумывайте норму.'),
+                'propose_workbook_norm_decision': (WorkbookNormAction,
+                    'Только по явному поручению подготовить карточку решения по найденному кандидату. '
+                    'Причину указывает пользователь. Не заменяет утверждённые нормативы и не публикует ППР.'),
+            })
         if 'workbook_upload' in self.registry:
             self.definition.update({
                 'propose_workbook_write': (WorkbookWrite, 'Только по явной просьбе подготовить карточку. upload — новый оригинал; from_catalog — открыть оригинал сохранённого каталога; append_version — новая версия из указанного личного XLSX текущего сообщения, version — последняя сохранённая версия; prepare_catalog — черновик каталога из указанной версии. Не изменяет наряды.'),
@@ -777,6 +804,17 @@ class ToolSession:
         return await self._propose_change('workbook_row_links_save', dict(
             path=args.model_dump(mode='json', include={'book_id','version'}),
             body=dict(args.links.model_dump(mode='json'), request_id=str(uuid4()))))
+
+    async def inspect_workbook_norm(self, args):
+        return await self.backend('workbook_norm_review',
+            path=args.model_dump(mode='json', include={'book_id','version','row'}),
+            query=args.model_dump(mode='json', exclude={'book_id','version','row'}, exclude_none=True))
+
+    async def propose_workbook_norm_decision(self, args):
+        return await self._propose_change('workbook_norm_decide', dict(
+            path=args.model_dump(mode='json', include={'book_id','version','row'}),
+            query=args.model_dump(mode='json', include={'sheet','link_revision'}),
+            body=dict(args.decision.model_dump(mode='json'), request_id=str(uuid4()))))
 
     async def _propose_change(self, name, arguments, note=''):
         if self.proposal:
