@@ -1,8 +1,8 @@
 import {memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
-import {Link, useSearchParams} from 'react-router-dom';
+import {Link, useLocation, useSearchParams} from 'react-router-dom';
 import {useApiQueryCache} from '@/shared/lib/ApiQueryProvider';
-import {assistantTransfer, clearAssistantTransfer, DEFAULT_STARTERS, EXECUTOR_STARTERS, taskStarters} from '@/features/assistant/assistantEntry';
+import {assistantTransfer, clearAssistantTransfer, WORKDAY_STARTERS, taskStarters} from '@/features/assistant/assistantEntry';
 import {useConversationStart} from '@/features/assistant/useConversationStart';
 import {useSession} from '@/shared/session/SessionContext';
 import {assistantApi as api,type ChatCapabilities,type ChatView,type ChatTurn,type ChatAttachment,type ChatModelPreference,type Conversation} from '@/shared/api/assistant';
@@ -221,13 +221,14 @@ function Workspace(){
   const {profile}=useSession(),timezone=profile?.timezone??'Asia/Yekaterinburg';
   const executor = profile?.role === 'executor';
   const cache=useApiQueryCache();
-  const [params,setParams]=useSearchParams(),[refresh,setRefresh]=useState(0),[listOffset,setListOffset]=useState(0),[historyOpen,setHistoryOpen]=useState(false);
+  const openHistory=useLocation().state?.openHistory===true;
+  const [params,setParams]=useSearchParams(),[refresh,setRefresh]=useState(0),[listOffset,setListOffset]=useState(0),[historyOpen,setHistoryOpen]=useState(openHistory);
   const currentParams=useRef(params);
   useLayoutEffect(()=>{currentParams.current=params;},[params]);
   const identity=params.get('chat')??'';
   const subjectTaskId=identity?undefined:params.get('task')??undefined;
   const taskFocus=params.get("focus");
-  const starters=executor?(subjectTaskId?taskStarters(taskFocus):EXECUTOR_STARTERS):DEFAULT_STARTERS;
+  const starters=executor&&subjectTaskId?taskStarters(taskFocus):profile?WORKDAY_STARTERS[profile.role]:[];
   const showActions=params.get('view')==='actions';
   const chatParams=new URLSearchParams(identity ? {chat:identity} : subjectTaskId ? {task:subjectTaskId} : {});
   if (executor && subjectTaskId && taskFocus) chatParams.set("focus",taskFocus);
@@ -250,7 +251,7 @@ function Workspace(){
   const [renaming,setRenaming]=useState<{chat:Conversation;title:string}|null>(null),[editBusy,setEditBusy]=useState(false),[editError,setEditError]=useState('');
   const editLock=useRef(false);
   const [historyVisible,setHistoryVisible]=useWorkspaceState('assistant.history.visible',true,isBoolean);
-  const [welcomeHistory,setWelcomeHistory]=useState(false);
+  const [welcomeHistory,setWelcomeHistory]=useState(openHistory);
   const showDesktopHistory = identity ? historyVisible : welcomeHistory;
   const inlineHistory = !identity && (narrow || !showDesktopHistory);
   const toggleHistory = () => {

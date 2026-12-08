@@ -12,7 +12,7 @@ import { Input, Select } from "@/shared/ui/Form";
 import { Icon } from "@/shared/ui/Icon";
 import { TaskTable } from "@/entities/task/TaskTable";
 import { useSession } from "@/shared/session/SessionContext";
-import { canOpenSection } from "@/shared/lib/roles";
+import { canOpenSection, hasPermission } from "@/shared/lib/roles";
 import { isTaskFilter, matchesTaskFilter, TASK_FILTERS, taskWorkDate, taskPriority, type TaskFilter } from "@/shared/lib/operations";
 import { formatShortDate } from "@/shared/lib/format";
 import "./management-redesign.css";
@@ -39,7 +39,9 @@ export function TasksPage() {
   const visible=ordered.slice((page-1)*25,page*25);
   return <div className="space-y-6 fr-task-page">
     <PageHeader title="Наряды и назначения" description={profile?.role==="director"?"Просматривайте обязательные сроки, результаты работ и решения инженера.":"Назначайте бригады, следите за выполнением и обязательными сроками."}
-      actions={<><Link to="/calendar" className={buttonClassName("secondary")}><Icon name="calendar" size={16}/>Календарь</Link>{canOpenSection(profile?.role,"quality")&&<Link to="/quality" className={buttonClassName("primary")}>Открыть приёмку</Link>}</>}/>
+      actions={<><Link to="/calendar" className={buttonClassName("secondary")}><Icon name="calendar" size={16}/>Календарь</Link>{hasPermission(profile,"order_table")&&
+        <Link to="/planning?mode=orders" className={buttonClassName("secondary")}>Редактировать наряды</Link>}
+        {canOpenSection(profile?.role,"quality")&&<Link to="/quality" className={buttonClassName("primary")}>Открыть приёмку</Link>}</>}/>
     <Card className="fr-register">
       <div className="fr-register-tabs" aria-label="Фильтр нарядов">{primaryFilters.map(item=><FilterChip key={item.value} active={filter===item.value} onClick={()=>changeFilter(item.value)}>{item.label}<span className="fr-tab-count">{all.filter(task=>matchesTaskFilter(task,item.value)).length}</span></FilterChip>)}</div>
       <div className="fr-register-tools"><Input aria-label="Поиск нарядов" value={search} onChange={event=>update("q",event.target.value,true)} placeholder="Найти по названию, коду или исполнителю" leadingIcon={<Icon name="search" size={16}/>}/>

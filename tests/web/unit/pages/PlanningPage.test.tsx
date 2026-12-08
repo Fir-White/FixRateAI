@@ -41,16 +41,18 @@ it('opens the shared obligations view from its URL and retains unsaved input acr
   await screen.findByRole('heading',{name:'Что нужно обслужить в выбранном периоде'});
   expect(requirementsApi.preview).not.toHaveBeenCalled();expect(catalogs.list).not.toHaveBeenCalled();
   await user.click(screen.getByRole('checkbox',{name:'Действующие регламенты объекта'}));
-  const views=screen.getByRole('navigation',{name:'Представления планирования'});
-  await user.click(within(views).getByRole('button',{name:'Планы из Excel'}));
+  const views=screen.getByRole('navigation',{name:'Навигация планирования'});
+  await user.click(within(views).getByText('Дополнительно',{selector:'summary'}));
+  await user.click(within(views).getByRole('link',{name:'Подготовка из регламентов Excel'}));
   await screen.findByRole('button',{name:/TEST_HVAC.xlsx · 217/});
-  await user.click(within(views).getByRole('button',{name:'Общий состав обязательств'}));
+  await user.click(within(views).getByText('Дополнительно',{selector:'summary'}));
+  await user.click(within(views).getByRole('link',{name:'Состав работ по регламентам'}));
   expect(screen.getByRole('checkbox',{name:'Действующие регламенты объекта'})).not.toBeChecked();
   expect(requirementsApi.preview).not.toHaveBeenCalled();
 });
 
 it('starts with saved files and follows one visible path while preserving the chosen plan in the URL',async()=>{
-  const user=userEvent.setup();mount();
+  const user=userEvent.setup();mount('/planning?mode=catalog');
   expect(await screen.findByRole('button',{name:/TEST_HVAC.xlsx · 217/})).toBeVisible();
   expect(screen.queryByLabelText('Excel каталога СВиК')).not.toBeInTheDocument();
   expect(catalogs.operations).not.toHaveBeenCalled();

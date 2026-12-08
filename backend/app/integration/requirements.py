@@ -81,7 +81,7 @@ def _rules(v,request,now):
         FROM schedule_entries s LEFT JOIN work_orders o ON o.site_id=s.site_id AND o.schedule_entry_id=s.schedule_entry_id
         JOIN maintenance_rules p ON p.site_id=s.site_id AND p.maintenance_rule_id=s.maintenance_rule_id
         LEFT JOIN rule_equipment b ON b.site_id=s.site_id AND b.binding_id=s.binding_id
-        WHERE s.site_id=:site AND (s.binding_id=ANY(CAST(:ids AS uuid[]))
+        WHERE s.site_id=:site AND s.execution_slot=1 AND (s.binding_id=ANY(CAST(:ids AS uuid[]))
             OR (b.equipment_id=ANY(CAST(:assets AS uuid[])) AND p.operation_template_id=ANY(CAST(:ops AS uuid[]))))
         ORDER BY s.schedule_entry_id,o.work_order_id LIMIT :limit'''),dict(site=v.principal.site_id,ids=ids,assets=list(assets),ops=list(operations),now=now,limit=MAX_FACTS+1)).mappings().all()
     if len(existing)>MAX_FACTS:raise HTTPException(422,'Слишком много сохранённых обязательств; сократите состав')

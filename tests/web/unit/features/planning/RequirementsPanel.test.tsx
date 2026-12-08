@@ -12,7 +12,7 @@ function mount(props:Partial<Parameters<typeof RequirementsPanel>[0]>={}){return
 
 it('only calculates on command and distinguishes the known volume from the new workload',async()=>{
   const user=userEvent.setup();mount();expect(requirementsApi.preview).not.toHaveBeenCalled();
-  await user.click(screen.getByRole('button',{name:'Рассчитать состав обязательств'}));
+  await user.click(screen.getByRole('button',{name:'Рассчитать план обслуживания'}));
   expect(await screen.findByRole('heading',{name:'ТО-1 · Проверка насоса'})).toBeVisible();
   expect(requirementsApi.preview).toHaveBeenCalledWith(expect.objectContaining({starts_on:'2027-01-01',ends_on:'2027-12-31',include_regulations:true,catalog:null}));
   await user.click(screen.getByText('Источник, сроки и объяснение'));
@@ -23,7 +23,7 @@ it('only calculates on command and distinguishes the known volume from the new w
 it('keeps unknown hours explicit, shows diagnostics and links only permitted existing tasks',async()=>{
   vi.mocked(requirementsApi.preview).mockResolvedValue({...result,summary:{...result.summary,total_person_hours:null,new_person_hours:null,unknown_hours_count:1,complete:false},items:[{...result.items[0],person_hours:null,state:'existing',task_ids:['task']}],issues:[{source_kind:'regulation',code:'NORM_VALUE_MISSING',message:'Подтвердите норму',binding_id:'binding',import_id:null,source_row:null}],total_issues:1});
   const user=userEvent.setup();mount({mayConfigure:false,mayViewTasks:false});
-  await user.click(screen.getByRole('button',{name:'Рассчитать состав обязательств'}));
+  await user.click(screen.getByRole('button',{name:'Рассчитать план обслуживания'}));
   expect(await screen.findByText(/Трудоёмкость не подтверждена/)).toBeVisible();
   expect(screen.getByRole('region',{name:'Что нужно уточнить для расчёта'})).toHaveTextContent('Подтвердите норму');
   expect(screen.queryByRole('link',{name:'Проверить регламенты оборудования'})).not.toBeInTheDocument();
@@ -31,7 +31,7 @@ it('keeps unknown hours explicit, shows diagnostics and links only permitted exi
 });
 
 it('keeps the search input and focus while the next page of results is loading',async()=>{
-  const user=userEvent.setup();mount();await user.click(screen.getByRole('button',{name:'Рассчитать состав обязательств'}));
+  const user=userEvent.setup();mount();await user.click(screen.getByRole('button',{name:'Рассчитать план обслуживания'}));
   await screen.findByRole('heading',{name:'ТО-1 · Проверка насоса'});
   let release!:(value:RequirementsPreview)=>void;
   vi.mocked(requirementsApi.preview).mockImplementation(()=>new Promise(resolve=>{release=resolve;}));
@@ -43,7 +43,7 @@ it('keeps the search input and focus while the next page of results is loading',
 
 it('retains source input after failure and never silently replaces the previous calculation',async()=>{
   vi.mocked(requirementsApi.preview).mockRejectedValueOnce(new Error('Источник недоступен'));
-  const user=userEvent.setup();mount();await user.click(screen.getByRole('button',{name:'Рассчитать состав обязательств'}));
+  const user=userEvent.setup();mount();await user.click(screen.getByRole('button',{name:'Рассчитать план обслуживания'}));
   expect(await screen.findByRole('alert')).toHaveTextContent('Источник недоступен');
   await user.click(screen.getByRole('button',{name:'Повторить расчёт обязательств'}));
   await screen.findByRole('heading',{name:'ТО-1 · Проверка насоса'});
@@ -57,7 +57,7 @@ it('keeps a single result and an unchanged save form while searching the reviewe
   vi.spyOn(portfolioPlansApi,'list').mockResolvedValue({items:[],total:0});
   vi.spyOn(portfolioPlansApi,'preview').mockResolvedValue({input_sha256:'a'.repeat(64),generator_version:'portfolio-occurrences-v1',total_occurrences:1,total_segments:1,total_person_hours:'3',selected_rows:0,unselected_rows:0,can_save:true,total_issues:0,issues:[],items:[],ready_for_real_plan:false,excluded_occurrences:0,requirements_sha256:'b'.repeat(64)});
   const user=userEvent.setup();mount({mayEdit:true,workspace:{catalogId:'',stage:'plan',draftId:'',draftRevision:null,planView:'work',selectCatalog:vi.fn(),selectStage:vi.fn(),selectDraft:vi.fn(),selectPlanView:vi.fn()}});
-  await user.click(screen.getByRole('button',{name:'Рассчитать состав обязательств'}));
+  await user.click(screen.getByRole('button',{name:'Рассчитать план обслуживания'}));
   await screen.findByRole('heading',{name:'ТО-1 · Проверка насоса'});
   await user.click(screen.getByRole('button',{name:'Проверить общий черновик'}));
   await user.type(await screen.findByLabelText('Основание общего плана'),'Проверен весь состав');

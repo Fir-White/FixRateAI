@@ -1,4 +1,4 @@
-import { Navigate, Outlet } from "react-router-dom";
+import { Navigate, Outlet, useLocation } from "react-router-dom";
 import type { ReactNode } from "react";
 import { useSession } from "@/shared/session/SessionContext";
 import { AccessDeniedPage } from "@/pages/AccessDeniedPage";
@@ -7,11 +7,13 @@ import type { Role } from "@/shared/types/domain";
 
 export function RequireSession() {
   const { profile, loading } = useSession();
+  const location = useLocation();
 
   if (loading) return <WorkspaceStartup />;
 
   if (!profile) {
-    return <Navigate to="/login" replace />;
+    const returnTo = `${location.pathname}${location.search}${location.hash}`;
+    return <Navigate to="/login" replace state={returnTo === "/" ? undefined : { returnTo }} />;
   }
 
   return <Outlet />;

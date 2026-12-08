@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from io import BytesIO
 from uuid import UUID, uuid4
+from zipfile import ZipFile
 
 from fastapi import Depends, HTTPException, Request, Response
 import httpx
@@ -9,6 +11,7 @@ from sqlalchemy import text
 from app.onlyoffice import OfficeCommandRejected, OfficeSettings, fetch_snapshot, request_forcesave, sign_office_token, signed_payload
 from app.schemas.workbooks import EditorCommit, EditorInput, EditorSession, EditorSnapshot, EditorStatus, WorkbookVersion
 from app.security.sessions import role_is_enabled
+from app.workbook_cells import sheet_parts
 from app.workbooks import XLSX_MIME, editor_workbook, has_connections, validate_xlsx
 from .management import _edit
 from .workbooks import BASE, CACHE, append_version, lock_book, read_version, require_editor
@@ -184,7 +187,10 @@ def register_routes(app, views, db):
                 raise HTTPException(409, "Версия книги уже изменилась. Сохранение не выполнено.")
             if session["state"] != "ready" or session["snapshot_sha256"] != command.snapshot_sha256:
                 raise HTTPException(409, "Снимок редактора не готов или изменился.")
-            result = append_version(v, book_id, current, bytes(session["snapshot"]), command.snapshot_sha256)
+            snapshot = bytes(session["snapshot"])
+            with ZipFile(BytesIO(snapshot)) as package:
+                sheet_count = len(sheet_parts(package))
+            result = append_version(v, book_id, current, snapshot, command.snapshot_sha256, sheet_count=sheet_count)
             if result["version"] == current:
                 v.session.execute(text("""
                     UPDATE source_workbook_editor_sessions SET state='unchanged',snapshot=NULL,snapshot_sha256=NULL WHERE session_id=:id
@@ -209,6 +215,8 @@ def register_routes(app, views, db):
         content = session.scalar(text("""
             SELECT content FROM source_workbook_versions WHERE site_id=:site AND book_id=:book AND version=:version
         """), dict(site=row["site_id"], book=row["book_id"], version=row["base_version"]))
+        if content is None:
+            raise HTTPException(404, "Книга Excel удалена.")
         return Response(editor_workbook(bytes(content)), media_type=XLSX_MIME,
                         headers={**CACHE, "X-Content-Type-Options": "nosniff"})
 

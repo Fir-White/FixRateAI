@@ -1,19 +1,31 @@
 .e3-workday-heading { margin: 6px 0 28px; }
-.e3-workday-context { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 2px 12px; font-size: 14px; text-align: end; }
-.e3-workday-heading h1 { max-width: 19ch; font-size: clamp(32px, 3.4vw, 49px); font-weight: 400; line-height: 1.16; letter-spacing: -.035em; text-wrap: balance; }
-.e3-workday-summary, .e3-workday-signals { display: flex; flex-wrap: wrap; align-items: center; gap: 0 20px; }
-.e3-workday-summary { margin-top: 12px; color: var(--color-muted); font-size: 14px; }
-@media (min-width: 721px) {
-  .e3-workday-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 24px; padding-block-start: 32px; }
+.e3-workday-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 14px; }
+.e3-workday-heading h1, .field-heading.field-workday-heading h1 {
+  max-width: 20ch; font-size: clamp(34px, 3.9vw, 54px); font-weight: 450; line-height: 1.12;
+  letter-spacing: -.035em; text-wrap: balance;
+}
+.e3-workday-summary { display: grid; gap: 8px; margin-top: 10px; color: var(--color-ink-soft); font-size: 14px; }
+.e3-workday-summary:empty { display: none; }
+.field-workday-intro { display: grid; gap: 10px; }
+@media (min-width: 900px) {
+  .e3-workday-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px 24px; padding-block-start: 28px; }
   .e3-workday-heading h1 { grid-column: 1 / -1; }
   .e3-workday-summary { margin-top: 0; }
+  .e3-workday-context { justify-content: flex-end; text-align: end; padding-block-end: 12px; }
 }
-.e3-workday-signals > :is(a, p) { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: var(--color-ink-soft); }
-.e3-workday-signals > p { color: var(--color-muted); }
-.e3-workday-signals strong { color: var(--color-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
-.e3-workday-signals > [data-tone="danger"] { color: #ff6574; }
-.e3-workday-signals > [data-tone="warning"] { color: #ffda50; }
-.e3-workday-signals > [data-tone] strong { color: inherit; }
+.e3-workday-signals { display: grid; grid-template-columns: repeat(auto-fit, 176px); gap: 8px; }
+.e3-workday-signals > :is(a, p) {
+  --signal-accent: #87f4e4;
+  display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 44px; padding: 5px 2px;
+  color: #e1eef3; font-size: 13px; font-weight: 550; line-height: 1.25;
+}
+.e3-workday-signals strong { flex: none; color: var(--signal-accent); font-size: 23px; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; }
+.e3-workday-signals span { overflow-wrap: anywhere; }
+.e3-workday-signals svg { flex: none; color: var(--signal-accent); }
+.e3-workday-signals > [data-tone="danger"] { --signal-accent: #ff8996; }
+.e3-workday-signals > [data-tone="warning"] { --signal-accent: #ffda7d; }
+.e3-workday-signals a:hover span { text-decoration: underline; text-underline-offset: .2em; }
+.e3-workday-signals a:focus-visible { outline: 2px solid var(--signal-accent); outline-offset: 2px; }
 .e3-workday-upcoming { margin-block: 30px; }
 .e3-workday-upcoming > header { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
 .e3-workday-upcoming h2 { font-size: 22px; font-weight: 600; }
@@ -25,68 +37,17 @@
 .e3-workday-upcoming .fr-task-line-status { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; }
 .e3-workday-upcoming .fr-row-arrow { display: none; }
 
-@media (max-width: 720px) {
+@media (max-width: 899px) {
   .e3-workday-heading { margin-bottom: 18px; }
   .e3-workday-context { margin-top: 8px; }
-  .e3-workday-heading h1 { font-size: 31px; text-wrap: pretty; }
-  .e3-workday-summary { align-items: flex-start; flex-direction: column; }
+  .e3-workday-signals { grid-template-columns: repeat(2, minmax(0, 176px)); }
+}
+@media (max-width: 720px) {
+  .e3-workday-signals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .e3-workday-upcoming > ul { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .e3-workday-upcoming .fr-task-line + .fr-task-line { border-top: 1px solid var(--color-line); }
   .e3-workday-upcoming h2 { font-size: 20px; }
 }
-
-.e3-chief-workday .e3-workday-heading {
-  margin-block: 0 23px;
-  padding-block-start: clamp(12px, 2.4vw, 34px);
-}
-.e3-chief-workday .e3-workday-heading h1 {
-  max-width: 18ch;
-  font-size: clamp(36px, 4.1vw, 58px);
-  line-height: 1.11;
-}
-.e3-chief-workday .e3-workday-signals { gap: 0 clamp(10px, 2.1vw, 30px); }
-.e3-chief-workday .e3-workday-signals > a {
-  gap: 7px;
-  color: var(--color-ink-soft);
-  text-decoration: none;
-}
-.e3-chief-workday .e3-workday-signals > a:hover { color: var(--color-ink); }
-.e3-chief-workday .e3-workday-signals strong { font-size: 23px; line-height: 1; }
-.e3-chief-workday .e3-workday-signals [data-tone="danger"] strong { color: var(--color-danger); }
-.e3-chief-workday .e3-workday-signals [data-tone="warning"] strong { color: var(--color-warning); }
-.e3-chief-workday .e3-workday-signals svg { color: var(--color-muted); }
-
-.e3-chief-workday .e3-workday-assistant .assistant-composer { padding: 15px 22px 7px; }
-.e3-chief-workday .e3-workday-assistant textarea { min-height: 46px; font-size: clamp(19px, 2vw, 25px); }
-.e3-chief-workday .e3-workday-assistant textarea::placeholder { color: var(--color-ink-soft); opacity: 1; }
-.e3-chief-workday .e3-workday-assistant .assistant-composer-mark { margin-bottom: 6px; }
-.e3-chief-workday .e3-workday-assistant .assistant-composer-actions { margin-top: 3px; }
-.e3-chief-workday .e3-workday-assistant .assistant-send {
-  width: 44px;
-  height: 44px;
-  background: var(--color-accent);
-}
-.e3-chief-workday .e3-workday-assistant .assistant-send:not(:disabled):hover {
-  background: var(--color-accent-strong);
-  filter: none;
-}
-.e3-chief-workday .e3-workday-assistant .assistant-send:disabled {
-  background: var(--color-surface-hover);
-  color: var(--color-muted);
-  opacity: 1;
-}
-.e3-chief-workday .e3-workday-assistant .assistant-send[aria-busy="true"] { color: var(--color-accent); }
-.e3-chief-workday .e3-workday-assistant .assistant-send:focus-visible { outline-offset: 3px; }
-.e3-chief-workday .e3-starters { margin-inline: 22px; padding-block: 5px; }
-.e3-chief-workday .e3-starters button {
-  width: auto;
-  min-height: 44px;
-  padding-inline: 13px;
-  border: 1px solid var(--color-line);
-  font-weight: 500;
-}
-.e3-chief-workday .e3-starters button:disabled { color: var(--color-muted); }
-.e3-chief-workday .e3-chat-link { padding-inline: 5px; }
 
 .e3-workday-timeline { margin-block: 24px 0; }
 .e3-workday-timeline h2 { font-size: clamp(20px, 1.75vw, 25px); letter-spacing: -.02em; }
@@ -159,12 +120,6 @@
 .e3-timeline-message button { min-height: 44px; color: var(--color-accent); font-weight: 500; }
 
 @media (max-width: 899px) {
-  .e3-chief-workday .e3-workday-heading { display: block; }
-  .e3-chief-workday .e3-workday-summary { margin-top: 8px; }
-  .e3-chief-workday .e3-workday-context { justify-content: flex-start; margin-top: 2px; text-align: start; }
-  .e3-chief-workday .e3-starters { gap: 5px; }
-  .e3-chief-workday .e3-starters button { padding-inline: 9px; font-size: 13px; }
-  .e3-chief-workday .e3-chat-link { font-size: 13px; }
   .e3-timeline-track { grid-auto-flow: row; grid-auto-columns: minmax(0, 1fr); gap: 0; }
   .e3-timeline-stop { padding: 0 0 22px 22px; }
   .e3-timeline-stop:last-child { padding-bottom: 0; }
@@ -172,13 +127,6 @@
   .e3-timeline-stop:not(:last-child)::before { top: 11px; left: 4px; width: 1px; height: 100%; }
 }
 @media (max-width: 720px) {
-  .e3-chief-workday .e3-workday-heading { margin-bottom: 18px; padding-block-start: 8px; }
-  .e3-chief-workday .e3-workday-heading h1 { font-size: clamp(33px, 7.5vw, 47px); }
-  .e3-chief-workday .e3-workday-signals strong { font-size: 20px; }
-  .e3-chief-workday .e3-workday-assistant .assistant-composer { padding: 13px 12px 7px; }
-  .e3-chief-workday .e3-workday-assistant textarea { font-size: 18px; }
-  .e3-chief-workday .e3-starters { gap: 4px; margin-inline: 12px; }
-  .e3-chief-workday .e3-chat-link { margin-inline-start: 0; }
   .e3-workday-timeline > header { gap: 6px; }
   .e3-workday-timeline > header a { gap: 2px; font-size: 13px; }
 }

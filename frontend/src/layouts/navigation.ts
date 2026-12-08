@@ -1,47 +1,72 @@
 import type { Role } from "@/shared/types/domain";
 import type { IconName } from "@/shared/ui/Icon";
-import { SECTION_ROLES } from "@/shared/lib/roles";
+import { homePathForRole } from "@/shared/lib/roles";
 
 export interface NavigationItem {
   to: string;
   label: string;
   icon: IconName;
-  roles: readonly Role[];
   end?: boolean;
   group?: string;
   activePaths?: readonly string[];
+  phoneLabel?: string;
 }
 
-// One source for the role-based sidebar links.
-export const NAVIGATION_ITEMS: readonly NavigationItem[] = [
-  { to: "/assistant", label: "ИИ-помощник", icon: "assistant", roles: ["director","chief_engineer","engineer","dispatcher","admin","executor"], group: "Помощник" },
-  { to: "/dispatcher", label: "Рабочий день", icon: "dashboard", roles: SECTION_ROLES.dispatcher, group: "Работа" },
-  { to: "/executor", label: "Мой день", icon: "dashboard", roles: SECTION_ROLES.executor, group: "Моя работа", end: true, activePaths: ["/calendar", "/my-shifts"] },
-  { to: "/executor/tasks", label: "Мои задания", icon: "tasks", roles: SECTION_ROLES.executor, group: "Моя работа" },
-  { to: "/planning", label: "Планирование ТО", icon: "calendar", roles: SECTION_ROLES.planning, group: "Работа", activePaths: ["/calendar", "/comparisons"] },
-  { to: "/tasks", label: "Задания", icon: "tasks", roles: SECTION_ROLES.tasks, group: "Работа" },
-  { to: "/quality", label: "Приёмка работ", icon: "quality", roles: SECTION_ROLES.quality, group: "Работа" },
-  { to: "/equipment", label: "Оборудование", icon: "equipment", roles: SECTION_ROLES.equipment, group: "Подготовка", activePaths: ["/settings/equipment"] },
-  { to: "/settings/workforce", label: "Команда и смены", icon: "workforce", roles: SECTION_ROLES.workforce_settings, group: "Подготовка" },
-  { to: "/executor/reports", label: "Мои отчёты", icon: "report", roles: SECTION_ROLES.executor, group: "Моя работа" },
-  { to: "/reports", label: "Отчёты", icon: "report", roles: SECTION_ROLES.reports, group: "Аналитика" },
-];
+const sections = {
+  procurement: { to: "/procurement", label: "Закупки", icon: "report", group: "Работа" },
+  statistics: { to: "/statistics", label: "Статистика", icon: "forecast", group: "Аналитика" },
+  calendar: { to: "/calendar", label: "Календарь", icon: "calendar", group: "График", activePaths: ["/my-shifts", "/comparisons"] },
+  planning: { to: "/planning", label: "Планирование ТО", phoneLabel: "План", icon: "calendar", group: "Работа", activePaths: ["/calendar", "/comparisons"] },
+  scheduleFiles: { to: "/planning", label: "Графики ТО", icon: "calendar", group: "Работа" },
+  catalogFiles: { to: "/planning", label: "Файлы регламентов", icon: "service", group: "Подготовка" },
+  tasks: { to: "/tasks", label: "Наряды", icon: "tasks", group: "Работа" },
+  myTasks: { to: "/executor/tasks", label: "Мои задания", phoneLabel: "Задания", icon: "tasks", group: "Моя работа" },
+  quality: { to: "/quality", label: "Приёмка работ", phoneLabel: "Приёмка", icon: "quality", group: "Работа" },
+  equipment: { to: "/equipment", label: "Оборудование", phoneLabel: "Реестр", icon: "equipment", group: "Подготовка", activePaths: ["/settings/equipment"] },
+  regulations: { to: "/settings/equipment", label: "Регламенты", icon: "service", group: "Подготовка" },
+  workforce: { to: "/settings/workforce", label: "Команда и смены", phoneLabel: "Команда", icon: "workforce", group: "Подготовка" },
+  reports: { to: "/reports", label: "Отчёты", icon: "report", group: "Аналитика" },
+  forecasts: { to: "/comparisons", label: "Прогнозы", icon: "forecast", group: "Аналитика" },
+  myReports: { to: "/executor/reports", label: "Мои отчёты", icon: "report", group: "Моя работа" },
+  myShifts: { to: "/my-shifts", label: "Мои смены", icon: "clock", group: "Моя работа" },
+  assistant: { to: "/assistant", label: "ИИ-помощник", icon: "assistant", group: "Помощник" },
+  profile: { to: "/profile", label: "Профиль", icon: "user", group: "Аккаунт" },
+} as const satisfies Record<string, NavigationItem>;
 
-const PHONE_TABS = {
-  executor: [["/executor", "День"], ["/executor/tasks", "Задания"], ["/calendar", "Календарь"]],
-  chief_engineer: [["/chief-engineer", "День"], ["/tasks", "Наряды"], ["/quality", "Приёмка"], ["/planning", "План"]],
-} as const;
+type Section = keyof typeof sections;
 
-export function phoneTabs(role: Role, items: readonly NavigationItem[]) {
-  const paths = role === "executor" || role === "chief_engineer" ? PHONE_TABS[role] : [];
-  return paths.flatMap(([path, label]) => {
-    const item = items.find(candidate => candidate.to === path);
-    return item ? [{ ...item, label }] : [];
-  });
+const navigationByRole = {
+  director: { primary: ["procurement", "statistics", "calendar"], more: ["tasks", "equipment", "forecasts"] },
+  chief_engineer: { primary: ["planning", "tasks", "quality"], more: ["equipment", "workforce", "reports"] },
+  engineer: { primary: ["tasks", "quality", "calendar"], more: ["scheduleFiles", "equipment", "reports"] },
+  dispatcher: { primary: ["tasks", "calendar"], more: ["workforce"] },
+  admin: { primary: ["equipment", "workforce"], more: ["regulations", "catalogFiles"] },
+  executor: { primary: ["myTasks", "calendar"], more: ["myReports", "myShifts"] },
+} as const satisfies Record<Role, { primary: readonly Section[]; more: readonly Section[] }>;
+
+export function workspaceNavigation(role: Role) {
+  const { primary, more } = navigationByRole[role];
+  const home: NavigationItem = {
+    to: homePathForRole(role),
+    label: role === "director" ? "Обзор объекта" : role === "executor" ? "Мой день" : "Рабочий день",
+    phoneLabel: role === "director" ? "Обзор" : "День",
+    icon: "dashboard",
+    group: role === "executor" ? "Моя работа" : "Работа",
+    end: true,
+  };
+  return {
+    primary: [home, ...primary.map(key => sections[key])],
+    more: [...more.map(key => sections[key]), sections.assistant, sections.profile],
+  };
+}
+
+export function activeNavigationItem(items: readonly NavigationItem[], pathname: string) {
+  return items.find(item => item.to === pathname)
+    ?? items.find(item => !item.end && pathname.startsWith(item.to + "/"))
+    ?? items.find(item => item.activePaths?.some(path => pathname === path || pathname.startsWith(path + "/")));
 }
 
 export const MORE_PATH = "/more";
-export const PHONE_ROLES = ["executor", "chief_engineer"] as const;
 
 export function isFocusedPhoneRoute(pathname: string): boolean {
   return pathname === "/assistant" || /^\/(?:executor\/tasks|quality|tasks)\/[^/]+/.test(pathname);

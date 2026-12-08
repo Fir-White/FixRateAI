@@ -38,6 +38,8 @@ def main():
     parser.add_argument("--grep", help="Optional Playwright test name filter")
     parser.add_argument("--order-table", action="store_true", help="Enable the synthetic one-time order fixture and worksheet E2E")
     parser.add_argument("--workbook-order", action="store_true", help="Publish a disposable order for the Excel review flow")
+    parser.add_argument("--common-planning", action="store_true",
+                        help="Prepare common requirements and portfolio fixtures and run the real solver")
     parser.add_argument("--documentation", action="store_true", help="Capture the release gallery on a new local test database")
     parser.add_argument("--readme", action="store_true", help="Capture the public README walkthrough with pinned local Ollama")
     parser.add_argument("--documentation-local-ai", action="store_true",
@@ -51,6 +53,7 @@ def main():
     env["PHOTO_REVIEW_PROVIDER"] = "aitunnel"  # Without AITUNNEL_API_KEY, cloud photo review reports unavailable.
     env.pop("FIXRATE_ORDER_TABLE_E2E", None)
     env.pop("FIXRATE_WORKBOOK_ISSUED_ORDER", None)
+    env.pop("FIXRATE_COMMON_PLANNING_FIXTURE", None)
     env.pop("FIXRATE_DOCUMENTATION_CAPTURE", None)
     env.pop("FIXRATE_README_CAPTURE", None)
     if args.readme:
@@ -78,6 +81,17 @@ def main():
     if args.order_table:
         env.update(FIXRATE_ORDER_TABLE_E2E="1", FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_AGENT_LIVE="0",
                    AITUNNEL_API_KEY="", AI_TUNNEL_API_KEY="", MAINTENANCE_SCHEDULER="false", OPTIMIZATION_WORKER="false")
+    if args.common_planning:
+        if args.documentation:
+            parser.error("Common planning uses separate authenticated fixtures; run without documentation capture")
+        try:
+            from ortools.sat.python import cp_model  # noqa: F401
+        except ImportError:
+            parser.error("Common planning needs the pinned requirements-solver.txt dependencies")
+        args.grep = args.grep or "real common"
+        env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor", FIXRATE_PERMISSION_PROFILE="legacy",
+                   FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_AGENT_LIVE="0", MAINTENANCE_SCHEDULER="false",
+                   OPTIMIZATION_WORKER="true")
     scratch = Path(tempfile.mkdtemp(prefix="fixrate-web-"))
     cluster = scratch / "postgres"
     dist = scratch / "dist"
@@ -177,19 +191,38 @@ def main():
                     time.sleep(0.2)
             else:
                 raise RuntimeError("API readiness timeout")
-            if args.workbook_order:
+            base_url = f"http://127.0.0.1:{api_port}"
+            common_planning = None
+            if args.workbook_order or args.common_planning:
                 from tests.fixtures.workbook_order_e2e import prepare_order
+                from tests.fixtures.common_planning_e2e import prepare_common_planning
 
                 engine = make_engine(url)
                 try:
-                    fixture = prepare_order(engine, f"http://127.0.0.1:{api_port}", password)
-                    env["FIXRATE_WORKBOOK_ISSUED_ORDER"] = json.dumps(fixture)
+                    if args.workbook_order:
+                        env["FIXRATE_WORKBOOK_ISSUED_ORDER"] = json.dumps(prepare_order(engine, base_url, password))
+                    if args.common_planning:
+                        common_planning = prepare_common_planning(engine, base_url, password)
+                        env["FIXRATE_COMMON_PLANNING_FIXTURE"] = json.dumps(common_planning)
                 finally:
                     engine.dispose()
             command = [shutil.which("npm.cmd" if os.name == "nt" else "npm"), "run", "test:e2e", "--", "--output", str(output / "playwright")]
             if args.grep:
                 command += ["--grep", args.grep]
-            run("browser_e2e", command, dict(env, FIXRATE_BASE_URL=f"http://127.0.0.1:{api_port}", FIXRATE_TEST_PASSWORD=password, FIXRATE_E2E_OUTPUT=str(output)), ROOT / "frontend")
+            browser_env = dict(env, FIXRATE_BASE_URL=base_url,
+                               FIXRATE_TEST_PASSWORD=password, FIXRATE_E2E_OUTPUT=str(output))
+            if env.get("FIXRATE_CUSTOMER_XLSX_DIR"):
+                browser_env["FIXRATE_CUSTOMER_XLSX_TEST_DB"] = url
+            run("browser_e2e", command, browser_env, ROOT / "frontend")
+            if common_planning:
+                from tests.fixtures.common_planning_e2e import read_common_planning_outcome
+
+                engine = make_engine(url)
+                try:
+                    outcome = read_common_planning_outcome(engine, common_planning["siteId"])
+                    (output / "common-planning-postgres.json").write_text(json.dumps(outcome, indent=2) + "\n", encoding="utf-8")
+                finally:
+                    engine.dispose()
     finally:
         if api:
             api.terminate()

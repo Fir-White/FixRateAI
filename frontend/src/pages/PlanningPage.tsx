@@ -1,17 +1,20 @@
-import { lazy,Suspense,useRef,useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { lazy,Suspense,useEffect,useRef,useState } from 'react';
+import { Link, Navigate, useMatch, useNavigate, useSearchParams } from 'react-router-dom';
 import { CatalogImports, type CatalogWorkspace } from '@/features/equipment/CatalogImports';
 import { useSession } from '@/shared/session/SessionContext';
 import { DEMO_MODE } from '@/shared/api/request';
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { Callout } from '@/shared/ui/Callout';
 import { canOpenSection,hasPermission } from '@/shared/lib/roles';
-import { JourneySteps } from '@/shared/ui/JourneySteps';
+import { PlanningNavigation } from '@/features/planning/PlanningNavigation';
 import { LoadingState } from '@/shared/ui/States';
 import { workbooks } from '@/shared/api/workbooks';
+import { useMediaQuery } from '@/shared/lib/useMediaQuery';
 const RequirementsPanel=lazy(()=>import('@/features/planning/RequirementsPanel'));
 const OrderTable=lazy(()=>import('@/features/planning/OrderTable').then(module=>({default:module.OrderTable})));
 const WorkbookWorkspace=lazy(()=>import('@/features/planning/WorkbookWorkspace').then(module=>({default:module.WorkbookWorkspace})));
+const WorkbookOrderWorkspace=lazy(()=>import('@/features/planning/WorkbookWorkspace').then(module=>({default:module.WorkbookOrderWorkspace})));
+const LegacyWorkbookPlanning=lazy(()=>import('@/features/planning/WorkbookWorkspace').then(module=>({default:module.LegacyWorkbookPlanning})));
 function currentMonth(timeZone:string){
   const parts=new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit'}).formatToParts();
   return `${parts.find(part=>part.type==='year')?.value}-${parts.find(part=>part.type==='month')?.value}`;
@@ -19,6 +22,8 @@ function currentMonth(timeZone:string){
 
 export function PlanningPage() {
   const {profile}=useSession(),[params,setParams]=useSearchParams();
+  const uploadPage=!!useMatch('/planning/upload');
+  const navigate=useNavigate();
   const [opening,setOpening]=useState<string>();
   const [openError,setOpenError]=useState('');
   const openingScope=useRef('');
@@ -29,18 +34,34 @@ export function PlanningPage() {
   const mayReadWorkbooks=profile?.role==='chief_engineer'||profile?.role==='engineer';
   const mayEditWorkbooks=hasPermission(profile,'edit_source_workbook');
   const mode=params.get('mode'),requestedMonth=params.get('order_month')??'';
-  const activeMode=mode==='requirements'||(mode==='orders'&&mayEditOrders)||(mode==='workbooks'&&mayReadWorkbooks)?mode:'catalog';
+  const bookId=params.get('book')??'',version=Number(params.get('version')??1);
+  const uploadDialog=useMediaQuery('(min-width: 640px)')&&uploadPage&&!bookId;
+  const standaloneUpload=uploadPage&&!uploadDialog;
+  const listParams=new URLSearchParams();
+  for(const [key,value] of params) {
+    if(['schedule_q','schedule_kind','schedule_offset'].includes(key))listParams.set(key,value);
+  }
+  const listSearch=listParams.toString();
+  const listPath='/planning'+(listSearch?'?'+listSearch:'');
+  const calendar=canOpenSection(profile?.role,'calendar');
+  const mayReadProcurement=profile?.role==='director';
+  const activeMode=uploadPage?'workbooks':mode==='requirements'?'requirements':mode==='orders'&&mayEditOrders?'orders':
+    mode==='catalog'||(!mode&&(params.has('catalog')||params.has('draft')))||profile?.role==='admin'?'catalog':mayReadWorkbooks?'workbooks':'home';
+  const [visited,setVisited]=useState(()=>new Set([activeMode]));
+  useEffect(()=>setVisited(previous=>previous.has(activeMode)?previous:new Set([...previous,activeMode])),[activeMode]);
   const scope=`${profile?.userId}:${profile?.siteId}:${profile?.role}`;
   openingScope.current=scope;
+  const loadWorkbook=async(catalog:string)=>{
+    const book=await workbooks.fromCatalog(catalog);
+    if(openingScope.current===scope) update({mode:'workbooks',book:book.book_id,version:String(book.version),
+      catalog:null,draft:null,revision:null,stage:null,view:null,from_catalog:null,edit:null,sheet:null,upload_type:null});
+  };
   const openWorkbook=mayEditWorkbooks?async(catalog:string)=>{
-    if(opening) return;
+    if(opening)return;
     setOpening(catalog);setOpenError('');
-    try {
-      const book=await workbooks.fromCatalog(catalog);
-      if(openingScope.current===scope) update({mode:'workbooks',book:book.book_id,version:String(book.version),from_catalog:null,edit:'1',sheet:null});
-    } catch(error) {
-      if(openingScope.current===scope) setOpenError(error instanceof Error?error.message:'Не удалось открыть книгу.');
-    } finally {setOpening(undefined);}
+    try {await loadWorkbook(catalog);}
+    catch(error) {if(openingScope.current===scope)setOpenError(error instanceof Error?error.message:'Не удалось открыть график.');}
+    finally {setOpening(undefined);}
   }:undefined;
   const update=(values:Record<string,string|null>)=>setParams(previous=>{const next=new URLSearchParams(previous);for(const [key,value] of Object.entries(values)){if(value)next.set(key,value);else next.delete(key);}return next;});
   const workspace:CatalogWorkspace={
@@ -58,25 +79,64 @@ export function PlanningPage() {
     selectPlanView:view=>update({portfolio_view:view}),
     loadMonth:params.get('portfolio_month')??'',selectLoadMonth:month=>update({portfolio_month:month||null}),
   };
-  return <div className="space-y-6"><PageHeader title="Планирование ТО" description="Проверьте обязательные работы по регламентам или подготовьте план из сохранённого Excel."/>
-    {DEMO_MODE?<Callout>Планы из Excel доступны при подключении к рабочему серверу.{canOpenSection(profile?.role,'calendar')&&<> В демонстрационном режиме можно посмотреть <Link className="text-accent underline" to="/calendar">пример календаря</Link>.</>}</Callout>:<JourneySteps key={scope} label="Представления планирования" numbered={false} value={activeMode} onChange={id=>update({mode:id==='catalog'?null:id})} steps={[
-      {id:'catalog',title:'Планы из Excel',content:()=> <div id="catalog-plan-workspace" className="scroll-mt-20" tabIndex={-1}>{openError&&<Callout tone="danger">{openError}</Callout>}<CatalogImports mayImport={mayImport} mayConfirm={mayApprove} mayPlan={mayEditPlan} siteName={profile?.siteName} timezone={profile?.timezone} workspace={workspace} onOpenWorkbook={openWorkbook} openWorkbookId={opening}/></div>},
-      {id:'requirements',title:'Общий состав обязательств',content:()=> <Suspense fallback={<LoadingState/>}><RequirementsPanel mayApprove={mayApprove} mayEdit={mayEditPlan} workspace={portfolioWorkspace} timezone={profile?.timezone??'UTC'} catalogId={params.get('requirements_catalog')??''} initialStart={params.get('requirements_start')??undefined} initialEnd={params.get('requirements_end')??undefined} mayConfigure={canOpenSection(profile?.role,'service_settings')} mayViewTasks={canOpenSection(profile?.role,'tasks')} onCatalog={id=>update({requirements_catalog:id})} onCalculate={(start,end)=>update({requirements_start:start,requirements_end:end})} onPrepare={()=>update({mode:null,catalog:params.get('requirements_catalog'),stage:'prepare',draft:null,revision:null,view:null})}/></Suspense>},
-      ...(mayEditOrders?[{id:'orders',title:'Таблица нарядов ТО',content:()=> <Suspense fallback={<LoadingState/>}><OrderTable month={/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(requestedMonth)?requestedMonth:currentMonth(profile?.timezone??'UTC')} timezone={profile?.timezone??'UTC'} onMonth={month=>update({order_month:month})}/></Suspense>}]:[]),
-      ...(mayReadWorkbooks?[{id:'workbooks',title:'Исходные книги Excel',content:()=> <Suspense fallback={<LoadingState/>}>
-        <WorkbookWorkspace autoOpen={params.get('edit')==='1'} initialSheet={params.get('sheet')??''} bookId={params.get('book')??''} version={Number(params.get('version')??1)} fromCatalog={params.get('from_catalog')??undefined}
-          timezone={profile?.timezone??'UTC'} mayEdit={mayEditWorkbooks}
-          onSelect={(book,version,edit,sheet)=>update({mode:'workbooks',book:book||null,version:version?String(version):null,from_catalog:null,edit:edit?'1':null,sheet:sheet||null})}
-          onCatalog={catalog=>{
-            update({mode:null,catalog,stage:'prepare',draft:null,revision:null,view:null});
-            requestAnimationFrame(()=>{
-              const target=document.getElementById('catalog-plan-workspace');
-              target?.focus({preventScroll:true});
-              target?.scrollIntoView({block:'start'});
-            });
-          }}/>
-      </Suspense>}]:[]),
-    ]}/>}
-    <div className="journey-context-links"><Link to="/equipment">Проверить оборудование →</Link>{canOpenSection(profile?.role,'workforce_settings')&&<Link to="/settings/workforce">Проверить сотрудников и смены →</Link>}</div>
+  const editorOpen=activeMode==='workbooks'&&!!bookId;
+  function advancedPath(next:'catalog'|'requirements'|'orders') {
+    const query=new URLSearchParams(params);
+    for(const key of ['book','version','edit','sheet','upload_type'])query.delete(key);
+    query.set('mode',next);
+    return '/planning?'+query;
+  }
+  if(uploadPage&&!mayEditWorkbooks)return <Navigate to="/planning" replace/>;
+  if(activeMode==='home'&&mayReadProcurement)return <Navigate to={{pathname:'/procurement',search:params.toString()}} replace/>;
+  return <div className="space-y-5" key={scope}>
+    {standaloneUpload?(DEMO_MODE&&<PageHeader title="Загрузить график" actions={<Link className="text-sm text-accent underline" to={listPath}>К графикам</Link>}/>)
+      :editorOpen?<h1 className="sr-only">Редактирование графика</h1>:<PageHeader title="Планирование ТО"/>}
+    {!standaloneUpload&&<PlanningNavigation active={activeMode==='workbooks'?'graphs':'extra'}
+      graphs={mayReadWorkbooks} procurement={mayReadProcurement} calendar={calendar}
+      extra={<>
+        <Link to={advancedPath('catalog')}>Подготовка из регламентов Excel</Link>
+        <Link to={advancedPath('requirements')}>Состав работ по регламентам</Link>
+        {mayEditOrders&&<Link to={advancedPath('orders')}>Таблица нарядов ТО</Link>}
+      </>}/>}
+    {DEMO_MODE?<Callout>Графики из Excel доступны на рабочем сервере.</Callout>:<Suspense fallback={<LoadingState/>}>
+      {activeMode==='home'&&!mayReadProcurement&&<Callout>Действующий график и нагрузки объекта доступны в календаре и ресурсах.</Callout>}
+      {activeMode==='workbooks'&&<WorkbookWorkspace bookId={bookId} version={version} initialSheet={params.get('sheet')??''}
+        timezone={profile?.timezone??'UTC'} siteName={profile?.siteName} mayEdit={mayEditWorkbooks} uploadPage={uploadPage}
+        uploadDialog={uploadDialog} listPath={listPath}
+        uploadType={params.get('upload_type')}
+        onSelect={(book,next,_edit,sheet,uploadType)=>{
+          if(!book) {
+            navigate(listPath,{replace:uploadPage,state:{restoreWorkspaceView:true,focusScheduleUpload:uploadDialog}});
+            return;
+          }
+          if(uploadPage&&!uploadType) {
+            const query=new URLSearchParams(listParams);
+            if(book) {query.set('book',book);query.set('version',String(next));}
+            if(sheet)query.set('sheet',sheet);
+            navigate({pathname:'/planning',search:query.toString()},{replace:true});
+            return;
+          }
+          update({mode:null,book,version:next?String(next):null,
+            from_catalog:null,edit:null,sheet:sheet||null,upload_type:uploadType??null});
+        }} onOpenCatalog={loadWorkbook}/>}
+      {activeMode==='catalog'&&bookId&&mayEditWorkbooks&&<LegacyWorkbookPlanning id={bookId} version={version}
+        onPrepared={catalog=>update({book:null,version:null,catalog,stage:'prepare',draft:null,revision:null,view:null})}/>}
+      {activeMode==='catalog'&&(!bookId||!mayEditWorkbooks)&&<>{openError&&<Callout tone="danger">{openError}</Callout>}
+        <CatalogImports mayImport={mayImport} mayConfirm={mayApprove} mayPlan={mayEditPlan} siteName={profile?.siteName}
+          timezone={profile?.timezone} workspace={workspace} onOpenWorkbook={openWorkbook} openWorkbookId={opening}/>
+      </>}
+      {(activeMode==='requirements'||visited.has('requirements'))&&<div hidden={activeMode!=='requirements'} inert={activeMode!=='requirements'}><RequirementsPanel mayApprove={mayApprove} mayEdit={mayEditPlan} workspace={portfolioWorkspace}
+        timezone={profile?.timezone??'UTC'} catalogId={params.get('requirements_catalog')??''}
+        initialStart={params.get('requirements_start')??undefined} initialEnd={params.get('requirements_end')??undefined}
+        mayConfigure={canOpenSection(profile?.role,'service_settings')} mayViewTasks={canOpenSection(profile?.role,'tasks')}
+        onCatalog={id=>update({requirements_catalog:id})} onCalculate={(start,end)=>update({requirements_start:start,requirements_end:end})}
+        onPrepare={()=>update({mode:'catalog',catalog:params.get('requirements_catalog'),stage:'prepare',draft:null,revision:null,view:null})}/></div>}
+      {activeMode==='orders'&&bookId&&mayEditWorkbooks&&
+        <WorkbookOrderWorkspace id={bookId} version={version} timezone={profile?.timezone??'UTC'}/>}
+      {mayEditOrders&&(activeMode==='orders'||visited.has('orders'))&&<div hidden={activeMode!=='orders'} inert={activeMode!=='orders'}>
+        <OrderTable month={/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(requestedMonth)?requestedMonth:currentMonth(profile?.timezone??'UTC')}
+          timezone={profile?.timezone??'UTC'} onMonth={month=>update({order_month:month})}/>
+      </div>}
+    </Suspense>}
   </div>;
 }

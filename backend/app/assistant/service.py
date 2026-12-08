@@ -184,6 +184,9 @@ async def propose(app,session,principal,thread,tool,args,explanation,headers,tur
         if args.get('body',{}).get(name):owned(app,args['body'][name])
     assignment_summary={} if tool.name=='task_assign' else None
     before=await preflight(app,tool,args,headers,assignment_summary=assignment_summary)
+    if tool.name == 'workbook_delete':
+        explanation = (f"Книга «{before['filename']}» и все её версии будут удалены без возможности восстановления. "
+                       "Работы в календаре, наряды и перенесённые данные сохранятся.")
     if tool.name=='instruction_generate':
         model=before['model_selection']
         if args['body'].get('expected_model') not in (None,before['model_token']):
@@ -222,6 +225,10 @@ async def propose(app,session,principal,thread,tool,args,explanation,headers,tur
                       'Проверьте перечисленные изменения и новые разовые наряды. До подтверждения данные нарядов не меняются.'
                       if tool.name=='order_table_apply' else
                       'Проверьте перечисленные изменения. До подтверждения данные нарядов не меняются.')
+    if tool.name == 'workbook_cells_save' and args['body'].get('sync_schedule'):
+        explanation = ('Подтверждение сохранит правки Excel без публикации.' if args['body'].get('publish_schedule') is False
+                       else 'Подтверждение сохранит правки Excel и применит допустимые изменения к календарю. '
+                            'Перенос назначенных работ требует отдельной сверки.')
     if legacy_turn and tool.name == 'equipment_edit':
         from .semantic_plan import QUOTED, UUID, asset_references, equipment_changes
         changes, incomplete = equipment_changes(question)
@@ -472,7 +479,7 @@ async def confirm(app,session,principal,row,headers,secret_values=None):
             value=_workbook_operation_result(value,before)
         status='uncertain' if tool.name in ('catalog_decision','instruction_generate','workbook_instruction_apply',
             'workbook_operation_apply','task_instruction_change_confirm','started_instruction_propose',
-            'started_instruction_confirm') and verification['status']!='confirmed' else 'succeeded'
+            'started_instruction_confirm','workbook_delete') and verification['status']!='confirmed' else 'succeeded'
         result=dict(data=bounded(value),verification=verification)
     except HTTPException as exc:
         status='uncertain' if exc.status_code>=500 or exc.status_code==413 else 'failed'

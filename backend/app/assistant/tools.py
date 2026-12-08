@@ -415,6 +415,21 @@ async def invoke(app,tool,args,headers):
     return payload
 
 async def preflight(app,tool,args,headers,*,assignment_summary=None):
+    if tool.name == 'workbook_preparation_save' and args['body'].get('confirmation_token'):
+        read = next(t for t in TOOLS if t.name == 'workbook_preparation_preview')
+        body = args['body']
+        preview = await invoke(app, read, validate_arguments(app, read,
+            dict(path=args['path'], body=body['settings'])), headers)
+        if preview['confirmation_token'] != body['confirmation_token']:
+            raise HTTPException(409, 'Предпросмотр календаря устарел. Проверьте график ещё раз.')
+        return {key: preview[key] for key in ('added', 'changed', 'unselected', 'issue_count')}
+    if tool.name == 'workbook_delete':
+        read = next(t for t in TOOLS if t.name == 'workbook_versions')
+        versions = await invoke(app, read, validate_arguments(app, read, dict(path=args['path'])), headers)
+        latest = versions['items'][0]
+        if latest['version'] != args['query']['expected_version']:
+            raise HTTPException(409, 'Книга изменилась. Проверьте её последнюю версию.')
+        return latest
     if tool.name in ('started_instruction_propose','started_instruction_confirm'):
         proposing=tool.name=='started_instruction_propose'
         target='started_instruction_preview' if proposing else 'started_instruction_proposals'

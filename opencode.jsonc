@@ -1,0 +1,84 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "fixrate-lead",
+  "model": "openai/gpt-6.2-sol",
+  // V2 root model selection does not retain #high. Explicit agent/session variants still take precedence.
+  "providers": {
+    "openai": {
+      "models": {
+        "gpt-6.2-sol": { "settings": { "reasoningEffort": "high" } }
+      }
+    }
+  },
+  "compaction": {
+    "auto": true,
+    "background": true,
+    "keep": { "tokens": 15000 }
+  },
+  "formatter": false,
+  "agents": {
+    // Existing sessions keep their built-in profile until the user switches to the lead.
+    "build": {
+      "permissions": [
+        { "action": "shell", "resource": "*", "effect": "ask" }
+      ]
+    }
+  },
+  "permissions": [
+    { "action": "*", "resource": "*", "effect": "ask" },
+    { "action": "execute", "resource": "*", "effect": "allow" },
+    { "action": "subagent", "resource": "*", "effect": "deny" },
+    { "action": "browser", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "glob", "resource": "*", "effect": "allow" },
+    { "action": "grep", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "read", "resource": "var/*", "effect": "deny" },
+    { "action": "read", "resource": ".ssh/*", "effect": "deny" },
+    { "action": "read", "resource": "*/.ssh/*", "effect": "deny" },
+    { "action": "skill", "resource": "*", "effect": "deny" },
+    { "action": "skill", "resource": "opencode", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-*", "effect": "ask" },
+    { "action": "skill", "resource": "fixrate-domain-model", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-excel-import", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-planning-cpsat", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-postgres-integrity", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-acceptance", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-design", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-excel", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-regression", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-ux-review", "effect": "allow" },
+    { "action": "skill", "resource": "fixrate-visual-qa", "effect": "allow" },
+    { "action": "skill", "resource": "frontend-testing-debugging", "effect": "allow" },
+    { "action": "skill", "resource": "frontend-design", "effect": "allow" },
+    { "action": "skill", "resource": "react-best-practices", "effect": "allow" },
+    { "action": "skill", "resource": "web-design-guidelines", "effect": "allow" },
+    { "action": "skill", "resource": "impeccable", "effect": "allow" },
+    { "action": "skill", "resource": "systematic-debugging", "effect": "allow" },
+    { "action": "skill", "resource": "test-driven-development", "effect": "allow" },
+    { "action": "skill", "resource": "verification-before-completion", "effect": "allow" },
+    { "action": "skill", "resource": "brainstorming", "effect": "allow" },
+    { "action": "skill", "resource": "writing-plans", "effect": "allow" },
+    { "action": "skill", "resource": "using-git-worktrees", "effect": "allow" },
+    { "action": "skill", "resource": "requesting-code-review", "effect": "allow" },
+    { "action": "skill", "resource": "frontend-app-builder", "effect": "ask" },
+    { "action": "shell", "resource": "*", "effect": "deny" },
+    { "action": "shell", "resource": "git --no-optional-locks status --short --branch", "effect": "allow" },
+    { "action": "shell", "resource": "git rev-parse --short HEAD", "effect": "allow" },
+    { "action": "shell", "resource": "git --no-optional-locks diff --stat", "effect": "allow" },
+    { "action": "shell", "resource": "git --no-optional-locks diff --cached --stat", "effect": "allow" },
+    { "action": "shell", "resource": "git --no-optional-locks diff --check", "effect": "allow" },
+    { "action": "shell", "resource": "git --no-optional-locks --no-pager diff --no-ext-diff --no-textconv", "effect": "allow" },
+    { "action": "shell", "resource": "git --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --cached", "effect": "allow" }
+  ],
+  "policies": [
+    { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git reset --hard *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git clean *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git worktree remove *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:dropdb *", "effect": "deny" }
+  ],
+  "experimental": { "subagent_depth": 1 }
+}

@@ -169,7 +169,7 @@ type PhotoMode = "legacy" | "none" | "minimums";
 type ChecklistDraft = ChecklistSetting & { draftPhotoMode?: PhotoMode };
 type ServiceDraft = Omit<ServiceConfiguration,"checklist"> & { checklist: ChecklistDraft[] };
 
-function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose,onSave}: {initial:ServiceConfiguration|null;today:string;catalog:ManagementCatalog;systemId:string;mayPublish:boolean;onClose:()=>void;onSave:(value:ServiceConfiguration)=>Promise<void>}) {
+export function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose,onSave}: {initial:ServiceConfiguration|null;today:string;catalog:ManagementCatalog;systemId:string;mayPublish:boolean;onClose:()=>void;onSave:(value:ServiceConfiguration)=>Promise<void>}) {
   const [value,setValue]=useState<ServiceDraft>(initial ? {...initial,pattern:initial.pattern??patternDefaults(today),expected_revision:initial.revision} : {
     code:"",title:"",instructions:"",maintenance_type:"ТО2",pattern:{...patternDefaults(today),quarter_policy:"rolling_months",annual_policy:"from_anchor",weekend_policy:"next_workday"},valid_from:today,valid_until:null,crew_size:1,norm_value:null,norm_unit:"unconfirmed",duration_minutes:null,qualification_ids:[],checklist:[newCheck()],allowed_lead_days:0,enabled:false,methodology_ref:"",measurement_requirements:[],required_acts:[],
   });

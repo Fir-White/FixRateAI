@@ -8,8 +8,9 @@ function demoId(key: string) {
 
 const roles = ["director","chief_engineer","admin", "dispatcher", "engineer", "executor"];
 const allowed: Record<string, string[]> = {
-  director:["director"], "chief-engineer":["chief_engineer"], engineer:["engineer"], admin:["admin"], profile:roles,
+  director:["director"], "chief-engineer":["chief_engineer"], engineer:["engineer"], admin:["admin"], profile:roles, more:roles,
   planning:["director","chief_engineer","admin","dispatcher","engineer"],
+  procurement:["director"], statistics:["director"],
   dispatcher: ["director","chief_engineer","engineer","admin", "dispatcher"], equipment: roles,
   calendar: ["director","chief_engineer","dispatcher", "engineer", "executor"], tasks: ["director","chief_engineer","dispatcher", "engineer"],
   comparisons: ["director","chief_engineer","dispatcher", "engineer"], reports: ["director","chief_engineer","dispatcher", "engineer"], quality: ["chief_engineer","engineer"], executor: ["executor"],
@@ -29,19 +30,22 @@ for (const role of roles) {
     await page.getByLabel("Email", {exact: true}).fill(`fixrate-demo-${account}@example.test`);
     await page.getByLabel("Пароль", {exact: true}).fill(process.env.FIXRATE_TEST_PASSWORD!);
     await page.getByRole("button", {name: "Войти", exact: true}).click();
-    await expect(page).toHaveURL(new URL(homes[role], process.env.FIXRATE_BASE_URL!).href);
+    await expect(page).toHaveURL(new URL(destination, process.env.FIXRATE_BASE_URL!).href);
+    await page.goto(homes[role]);
     const businessMenus:Record<string,string[]>={
-      director:["/director","/planning","/tasks","/equipment","/reports"],
-      chief_engineer:["/chief-engineer","/planning","/tasks","/quality","/equipment","/settings/workforce","/reports"],
-      engineer:["/engineer","/planning","/tasks","/quality","/equipment","/settings/workforce","/reports"],
-      executor:["/executor","/executor/tasks","/equipment","/executor/reports"],
+      director:["/director","/procurement","/statistics","/calendar","/more"],
+      chief_engineer:["/chief-engineer","/planning","/tasks","/quality","/more"],
+      engineer:["/engineer","/tasks","/quality","/calendar","/more"],
+      dispatcher:["/dispatcher","/tasks","/calendar","/more"],
+      admin:["/admin","/equipment","/settings/workforce","/more"],
+      executor:["/executor","/executor/tasks","/calendar","/more"],
     };
     if (businessMenus[role]) {
       const links = page.getByRole("navigation", { name: "Основная навигация" }).getByRole("link");
       await expect(links).toHaveCount(businessMenus[role].length);
       expect(await links.evaluateAll(items => items.map(link => link.getAttribute("href")))).toEqual(businessMenus[role]);
     }
-    const routes = ["/planning","/director","/chief-engineer","/engineer","/admin","/profile","/dispatcher", "/equipment", `/equipment/${demoId("equipment-2")}`, "/calendar", "/tasks",
+    const routes = ["/planning","/procurement","/statistics","/more","/director","/chief-engineer","/engineer","/admin","/profile","/dispatcher", "/equipment", `/equipment/${demoId("equipment-2")}`, "/calendar", "/tasks",
       `/tasks/${demoId("runtime-order")}`, "/comparisons", "/reports", "/quality", `/quality/${demoId("runtime-order")}`,
       "/executor", "/executor/tasks", "/executor/reports", `/executor/tasks/${demoId("runtime-order")}`,"/settings/equipment","/settings/workforce","/my-shifts"];
     for (const route of routes) {
@@ -56,7 +60,7 @@ for (const role of roles) {
       await expect(page.getByRole("alert")).toHaveCount(0);
       const hrefs = await page.locator("a[href]").evaluateAll(links => links.map(link => link.getAttribute("href")!));
       for (const href of hrefs.filter(href => href.startsWith("/"))) {
-        if(href.startsWith("/api/v1/maintenance/export.xlsx?")){
+        if(href.startsWith("/api/v1/maintenance/export.xlsx?") || href === "/api/v1/maintenance/workbooks/schedule-template"){
           const exported=await page.request.get(href);expect(exported.status()).toBe(200);
           expect(exported.headers()["content-type"]).toContain("spreadsheetml.sheet");
           expect((await exported.body()).subarray(0,2).toString()).toBe("PK");continue;

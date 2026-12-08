@@ -5,6 +5,7 @@ import { CatalogPlans } from '@/features/planning/CatalogPlans';
 import { draftPlansApi as api,type DraftRecord,type WorkOccurrence,type WorkSegment,type PlanValidation } from '@/shared/api/draftPlans';
 import { catalogImportsApi } from '@/shared/api/catalogImports';
 import { splitPersonHours } from '@/features/planning/segmentHours';
+import { formatPersonHours } from '@/shared/lib/format';
 import { optimizationApi } from '@/shared/api/optimization';
 import { publicationApi } from '@/shared/api/publication';
 import { newPolicy } from '@/features/planning/PolicyFields';
@@ -52,9 +53,9 @@ it('previews an explicit source scope with unknown capacity and saves only on co
 
 async function openSegment(user:ReturnType<typeof userEvent.setup>,mayEdit=true){
   render(<CatalogPlans id="source" mayEdit={mayEdit} timezone="Asia/Yekaterinburg"/>);
-  await user.click(await screen.findByRole('button',{name:'План СВиК · версия 1 · 3.000 чел.-ч'}));
+  await user.click(await screen.findByRole('button',{name:'План СВиК · версия 1 · 3 чел.-ч'}));
   await user.click(await screen.findByRole('button',{name:'1.4 · Обслуживание фильтра'}));
-  await user.click(await screen.findByRole('button',{name:'Сегмент 1 · 3.000 чел.-ч · Без размещения'}));
+  await user.click(await screen.findByRole('button',{name:'Сегмент 1 · 3 чел.-ч · Без размещения'}));
   return screen.getByRole('region',{name:'Редактор сегмента'});
 }
 it('splits conserved effort in a new version and leaves the source occurrence untouched',async()=>{
@@ -99,4 +100,10 @@ it('keeps Decimal effort exact for uneven and large splits and never creates a z
   expect(parts.reduce((sum,value)=>sum+BigInt(value.replace('.','')),0n)).toBe(9999999999999999n);
   expect(splitPersonHours('1E+3',2)).toEqual(['500.000','500.000']);
   expect(()=>splitPersonHours('0.001',2)).toThrow();
+});
+
+it('shows decimal labor hours with Russian separators without losing precision',()=>{
+  expect(formatPersonHours('3.000')).toBe('3');
+  expect(formatPersonHours('0.125')).toBe('0,125');
+  expect(formatPersonHours('9999999999999.999').replace(/\s/g,' ')).toBe('9 999 999 999 999,999');
 });

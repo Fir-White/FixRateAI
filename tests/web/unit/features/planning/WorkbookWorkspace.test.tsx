@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { createMemoryRouter, RouterProvider, useSearchParams } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 
 const fakes=vi.hoisted(()=>({
-  details:vi.fn(),versions:vi.fn(),cells:vi.fn(),saveCells:vi.fn(),
+  details:vi.fn(),versions:vi.fn(),cells:vi.fn(),saveCells:vi.fn(),scheduleCheck:vi.fn(),schedules:vi.fn(),upload:vi.fn(),
   orderRows:vi.fn(),orderPreview:vi.fn(),orderApply:vi.fn(),fromCatalog:vi.fn(),catalogPreview:vi.fn(),catalog:vi.fn(),
 }));
 vi.mock('@/shared/api/workbooks',()=>({workbooks:{...fakes,download:()=>'/test/original.xlsx'}}));
@@ -11,14 +11,16 @@ vi.mock('@/shared/api/request',async importOriginal=>({
   ...await importOriginal<typeof import('@/shared/api/request')>(),DEMO_MODE:false,
 }));
 vi.mock('@/shared/session/SessionContext',()=>({
-  useSession:()=>({profile:{role:'chief_engineer',userId:'chief',siteId:'site',timezone:'UTC'}}),
+  useSession:()=>({
+    profile:{role:'chief_engineer',userId:'chief',siteId:'site',timezone:'UTC'},
+    registerSessionRecovery:()=>()=>{},
+  }),
 }));
 vi.mock('react-data-grid',()=>({DataGrid:()=>null,renderTextEditor:()=>null}));
 vi.mock('react-data-grid/lib/styles.css',()=>({}));
 
-import { WorkbookWorkspace } from '@/features/planning/WorkbookWorkspace';
+import { LegacyWorkbookPlanning, WorkbookOrderWorkspace, WorkbookWorkspace } from '@/features/planning/WorkbookWorkspace';
 import { PlanningPage } from '@/pages/PlanningPage';
-import { catalogImportsApi } from '@/shared/api/catalogImports';
 
 const book={book_id:'book',version:1,filename:'Два листа.xlsx',created_at:'2026-11-27T09:00:00Z',document_type:'registry'};
 const sheet={sheets:['Оборудование'],sheet:'Оборудование',latest_version:1,total:0,limit:100,
@@ -48,19 +50,14 @@ beforeEach(()=>{
 });
 
 test('opens the existing lightweight workbook explicitly from the catalog',async()=>{
-  vi.spyOn(catalogImportsApi,'list').mockResolvedValue({items:[{
-    import_id:'draft',filename:book.filename,source_sha256:'a'.repeat(64),parser_version:'test',
-    status:'draft',created_at:book.created_at,summary:{operation_count:2,group_count:1,
-      top_level_group_count:1,maintenance_types:{},empty_duration_count:0,mark_count:0,readiness_counts:{},
-      ready_count:0,ready_for_real_plan:false,issue_count:0},
-  }],total:1});
+  fakes.schedules.mockResolvedValue({items:[{book_id:null,catalog_id:'draft',filename:book.filename,
+    created_at:book.created_at,document_type:'maintenance_schedule',state:'unchecked'}],total:1,site:'Объект'});
   fakes.fromCatalog.mockResolvedValue(book);
   const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>}],{initialEntries:['/planning']});
   render(<RouterProvider router={router}/>);
   const file=await screen.findByRole('button',{name:/Два листа.xlsx/});
   fireEvent.pointerEnter(file);
   expect(fakes.fromCatalog).not.toHaveBeenCalled();
-  expect(screen.getByRole('button',{name:'Подготовка и график ППР'})).toBeVisible();
   fireEvent.click(file);
   expect(await screen.findByRole('region',{name:'Редактор Excel'})).toBeVisible();
   expect(fakes.fromCatalog).toHaveBeenCalledWith('draft');
@@ -68,51 +65,106 @@ test('opens the existing lightweight workbook explicitly from the catalog',async
   expect(fakes.cells).toHaveBeenCalledWith('book',1,'',0);
 });
 
+test('lets the engineer change the default type and finish upload review without an edit',async()=>{
+  fakes.schedules.mockResolvedValue({items:[],total:0,site:'Объект'});
+  fakes.upload.mockRejectedValueOnce(new Error('Файл повреждён.')).mockResolvedValue(book);
+  const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>},
+    {path:'/planning/upload',element:<PlanningPage/>}],{initialEntries:['/planning']});
+  render(<RouterProvider router={router}/>);
+  fireEvent.click(await screen.findByRole('link',{name:'Загрузить график'}));
+  expect(router.state.location.pathname).toBe('/planning/upload');
+  expect(screen.getByRole('heading',{name:'Загрузить график'})).toBeVisible();
+  expect(screen.getByText('Загрузка',{exact:true})).toHaveAttribute('aria-current','step');
+  expect(screen.queryByRole('searchbox',{name:'Поиск графика'})).not.toBeInTheDocument();
+  const file=new File(['xlsx'],'Годовой файл.xlsx');
+  const proceed=screen.getByRole('button',{name:'Перейти к проверке'});
+  fireEvent.change(screen.getByLabelText('Исходный XLSX'),{target:{files:[file]}});
+  expect(screen.getByRole('combobox',{name:'Использовать документ как'})).toHaveValue('maintenance_schedule');
+  fireEvent.change(screen.getByRole('combobox',{name:'Использовать документ как'}),{target:{value:'registry'}});
+  expect(proceed).toBeEnabled();
+  const form=screen.getByRole('form',{name:'Загрузить график'});
+  fireEvent.submit(form);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Файл повреждён.');
+  const replacement=new File(['xlsx'],'Годовой файл 2027.xlsx');
+  fireEvent.change(screen.getByLabelText('Исходный XLSX'),{target:{files:[replacement]}});
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(proceed).toBeEnabled();
+  fireEvent.submit(form);
+  expect(fakes.upload).toHaveBeenCalledWith(file,'registry');
+  expect(fakes.upload).toHaveBeenCalledWith(replacement,'registry');
+  const reviewHeading=await screen.findByRole('heading',{name:/Шаг 2 из 2/});
+  await vi.waitFor(()=>expect(reviewHeading).toHaveFocus());
+  expect(router.state.location.pathname).toBe('/planning/upload');
+  expect(router.state.location.search).toContain('upload_type=registry');
+  fireEvent.click(await screen.findByRole('button',{name:'Завершить проверку'}));
+  await vi.waitFor(()=>expect(screen.queryByRole('heading',{name:/Шаг 2 из 2/})).not.toBeInTheDocument());
+  expect(router.state.location.pathname).toBe('/planning');
+  expect(router.state.location.search).not.toContain('upload_type');
+  expect(screen.getByLabelText('Тип графика')).toHaveValue('registry');
+  expect(fakes.saveCells).not.toHaveBeenCalled();
+});
+
 function ControlledWorkspace() {
-  const [params,setParams]=useSearchParams();
-  return <WorkbookWorkspace bookId="book" version={1} autoOpen={params.get('edit')==='1'} mayEdit timezone="UTC"
-    onSelect={(id,version,edit,sheet)=>{
-      if(version!==1)select(id,version,edit,sheet);
-      else setParams(edit?{edit:'1'}:{}, {replace:true});
-    }} onCatalog={vi.fn()}/>;
+  return <WorkbookWorkspace bookId="book" version={1} mayEdit timezone="UTC" onSelect={select} onOpenCatalog={vi.fn()}/>;
 }
 
-function mount() {
-  const router=createMemoryRouter([{path:'*',element:<ControlledWorkspace/>}]);
+function mount(element=<ControlledWorkspace/>) {
+  const router=createMemoryRouter([{path:'*',element}]);
   render(<RouterProvider router={router}/>);
   return router;
 }
 
 async function addDraft() {
-  fireEvent.click(await screen.findByRole('button',{name:'Редактировать книгу'}));
-  fireEvent.click(await screen.findByRole('button',{name:'Добавить строку'}));
-  fireEvent.change(screen.getByLabelText('Название'),{target:{value:'Насос'}});
+  const add=await screen.findByRole('button',{name:'Добавить строку'});
+  await vi.waitFor(()=>expect(add).toBeEnabled());
+  fireEvent.click(add);
+  fireEvent.change(await screen.findByLabelText('Название'),{target:{value:'Насос'}});
 }
 
 test('shows download when the sheet API fails',async()=>{
   fakes.cells.mockRejectedValue(new Error('Лист временно недоступен.'));
   mount();
-  fireEvent.click(await screen.findByRole('button',{name:'Редактировать книгу'}));
   expect(await screen.findByText('Лист временно недоступен.')).toBeVisible();
+  fireEvent.click(screen.getByText('Ещё',{selector:'summary'}));
   expect(screen.getByRole('link',{name:'Скачать XLSX'})).toHaveAttribute('href','/test/original.xlsx');
 });
 
 test('waits for the server before showing the new version and retains the draft on failure',async()=>{
   let finish!: (value: unknown)=>void;
-  fakes.saveCells.mockRejectedValueOnce(new Error('Версия изменилась.'))
+  fakes.saveCells.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
   mount();
   await addDraft();
-  fireEvent.click(screen.getByRole('button',{name:/^Сохранить$/}));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Версия изменилась.');
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить график'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Ответ о сохранении не получен.');
   expect(await screen.findByLabelText('Название')).toHaveValue('Насос');
   expect(select).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button',{name:/^Сохранить$/}));
+  expect(screen.getByRole('button',{name:'Сохранить график'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'Повторить сохранение'}));
   await vi.waitFor(()=>expect(fakes.saveCells).toHaveBeenCalledTimes(2));
   expect(fakes.saveCells.mock.calls[1][2].request_id).toBe(fakes.saveCells.mock.calls[0][2].request_id);
+  expect(fakes.saveCells.mock.calls[1][2].sync_schedule).toBe(false);
   await act(async()=>finish({workbook:{...book,version:2},registry_saved:1,last_row:2}));
-  expect(await screen.findByText(/Версия 2 сохранена/)).toBeVisible();
+  expect(await screen.findByText('Файл сохранён',{exact:true})).toBeVisible();
   expect(select).toHaveBeenCalledWith('book',2,true,'Оборудование');
+});
+
+test('shows a distinct publication status while retrying the saved workbook',async()=>{
+  const schedule={...book,document_type:'maintenance_schedule'};
+  const failed={state:'update_failed',recognized:1,issue_count:1,issues:[{message:'Календарь изменился параллельно.'}]};
+  fakes.details.mockResolvedValue(schedule);
+  fakes.scheduleCheck.mockResolvedValue(failed);
+  let finish!: (value:unknown)=>void;
+  fakes.saveCells.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  mount();
+  const retry=await screen.findByRole('button',{name:'Повторить обновление'});
+  await vi.waitFor(()=>expect(retry).toBeEnabled());
+  expect(screen.getByText('Excel сохранён. Ошибка обновления расписания')).toBeVisible();
+  fireEvent.click(retry);
+  expect(screen.getByRole('button',{name:'Обновляем расписание…'})).toBeDisabled();
+  expect(screen.queryByText('Сохраняем файл…')).not.toBeInTheDocument();
+  await act(async()=>finish({workbook:schedule,registry_saved:0,last_row:0,schedule:{...failed,state:'updated',issues:[],issue_count:0}}));
+  expect(screen.getByRole('link',{name:'Открыть календарь ППР'})).toBeVisible();
 });
 
 test('keeps the draft when Back is blocked',async()=>{
@@ -132,8 +184,7 @@ test('finds an issued order by title from the saved workbook and asks for confir
     items:[{action:'reschedule',title:'Проверка вентиляции',task_id:'12345678-1234-1234-1234-123456789012',
       before_start:'2027-01-02T09:00',planned_start:'2027-01-02T10:00',worker_names:['Дежурный техник'],due_date:'2027-01-02'}]});
   fakes.orderApply.mockResolvedValue({items:[{task_id:'12345678-1234-1234-1234-123456789012',revision:2}]});
-  mount();
-  fireEvent.click(await screen.findByRole('button',{name:'Изменить наряд'}));
+  mount(<WorkbookOrderWorkspace id="book" version={1} timezone="UTC"/>);
   expect(await screen.findByRole('option',{name:/Проверка вентиляции.*строка 4/})).toBeVisible();
   fireEvent.change(screen.getByRole('textbox',{name:'Основание правки'}),{target:{value:'Подтверждён перенос'}});
   fireEvent.click(screen.getByRole('button',{name:'Проверить изменения наряда'}));
@@ -150,9 +201,7 @@ test('checks saved workbook data before creating a planning draft',async()=>{
   fakes.catalogPreview.mockResolvedValue({summary:{operation_count:1,mark_count:2,empty_duration_count:1,readiness_counts:{NEEDS_DURATION:1}},
     groups:[],operations:[],issues:[],can_save_draft:true});
   fakes.catalog.mockResolvedValue({import_id:'draft'});
-  mount();
-  fireEvent.click(await screen.findByRole('button',{name:'Редактировать книгу'}));
-  fireEvent.click(await screen.findByRole('button',{name:'Проверить данные для ППР'}));
+  mount(<LegacyWorkbookPlanning id="book" version={1} onPrepared={vi.fn()}/>);
   expect(await screen.findByText('Результаты проверки для ППР')).toBeVisible();
   expect(fakes.catalogPreview).toHaveBeenCalledWith('book',1);
   expect(fakes.catalog).not.toHaveBeenCalled();

@@ -1,6 +1,6 @@
 import { readQueries } from "@/shared/api/readQueries";
 import { ScheduleMatrix,PlanApproval } from "@/features/analyst/AnalystPanels";
-import { canOperate } from "@/shared/lib/roles";
+import { canOpenSection, canOperate } from "@/shared/lib/roles";
 import {useEffect,useState} from "react";
 import {Link,useSearchParams} from "react-router-dom";
 import {maintenanceApi} from "@/shared/api/maintenance";
@@ -11,7 +11,7 @@ import {useApiQueryCache} from "@/shared/lib/ApiQueryProvider";
 import {useWorkspaceState} from "@/shared/lib/workspaceState";
 import {useMediaQuery} from "@/shared/lib/useMediaQuery";
 import {DEMO_DATE,dateLabel,isDateKey,shiftDay,weekFor} from "@/shared/lib/operations";
-import {formatDate,formatMonth,todayAt} from "@/shared/lib/format";
+import {formatDate,formatDateTime,formatMonth,pluralize,todayAt} from "@/shared/lib/format";
 import {taskPathForRole} from "@/shared/lib/roles";
 import {PageHeader} from "@/shared/ui/PageHeader";
 import {Card} from "@/shared/ui/Card";
@@ -23,6 +23,7 @@ import {Drawer} from "@/shared/ui/Drawer";
 import {ErrorState,LoadingState} from "@/shared/ui/States";
 import {PlanningRunPanel} from "@/features/planning/PlanningRunPanel";
 import {WorkloadPanel} from "@/features/planning/WorkloadPanel";
+import {PlanningNavigation} from "@/features/planning/PlanningNavigation";
 import {CalendarBoard,OCCURRENCE_LABELS,type CalendarView} from "@/features/calendar/CalendarBoard";
 import type {CalendarOccurrence,CalendarPreview,CalendarPreviewOccurrence} from "@/shared/types/domain";
 import "@/features/calendar/calendar.css";
@@ -43,11 +44,13 @@ function OperationsCalendar() {
  const supplied=params.get("date");const initial=isDateKey(supplied)?supplied:today;
  const [anchor,setAnchor]=useWorkspaceState("calendar.anchor",initial,isDateKey);
  const [view,setView]=useWorkspaceState<CalendarView>("calendar.view","month",(v):v is CalendarView=>["month","week","agenda"].includes(String(v)));
- const [workspaceView,setWorkspaceView]=useState<"calendar"|"matrix"|"workload">("calendar");
+ const section=params.get("section");
+ const workspaceView=section==="resources"?"workload":section==="matrix"?"matrix":"calendar";
  const compact=useMediaQuery("(max-width: 767px)");const actualView=compact?"agenda":view;
  const weekPeriod=workspaceView==="calendar"&&(compact||actualView==="week");
  useEffect(()=>{if(isDateKey(supplied))setAnchor(supplied);},[supplied]);
  const [mode,setMode]=useState<"saved"|"preview">("saved"),[calculation,setCalculation]=useState(0);
+ useEffect(()=>{setMode("saved");setSelectedId(null);},[section]);
  const [equipment,setEquipment]=useState(""),[selectedId,setSelectedId]=useState<string|null>(null);
  const year=+anchor.slice(0,4),month=+anchor.slice(5,7), mayPreview=canOperate(profile?.role);
  const scope=`${anchor}:${actualView}:${compact}:${workspaceView}:${mode}:${calculation}`;
@@ -70,14 +73,23 @@ function OperationsCalendar() {
  const pending=query.status==="loading"||(query.status==="success"&&!data);
  const shift=(delta:number)=>{setSelectedId(null);if(weekPeriod){const next=shiftDay(anchor,delta*7);if(isDateKey(next))setAnchor(next);}else{const date=new Date(Date.UTC(year,month-1+delta,1));const next=date.toISOString().slice(0,10);if(isDateKey(next))setAnchor(next);}};
  const stats={overdue:items.filter(item=>item.isOverdue || ("deadlinePassed" in item && item.deadlinePassed)).length,fulfilled:items.filter(item=>item.status==="fulfilled").length,unknown:data?.preview?data.preview.diagnostics.filter(item=>item.status==="needs_input"||item.status==="manual_review").length:items.filter(item=>item.requiresInput).length};
- return <div className="space-y-6 fr-calendar-page"><PageHeader title="График ТО и ППР" description="Регламент задаёт границы. План помогает организовать исполнение." actions={mayPreview?<Button disabled={pending||DEMO_MODE||year>2100} title={DEMO_MODE?"В DEMO расчёт недоступен: нужен API":undefined} onClick={()=>{setWorkspaceView("calendar");setMode("preview");setCalculation(v=>v+1);setSelectedId(null);}}><Icon name="calendar" size={16}/>{mode==="preview"?"Пересчитать график":"Рассчитать график"}</Button>:undefined}/>
- {!DEMO_MODE&&<div className="fr-segmented" aria-label="Рабочее представление"><button type="button" aria-pressed={workspaceView==="calendar"} onClick={()=>setWorkspaceView("calendar")}>Календарь</button><button type="button" aria-pressed={workspaceView==="matrix"} onClick={()=>{setWorkspaceView("matrix");setMode("saved");setSelectedId(null);}}>Матрица обязательств</button><button type="button" aria-pressed={workspaceView==="workload"} onClick={()=>{setWorkspaceView("workload");setMode("saved");setSelectedId(null);}}>Нагрузка и персонал</button></div>}
+ const pageTitle=workspaceView==="workload"?"Ресурсы":workspaceView==="matrix"?"Матрица работ":"Календарь ППР";
+ return <div className="space-y-6 fr-calendar-page"><PageHeader title={pageTitle}/>
+ {!DEMO_MODE&&profile?.role!=="executor"&&<PlanningNavigation active={workspaceView==="workload"?"resources":workspaceView==="matrix"?"extra":"calendar"}
+  graphs={profile?.role==="chief_engineer"||profile?.role==="engineer"} procurement={profile?.role==="director"} calendar extra={<>
+    <Link to="/calendar?section=matrix" aria-current={workspaceView==="matrix"?"page":undefined}>Матрица работ</Link>
+    {canOpenSection(profile?.role,"comparisons")&&<Link to="/comparisons">Прогнозы</Link>}
+    {canOpenSection(profile?.role,"workforce_settings")&&<Link to="/settings/workforce">Сотрудники и смены</Link>}
+    {mayPreview&&workspaceView==="calendar"&&<Button variant="ghost" disabled={pending||year>2100}
+      onClick={event=>{event.currentTarget.closest("details")?.removeAttribute("open");setMode("preview");setCalculation(v=>v+1);setSelectedId(null);}}>
+      {mode==="preview"?"Пересчитать график":"Рассчитать по регламентам"}</Button>}
+  </>}/>}
  {mode==="preview"&&<Callout tone="warning"><strong>Предварительный расчёт · не сохранён</strong><p>Результаты ниже относятся к расчёту. График не сохранён, сотрудники не назначены.</p><Button variant="secondary" onClick={()=>setMode("saved")}>Сохранённый график</Button></Callout>}
  {data?.preview&&canOperate(profile?.role)&&!DEMO_MODE&&<PlanningRunPanel key={`${scope}:${data.preview.generationToken}`} preview={data.preview} onRecalculate={()=>setCalculation(v=>v+1)}/>}
   <div className="fr-calendar-toolbar"><div className="fr-calendar-period"><IconButton label={weekPeriod?"Предыдущая неделя":"Предыдущий месяц"} onClick={()=>shift(-1)} disabled={year<=2000&&month===1}><Icon name="back" size={16}/></IconButton><h2>{weekPeriod?`${dateLabel(weekFor(anchor)[0],{day:"numeric",month:"short"})} — ${dateLabel(weekFor(anchor)[6],{day:"numeric",month:"short"})}`:formatMonth(year,month)}</h2><IconButton label={weekPeriod?"Следующая неделя":"Следующий месяц"} onClick={()=>shift(1)} disabled={year>=(mode==="preview"?2100:2200)&&month===12}><Icon name="back" size={16} className="rotate-180"/></IconButton></div>
  {!compact&&workspaceView==="calendar"&&<div className="fr-segmented" aria-label="Вид календаря">{([['month','Месяц'],['week','Неделя'],['agenda','Список']] as const).map(([value,label])=><button key={value} type="button" aria-pressed={view===value} onClick={()=>{setView(value);setSelectedId(null);}}>{label}</button>)}</div>}</div>
  {compact&&workspaceView==="calendar"&&<div className="fr-week-picker fr-calendar-mobile-days" aria-label="День календаря">{visibleWeek.map(day=><button type="button" key={day} aria-pressed={day===anchor} aria-label={dateLabel(day,{day:"numeric",month:"long"})} className={day===anchor?"is-selected":""} onClick={()=>{setAnchor(day);setSelectedId(null);}}><span>{dateLabel(day,{weekday:"short"})}</span><strong>{day.slice(8)}</strong></button>)}</div>}
- {workspaceView==="calendar"&&<><Card className="fr-calendar-surface"><div className="fr-calendar-filterline"><Select aria-label="Оборудование календаря" value={equipment} onChange={e=>setEquipment(e.target.value)}><option value="">Всё оборудование</option>{options.map(([id,name])=><option key={id} value={id}>{name}</option>)}</Select><div className="fr-calendar-counters"><span><strong>{items.length}</strong> работ</span><span><i className="is-fulfilled"/>{stats.fulfilled} выполнено</span><span className={stats.overdue?"fr-danger":""}><i className="is-overdue"/>{stats.overdue} просрочено</span>{stats.unknown>0&&<span className="fr-warning">{stats.unknown} требуют уточнения</span>}</div></div>
+ {workspaceView==="calendar"&&<><Card className="fr-calendar-surface"><div className="fr-calendar-filterline"><Select aria-label="Оборудование календаря" value={equipment} onChange={e=>setEquipment(e.target.value)}><option value="">Всё оборудование</option>{options.map(([id,name])=><option key={id} value={id}>{name}</option>)}</Select><div className="fr-calendar-counters"><span><strong>{items.length}</strong> {pluralize(items.length,"работа","работы","работ")}</span><span><i className="is-fulfilled"/>{stats.fulfilled} выполнено</span><span className={stats.overdue?"fr-danger":""}><i className="is-overdue"/>{stats.overdue} просрочено</span>{stats.unknown>0&&<span className="fr-warning">Требуют уточнения · {stats.unknown}</span>}</div></div>
  {pending&&<LoadingState label={mode==="preview"?"Расчёт графика":"Загрузка календаря"}/>} {query.status==="error"&&<ErrorState description={query.error}/>}
  {data&&<CalendarBoard items={items} year={year} month={month} anchor={anchor} today={today} view={actualView} onSelect={item=>setSelectedId(item.id)}/>}
  <div className="fr-calendar-legend"><span><i className="is-planned"/>Запланировано</span><span><i className="is-fulfilled"/>Выполнено</span><span><i className="is-overdue"/>Просрочено</span><span>Часовой пояс · {timezone}</span></div></Card>
@@ -88,6 +100,7 @@ function OperationsCalendar() {
  {data?.preview&&<PreviewDiagnostics preview={data.preview}/>}
  <Drawer open={!!selected} onClose={()=>setSelectedId(null)} title={selected?.operationTitle??"Работа"} footer={<>{taskPath&&<Link to={taskPath} className={buttonClassName("primary")}>Открыть наряд <Icon name="chevron" size={16}/></Link>}{selected?.equipmentId&&<Link to={`/equipment/${selected.equipmentId}`} className={buttonClassName("secondary")}>Оборудование</Link>}</>}>
  {selected&&<><p className="fr-drawer-equipment">{selected.equipmentName}</p><span className={`fr-calendar-status ${selected.isOverdue?"fr-danger":""}`}>{selected.isOverdue?"Просрочено · ":""}{OCCURRENCE_LABELS[selected.status]}</span><dl className="fr-detail-dates"><div><dt>Исходная дата обязательства</dt><dd>{formatDate(selected.sourceDate??selected.occurrenceDate)}</dd></div><div><dt>Календарная дата выполнения</dt><dd>{isDateKey(selected.occurrenceDate)?formatDate(selected.occurrenceDate):"Требует уточнения"}</dd></div><div className="is-mandatory"><dt>Обязательный срок</dt><dd>{deadline?formatDate(deadline):tasksQuery.status==="error"?"Не удалось загрузить срок наряда":tasksQuery.status==="loading"?"Загрузка срока…":"Не передан в данных"}</dd></div><div><dt>Операция / вид ТО</dt><dd>{selected.operationCode} · {selected.maintenanceType??"Не указан"}</dd></div><div><dt>Наряд</dt><dd>{selectedTask?.code??(selected.taskId?"Связанный наряд":"Не создан")}</dd></div></dl>
+ {selected.scheduledStartAt&&<dl className="fr-detail-dates"><div><dt>Начало работы</dt><dd>{formatDateTime(selected.scheduledStartAt,timezone)}</dd></div>{selected.scheduledEndAt&&<div><dt>Окончание работы</dt><dd>{formatDateTime(selected.scheduledEndAt,timezone)}</dd></div>}</dl>}
  {selected.requiresInput&&<Callout tone="warning">Исходные данные требуют уточнения. Работа не считается подтверждённой только по наличию даты.</Callout>}
  {previewSelected&&<><p className="fr-detail-explanation">{previewSelected.explanation}</p><dl className="fr-detail-dates"><div><dt>Бригада</dt><dd>{previewSelected.crewSize} чел.</dd></div><div><dt>Длительность</dt><dd>{previewSelected.planningDurationMinutes===null?"Требует уточнения":`${previewSelected.planningDurationMinutes} мин.`}</dd></div><div><dt>Норма</dt><dd>{previewSelected.rawNormValue??"Не задана"} · {previewSelected.normUnit==="person_hour"?"чел.-ч":previewSelected.normUnit==="elapsed_hour"?"часы бригады":"Единица не подтверждена"}</dd></div></dl></>}
  <p className="fr-detail-explanation">AI-рекомендация не может перенести обязательный срок на более позднюю дату.</p></>}

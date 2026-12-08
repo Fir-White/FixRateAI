@@ -6,6 +6,15 @@ from functools import lru_cache
 from app.schemas.maintenance import CalendarPattern
 
 
+def evenly_spaced_positions(size: int, count: int) -> range | tuple[int, ...]:
+    """Evenly allocate independent occurrences to an ordered list of available slots."""
+    if not 0 <= count <= size:
+        raise ValueError("Недостаточно допустимых слотов для заданного числа выполнений")
+    if count == size:
+        return range(size)
+    return tuple(i * size // count for i in range(count))
+
+
 def _matches_days(day,wanted,policy):
     last=monthrange(day.year,day.month)[1]
     days={last if value==-1 else min(value,last) if policy=='last_day' else value for value in wanted}
@@ -24,7 +33,7 @@ def _annual_dates(year,count,excluded,weekdays,parity,month_days,months,short_mo
         allowed.append(day)
     if len(allowed)<count:
         raise ValueError('Недостаточно допустимых дней для заданного числа обслуживаний за год')
-    return frozenset(allowed[i*len(allowed)//count] for i in range(count))
+    return frozenset(allowed[i] for i in evenly_spaced_positions(len(allowed), count))
 
 
 def _annual_for(pattern,year):
@@ -44,7 +53,7 @@ def _anchor_dates(year,month,anchor_day,count,excluded,weekdays,parity,month_day
         if month_days and not _matches_days(day,month_days,short_month):continue
         allowed.append(day)
     if len(allowed)<count:raise ValueError('Недостаточно допустимых дней для годового цикла от ввода')
-    return frozenset(allowed[i*len(allowed)//count] for i in range(count))
+    return frozenset(allowed[i] for i in evenly_spaced_positions(len(allowed), count))
 
 
 def _anchor_for(pattern,year):

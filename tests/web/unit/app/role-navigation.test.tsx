@@ -18,9 +18,10 @@ beforeAll(async () => { await Promise.all(Object.values(pageLoaders).map(load =>
 // Expected permissions come from the screen specification, independently of router guards.
 const roles: Role[] = ["director", "chief_engineer", "admin", "dispatcher", "engineer", "executor"];
 const access: Record<string, Role[]> = {
-  assistant: roles,
+  assistant: roles, more: roles,
   director:["director"], "chief-engineer":["chief_engineer"], engineer:["engineer"], admin:["admin"],
   planning:["director","chief_engineer","admin","dispatcher","engineer"],
+  procurement:["director"], statistics:["director"],
   dispatcher: ["director", "chief_engineer", "admin", "dispatcher","engineer"], equipment: roles,
   calendar: ["director", "chief_engineer", "dispatcher", "engineer", "executor"], tasks: ["director", "chief_engineer", "dispatcher", "engineer"],
   comparisons: ["director", "chief_engineer", "dispatcher", "engineer"], reports: ["director", "chief_engineer", "dispatcher", "engineer"], quality: ["chief_engineer", "engineer"], executor: ["executor"],
@@ -29,6 +30,8 @@ const access: Record<string, Role[]> = {
 const routes = [
   ["/assistant", "ИИ-помощник"],
   ["/planning", "Планирование ТО"],
+  ["/procurement", "Закупки"],
+  ["/statistics", "Статистика объекта"],
   ["/profile", "Мой профиль"],
   ["/director", "Обзор объекта"],
   ["/chief-engineer", "С чего начнём рабочий день?"],
@@ -37,7 +40,7 @@ const routes = [
   ["/dispatcher", "Рабочий день диспетчера"],
   ["/equipment", "Оборудование"],
   ["/equipment/e1000000-0000-4000-8000-000000000001", "Тепловой пункт №1"],
-  ["/calendar", "График ТО и ППР"],
+  ["/calendar", "Календарь ППР"],
   ["/tasks", "Наряды и назначения"],
   ["/tasks/b1000000-0000-4000-8000-000000000004", "Очистка учебного узла"],
   ["/comparisons", "Сравнение прогнозов"],
@@ -61,7 +64,9 @@ describe("role access and links on every screen", () => {
       window.localStorage.setItem("fixrate.demo.role", role);
       const {container} = render(<SessionProvider><MemoryRouter initialEntries={[path]}><AppRouter /></MemoryRouter></SessionProvider>);
       const allowed = access[path.split("/")[1]].includes(role);
-      const expected = path==="/dispatcher" ? overviewHeading[role]??heading : heading;
+      const expected = path==="/dispatcher" ? overviewHeading[role]??heading
+        : role==="director"&&path==="/planning" ? "Закупки"
+        : role==="director"&&path==="/reports" ? "Статистика объекта" : heading;
       await screen.findByRole("heading", {name: allowed ? expected : "Раздел недоступен"}, {timeout: 5000});
       await waitFor(() => expect(container.querySelector('[data-workspace-loading="true"]')).not.toBeInTheDocument());
       // Permission checks include every rendered link, even in collapsed regions.
@@ -84,10 +89,12 @@ describe("role access and links on every screen", () => {
 
 
 const businessMenus: [Role, string[]][] = [
-  ["director", ["/assistant","/director","/planning","/tasks","/equipment","/reports"]],
-  ["chief_engineer", ["/assistant","/chief-engineer","/planning","/tasks","/quality","/equipment","/settings/workforce","/reports"]],
-  ["engineer", ["/assistant","/engineer","/planning","/tasks","/quality","/equipment","/settings/workforce","/reports"]],
-  ["executor", ["/assistant","/executor","/executor/tasks","/equipment","/executor/reports"]],
+  ["director", ["/director","/procurement","/statistics","/calendar"]],
+  ["chief_engineer", ["/chief-engineer","/planning","/tasks","/quality"]],
+  ["engineer", ["/engineer","/tasks","/quality","/calendar"]],
+  ["dispatcher", ["/dispatcher","/tasks","/calendar"]],
+  ["admin", ["/admin","/equipment","/settings/workforce"]],
+  ["executor", ["/executor","/executor/tasks","/calendar"]],
 ];
 
 describe("required business navigation, independently of direct route access", () => {
@@ -96,7 +103,7 @@ describe("required business navigation, independently of direct route access", (
     render(<SessionProvider><MemoryRouter initialEntries={[role === "executor" ? "/executor" : "/dispatcher"]}><AppRouter /></MemoryRouter></SessionProvider>);
     const menu = await screen.findByRole("navigation", {name: "Основная навигация"});
     const actual = within(menu).getAllByRole("link").map(link => link.getAttribute("href"));
-    actual.push(screen.getByRole("link",{name:"ИИ-помощник"}).getAttribute("href"));
-    expect(actual.sort()).toEqual([...paths].sort());
+    expect(actual).toEqual([...paths, "/more"]);
+    expect(screen.getByRole("link",{name:"ИИ-помощник"})).toHaveAttribute("href", "/assistant");
   });
 });

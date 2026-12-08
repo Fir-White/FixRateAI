@@ -2,9 +2,10 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { Sidebar } from "@/layouts/Sidebar";
-import { NAVIGATION_ITEMS } from "@/layouts/navigation";
+import { workspaceNavigation } from "@/layouts/navigation";
 
-const items = NAVIGATION_ITEMS.filter(item => item.roles.includes("dispatcher"));
+const navigation = workspaceNavigation("dispatcher");
+const items = [...navigation.primary, ...navigation.more];
 const timezone = "UTC";
 
 function RouteProbe() {
@@ -17,12 +18,12 @@ describe("mobile workspace navigation", () => {
     const onClose = vi.fn();
     const menu = <Sidebar role="chief_engineer" items={items} open onClose={onClose} timezone={timezone}/>;
     const view = render(<MemoryRouter initialEntries={["/tasks/task-id"]}>{menu}<RouteProbe/></MemoryRouter>);
-    fireEvent.click(screen.getByRole("link",{name:"Задания"}));
+    fireEvent.click(screen.getByRole("link",{name:"Наряды"}));
     expect(JSON.parse(screen.getByTestId("route").textContent!).pathname).toBe("/tasks");
     view.unmount();
     render(<MemoryRouter initialEntries={["/tasks/?view=attention#saved"]}>{menu}<RouteProbe/></MemoryRouter>);
     const initial = screen.getByTestId("route").textContent;
-    fireEvent.click(screen.getByRole("link",{name:"Задания"}));
+    fireEvent.click(screen.getByRole("link",{name:"Наряды"}));
     expect(screen.getByTestId("route").textContent).toBe(initial);
     expect(onClose).toHaveBeenCalledTimes(2);
   });
@@ -32,7 +33,7 @@ describe("mobile workspace navigation", () => {
     render(<MemoryRouter initialEntries={["/tasks"]}><Sidebar role="chief_engineer" items={items} open onClose={onClose} timezone={timezone}/></MemoryRouter>);
     let prevented: boolean | undefined;
     document.addEventListener("click", event => {prevented=event.defaultPrevented;event.preventDefault();},{once:true});
-    fireEvent.click(screen.getByRole("link",{name:"Задания"}),{ctrlKey:true});
+    fireEvent.click(screen.getByRole("link",{name:"Наряды"}),{ctrlKey:true});
     expect(prevented).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -49,7 +50,7 @@ describe("mobile workspace navigation", () => {
     expect(document.body.style.overflow).toBe("hidden");
     const navigation = within(dialog).getByRole("navigation");
     expect(within(navigation).getAllByRole("link")).toHaveLength(items.length);
-    expect(within(navigation).getByRole("link",{name:"Задания"})).toHaveAttribute("aria-current","page");
+    expect(within(navigation).getByRole("link",{name:"Наряды"})).toHaveAttribute("aria-current","page");
     fireEvent.keyDown(document,{key:"Escape"});
     expect(onClose).toHaveBeenCalledOnce();
     view.rerender(menu(false));

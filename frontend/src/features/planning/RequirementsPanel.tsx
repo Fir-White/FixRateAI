@@ -4,7 +4,7 @@ import { requirementsApi,type RequirementsRequest,type Requirement,type Requirem
 import { catalogImportsApi } from '@/shared/api/catalogImports';
 import { draftPlansApi,type DraftPolicy } from '@/shared/api/draftPlans';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
-import { todayAt,formatDate,formatDateTime } from '@/shared/lib/format';
+import { todayAt,formatDate,formatDateTime,formatPersonHours } from '@/shared/lib/format';
 import { Button,buttonClassName } from '@/shared/ui/Button';
 import { FieldCaption,Input,Select } from '@/shared/ui/Form';
 import { Callout } from '@/shared/ui/Callout';
@@ -15,6 +15,7 @@ import { PortfolioPlans,SavePortfolio } from './PortfolioPlans';
 import type { CatalogWorkspace } from '@/features/equipment/CatalogImports';
 
 const states:Record<RequirementState,string>={new:'Нужно запланировать',existing:'Задание уже создано',fulfilled:'Выполнено и принято',review:'Нужна проверка'};
+const filterStates=Object.keys(states) as RequirementState[];
 const flags:Record<string,string>={ROLLING_NEXT_OCCURRENCE_ONLY:'Только следующее ТО от принятого выполнения',SYNTHETIC_DATA:'Тестовые данные',OVERDUE_REQUIRES_REVIEW:'Срок уже прошёл: требуется решение инженера',EXISTING_OCCURRENCE_REVIEW:'Существующее вхождение требует сверки',COMPLETION_NOT_ACCEPTED:'Выполнение ещё не принято',PARTIAL_ALREADY_PUBLISHED:'Часть этого объёма уже выдана',SOURCE_EQUIVALENCE_REQUIRED:'Нужно сопоставить одинаковые работы из разных источников',NORM_UNIT_UNCONFIRMED:'Не подтверждена единица нормы',NORM_VALUE_MISSING:'Не указана трудоёмкость',DURATION_UNCONFIRMED:'Не подтверждена длительность',EQUIPMENT_OUT_OF_SERVICE:'Оборудование в ремонте',HISTORY_AFTER_CUTOFF_IGNORED:'Будущие факты не учтены'};
 
 export default function RequirementsPanel({timezone,catalogId,initialStart,initialEnd,mayConfigure,mayViewTasks=false,mayEdit=false,mayApprove=false,workspace,onCatalog,onCalculate,onPrepare}:{timezone:string;catalogId:string;initialStart?:string;initialEnd?:string;mayConfigure:boolean;mayViewTasks?:boolean;mayEdit?:boolean;mayApprove?:boolean;workspace?:CatalogWorkspace;onCatalog:(id:string)=>void;onCalculate:(start:string,end:string)=>void;onPrepare:()=>void}) {
@@ -40,10 +41,10 @@ export default function RequirementsPanel({timezone,catalogId,initialStart,initi
           <details><summary>Для двух событий в сутки: границы день / ночь</summary><div className="mt-3 grid gap-3 sm:grid-cols-2">{(['day_start_minute','night_start_minute'] as const).map((key,i)=><label key={key}><FieldCaption>{i?'Начало ночного события':'Начало дневного события'}</FieldCaption><Input type="time" aria-label={i?'Начало ночного события':'Начало дневного события'} value={policy[key]===null?'':clock(policy[key]!)} onChange={e=>{const [h,m]=e.target.value.split(':').map(Number);setPolicy(p=>({...p,[key]:e.target.value?h*60+m:null}));}}/></label>)}</div></details>
         </>}
       </div>}
-      <Button disabled={!start||!end||(!regulations&&!withCatalog)||(withCatalog&&(!catalogId||!rows.length))} onClick={()=>{setError('');setSubmitted(previous=>({body,generation:(previous?.generation??0)+1}));onCalculate(start,end);}}>Рассчитать состав обязательств</Button>
+      <Button disabled={!start||!end||(!regulations&&!withCatalog)||(withCatalog&&(!catalogId||!rows.length))} onClick={()=>{setError('');setSubmitted(previous=>({body,generation:(previous?.generation??0)+1}));onCalculate(start,end);}}>Рассчитать план обслуживания</Button>
       {error&&<p role="alert">{error}</p>}
     </fieldset>
-    {stale&&<Callout>Параметры изменены. Ниже показан предыдущий расчёт; нажмите «Рассчитать состав обязательств», чтобы обновить его.</Callout>}
+    {stale&&<Callout>Параметры изменены. Ниже показан предыдущий расчёт; нажмите «Рассчитать план обслуживания», чтобы обновить его.</Callout>}
     {submitted?<Results key={'results:'+submitted.generation} input={submitted.body} timezone={timezone} mayConfigure={mayConfigure} mayViewTasks={mayViewTasks} onPrepare={onPrepare}/>:<Callout>Выберите период и источники, затем запустите расчёт. Неизвестные нормы и неподтверждённые правила будут показаны явно.</Callout>}
     {submitted&&mayEdit&&workspace&&<fieldset key={'save:'+submitted.generation} disabled={!!stale} className="min-w-0"><SavePortfolio requirements={submitted.body} timezone={timezone} onSaved={workspace.selectDraft}/></fieldset>}
     </div>
@@ -62,25 +63,42 @@ function SourceRows({id,selected,onChange}:{id:string;selected:number[];onChange
 }
 
 function Results({input,timezone,mayConfigure,mayViewTasks,onPrepare}:{input:RequirementsRequest;timezone:string;mayConfigure:boolean;mayViewTasks:boolean;onPrepare:()=>void}) {
-  const [offset,setOffset]=useState(0),[issueOffset,setIssueOffset]=useState(0),[q,setQ]=useState(''),[state,setState]=useState<RequirementsRequest['state']>('all'),[retry,setRetry]=useState(0),[needle,setNeedle]=useState('');
+  const [offset,setOffset]=useState(0),[issueOffset,setIssueOffset]=useState(0),[q,setQ]=useState(''),[state,setState]=useState<RequirementState|'all'>('all'),[retry,setRetry]=useState(0),[needle,setNeedle]=useState('');
   useEffect(()=>{const timer=setTimeout(()=>setNeedle(q),250);return()=>clearTimeout(timer);},[q]);
   const query=useApiQuery(()=>requirementsApi.preview({...input,q:needle,state,offset,issue_offset:issueOffset}),[input,needle,state,offset,issueOffset,retry]);
-  const searchField=<label key="search" className="block"><FieldCaption>Поиск обязательных работ</FieldCaption><Input aria-label="Поиск обязательных работ" value={q} onChange={e=>{setQ(e.target.value);setOffset(0);}}/></label>;
-  if(query.status==='loading')return <section aria-label="Состав обязательств" className="space-y-4">{searchField}<LoadingState label="Расчёт обязательных работ"/></section>;
-  if(query.status==='error')return <section aria-label="Состав обязательств" className="space-y-3">{searchField}<ErrorState description={query.error}/><Button variant="secondary" onClick={()=>setRetry(n=>n+1)}>Повторить расчёт обязательств</Button><p className="text-sm">Исходные параметры сохранены в форме.</p></section>;
-  const data=query.data,s=data.summary;
-  return <section className="space-y-4" aria-label="Состав обязательств">{searchField}<div className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-line p-4"><p className="text-sm text-muted">Обязательных работ</p><strong className="text-2xl">{s.total}</strong></div><div className="rounded-xl border border-line p-4"><p className="text-sm text-muted">Известная трудоёмкость</p><strong className="text-2xl">{s.known_person_hours} чел.-ч</strong>{s.total_person_hours===null&&<p className="text-sm text-muted">Сумма неполная — проверьте замечания</p>}</div><div className="rounded-xl border border-line p-4"><p className="text-sm text-muted">Новый объём для планирования</p><strong className="text-2xl">{s.new_person_hours===null?'Требует уточнения':`${s.new_person_hours} чел.-ч`}</strong></div></div>
+  const data=query.data,s=data?.summary;
+  const chooseState=(next:RequirementState|'all')=>{setState(next);setOffset(0);};
+  const statusLabel=(key:RequirementState)=>s?`${states[key]}: ${s.state_counts[key]??0}`:states[key];
+  return <section className="space-y-4" aria-label="Состав обязательств">
+    <label className="block"><FieldCaption>Поиск обязательных работ</FieldCaption>
+      <Input type="search" name="requirement_search" autoComplete="off" aria-label="Поиск обязательных работ" value={q} onChange={e=>{setQ(e.target.value);setOffset(0);}}/>
+    </label>
+    <div className="sm:hidden"><label><FieldCaption>Статус работ</FieldCaption>
+      <Select className="min-h-11" name="requirement_state" aria-label="Статус работ" value={state} onChange={e=>chooseState(e.target.value as typeof state)}>
+        <option value="all">Все работы</option>
+        {filterStates.map(key=><option key={key} value={key}>{statusLabel(key)}</option>)}
+      </Select>
+    </label></div>
+    <div className="hidden flex-wrap gap-2 sm:flex" role="group" aria-label="Статус работ">
+      {filterStates.map(key=><Button key={key} variant={state===key?'primary':'secondary'} aria-pressed={state===key}
+        onClick={()=>chooseState(key)}>{statusLabel(key)}</Button>)}
+      <Button variant={state==='all'?'primary':'secondary'} aria-pressed={state==='all'} onClick={()=>chooseState('all')}>Все работы</Button>
+    </div>
+    {query.status==='loading'&&<LoadingState label="Расчёт обязательных работ"/>}
+    {query.status==='error'&&<><ErrorState description={query.error}/><Button variant="secondary" onClick={()=>setRetry(n=>n+1)}>Повторить расчёт обязательств</Button><p className="text-sm">Исходные параметры сохранены в форме.</p></>}
+    {data&&s&&<>
+    <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-line p-4"><p className="text-sm text-muted">Обязательных работ</p><strong className="text-2xl">{s.total}</strong></div><div className="rounded-xl border border-line p-4"><p className="text-sm text-muted">Известная трудоёмкость</p><strong className="text-2xl">{formatPersonHours(s.known_person_hours)} чел.-ч</strong>{s.total_person_hours===null&&<p className="text-sm text-muted">Сумма неполная — проверьте замечания</p>}</div><div className="rounded-xl border border-line p-4"><p className="text-sm text-muted">Новый объём для планирования</p><strong className="text-2xl">{s.new_person_hours===null?'Требует уточнения':`${formatPersonHours(s.new_person_hours)} чел.-ч`}</strong></div></div>
     <p className="text-sm text-muted">{formatDate(data.starts_on)} — {formatDate(data.ends_on)} · {formatDateTime(data.calculated_at,timezone)} · {data.timezone}</p>
     <p className="text-sm text-muted">Привязок регламентов: {s.binding_count}. Строк Excel выбрано: {s.selected_catalog_rows}; вне выбранного состава: {s.unselected_catalog_rows}. Полнота расчёта относится только к этому составу.</p>
-    <div className="flex flex-wrap gap-2">{Object.entries(states).map(([key,label])=><Button key={key} variant={state===key?'primary':'secondary'} onClick={()=>{setState(key as RequirementState);setOffset(0);}}>{label}: {s.state_counts[key as RequirementState]??0}</Button>)}<Button variant={state==='all'?'primary':'secondary'} onClick={()=>{setState('all');setOffset(0);}}>Все работы</Button></div>
     {data.total_issues>0&&<section className="space-y-3 rounded-xl border border-line p-4" aria-label="Что нужно уточнить для расчёта"><h3 className="font-semibold">Что нужно уточнить: {data.total_issues}</h3><ul className="space-y-2 text-sm">{data.issues.map((x,i)=><li key={i}>{x.source_kind==='catalog'?`Excel${x.source_row?` · строка ${x.source_row}`:''}`:'Регламент'}: {x.source_label&&<strong>{x.source_label}: </strong>}{x.message}</li>)}</ul><PlanningPages offset={issueOffset} total={data.total_issues} onPage={setIssueOffset}/>{mayConfigure&&<Link className={buttonClassName('secondary')} to="/settings/equipment">Проверить регламенты оборудования</Link>}{input.catalog&&<Button variant="secondary" onClick={onPrepare}>Проверить строки Excel</Button>}</section>}
-    <details><summary>Часы по месяцам срока</summary><ul className="mt-3 grid gap-2 sm:grid-cols-3">{data.months.map(x=><li key={x.month} className="rounded-lg border border-line p-3 text-sm">{x.month} · {x.requirements} работ · известно {x.known_person_hours} чел.-ч{x.unknown_hours_count>0&&` · без нормы: ${x.unknown_hours_count}`}</li>)}</ul></details>
+    <details><summary>Часы по месяцам срока</summary><ul className="mt-3 grid gap-2 sm:grid-cols-3">{data.months.map(x=><li key={x.month} className="rounded-lg border border-line p-3 text-sm">{x.month} · {x.requirements} работ · известно {formatPersonHours(x.known_person_hours)} чел.-ч{x.unknown_hours_count>0&&` · без нормы: ${x.unknown_hours_count}`}</li>)}</ul></details>
     <ul className="space-y-3" aria-label="Работы общего состава">{data.items.map(item=><li key={item.requirement_id}><RequirementCard value={item} mayViewTasks={mayViewTasks}/></li>)}</ul>{!data.total&&<p>Работы в этом представлении не найдены. Проверьте источники, период и фильтр.</p>}<PlanningPages offset={offset} total={data.total} onPage={setOffset}/>
     <Callout>Это проверка состава и исходной трудоёмкости. Назначения и действующий график не изменяются. Новые работы можно сохранить в общий черновик и распределить по датам и бригадам.</Callout>
+    </>}
   </section>;
 }
 function RequirementCard({value:x,mayViewTasks}:{value:Requirement;mayViewTasks:boolean}) {
-  return <article className="space-y-2 rounded-xl border border-line p-4">{x.source_slot!=='whole_day'&&<p className="text-sm text-muted">{x.source_slot==='day'?'Дневное событие':'Ночное событие'}</p>}<div className="flex flex-wrap items-start justify-between gap-2"><h3 className="font-semibold">{x.operation_code} · {x.title}</h3><span className="text-sm text-accent">{states[x.state]}</span></div><p className="text-sm">{x.equipment_labels.join(', ')} · {x.maintenance_type}</p><p className="text-sm">{x.person_hours===null?'Трудоёмкость не подтверждена':`${x.person_hours} чел.-ч`} · бригада {x.crew_size}</p><p className="text-sm">Допустимые даты: {formatDate(x.earliest_date)} — {formatDate(x.due_date)}</p>{x.synthetic&&<p className="text-xs text-muted">Тестовые данные</p>}
+  return <article className="space-y-2 rounded-xl border border-line p-4">{x.source_slot!=='whole_day'&&<p className="text-sm text-muted">{x.source_slot==='day'?'Дневное событие':'Ночное событие'}</p>}<div className="flex flex-wrap items-start justify-between gap-2"><h3 className="font-semibold">{x.operation_code} · {x.title}</h3><span className="text-sm text-accent">{states[x.state]}</span></div><p className="text-sm">{x.equipment_labels.join(', ')} · {x.maintenance_type}</p><p className="text-sm">{x.person_hours===null?'Трудоёмкость не подтверждена':`${formatPersonHours(x.person_hours)} чел.-ч`} · бригада {x.crew_size}</p><p className="text-sm">Допустимые даты: {formatDate(x.earliest_date)} — {formatDate(x.due_date)}</p>{x.synthetic&&<p className="text-xs text-muted">Тестовые данные</p>}
     <details><summary className="text-sm">Источник, сроки и объяснение</summary><div className="mt-3 space-y-2 text-sm"><p>{x.source_kind==='catalog'?`Excel · строка ${x.source_row}`:'Действующий регламент'} · версия {x.source_revision}</p><p>Исходная дата обязательства: {formatDate(x.source_date)}</p><p className="whitespace-pre-wrap break-words">{x.explanation}</p><p className="break-words text-muted">{x.source_ref}</p>{x.qualification_ids.length>0&&<p>Специальных допусков: {x.qualification_ids.length}</p>}<ul>{x.issues.map(flag=><li key={flag}>{flags[flag]??flag}</li>)}</ul>{mayViewTasks&&<div className="flex flex-wrap gap-2">{x.task_ids.slice(0,5).map((id,index)=><Link key={id} className="text-accent underline" to={`/tasks/${id}`}>Открыть задание {index+1}</Link>)}</div>}{x.task_ids.length>0&&<p>Связанных заданий: {x.task_ids.length}. Они учитываются отдельно от нового объёма.</p>}</div></details>
   </article>;
 }

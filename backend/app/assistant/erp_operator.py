@@ -30,6 +30,7 @@ FACT_READS = {
     'draft_policy', 'draft_read', 'drafts_find', 'equipment_executions', 'incidents_list', 'operation_read',
     'operations_list', 'overview_read', 'planning_context', 'plans_list', 'portfolio_list', 'regulations_list',
     'schedule_matrix', 'staff_calendar', 'task_attempts', 'tasks_analyze', 'work_order_analytics', 'workforce_read',
+    'workbook_schedules', 'workbook_versions',
 }
 TARGET_KIND = {'task_id': 'task', 'equipment_id': 'equipment', 'user_id': 'staff'}
 ASSIGNMENT_READS = {'assignment_context', 'assignment_preview', 'assignment_prepare'}

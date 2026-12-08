@@ -9,8 +9,9 @@ test("calendar → two forecasts → single task → confirmed crew → persiste
   await page.getByRole("button",{name:"Войти",exact:true}).click();
   await expect(page).not.toHaveURL(/\/login$/);
   await page.goto("/calendar");
+  await page.getByRole("navigation",{name:"Навигация планирования"}).locator("summary").click();
   const loaded=page.waitForResponse(r=>r.url().includes("/ui/calendar/preview?"));
-  await page.getByRole("button",{name:"Рассчитать график",exact:true}).click();
+  await page.getByRole("button",{name:"Рассчитать по регламентам",exact:true}).click();
   let preview=await (await loaded).json();
   if (!preview.items.some((item:{operationCode:string})=>item.operationCode==="DEMO-PIPELINE")) {
     const next=page.waitForResponse(r=>r.url().includes("/ui/calendar/preview?"));

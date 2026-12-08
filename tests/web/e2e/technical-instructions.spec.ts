@@ -128,8 +128,18 @@ for (const width of [1440, 390]) {
       await page.getByLabel("Книга с правками").setInputFiles({
         name: "instruction.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: edited,
       });
+      await expect(page.getByText("instruction.xlsx", { exact: true })).toBeVisible();
       await page.getByLabel("Причина правки").fill("Проверить двустороннюю правку инструкции");
-      await page.getByRole("button", { name: "Показать изменения" }).click();
+      const previewButton = page.getByRole("button", { name: "Показать изменения" });
+      if (width === 390) {
+        await previewButton.evaluate(button => {
+          const nav = document.querySelector('.e3-bottom-navigation')!;
+          const rect = button.getBoundingClientRect();
+          const target = nav.getBoundingClientRect().top + 24;
+          window.scrollBy({ top: rect.top + rect.height / 2 - target, behavior: 'instant' });
+        });
+      }
+      await previewButton.click();
       const preview = page.getByRole("region", { name: "Предпросмотр правки XLSX" });
       await expect(preview).toContainText("Записать результат проверки.");
       await expect(preview).toContainText("Записать уточнённый результат из XLSX.");

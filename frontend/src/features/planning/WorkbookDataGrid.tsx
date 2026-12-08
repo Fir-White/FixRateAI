@@ -1,36 +1,89 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Link, useBeforeUnload, useBlocker } from 'react-router-dom';
-import { DataGrid, renderTextEditor, type Column, type ColumnWidths, type DataGridHandle, type RowsChangeData } from 'react-data-grid';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { Link, useBeforeUnload, useBlocker, useLocation, useSearchParams } from 'react-router-dom';
+import { DataGrid, Row as GridRow, renderTextEditor, type Column, type ColumnWidths, type DataGridHandle, type Renderers, type RowsChangeData } from 'react-data-grid';
 import 'react-data-grid/lib/styles.css';
-import { workbooks, type SaveWorkbookCells, type WorkbookCellsSaved, type WorkbookSearchMatch, type WorkbookSheet, type WorkbookSheetRow, type WorkbookVersion } from '@/shared/api/workbooks';
+import { ApiError } from '@/shared/api/request';
+import { workbooks, type SaveWorkbookCells, type ScheduleIssue, type ScheduleOptions, type WorkbookType, type WorkbookCellsSaved, type WorkbookSearchMatch, type WorkbookSheet, type WorkbookSheetRow, type WorkbookVersion } from '@/shared/api/workbooks';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
+import { useSession } from '@/shared/session/SessionContext';
 import { Button } from '@/shared/ui/Button';
 import { Callout } from '@/shared/ui/Callout';
+import { Modal } from '@/shared/ui/Modal';
 import { ErrorState, LoadingState } from '@/shared/ui/States';
-import { cellAppearance, WorkbookControl, WorkbookIcon } from './WorkbookEditorControls';
+import { cellAppearance, WorkbookControl, WorkbookIcon, type WorkbookView } from './WorkbookEditorControls';
+import { useWorkbookFullscreen } from './useWorkbookFullscreen';
 import { useWorkbookWindow } from './useWorkbookWindow';
 import { parseWorkbookClipboard, workbookClipboardText } from './workbookClipboard';
+import { WorkbookSessionDialog } from './WorkbookSessionDialog';
 import './workbook-editor.css';
 
 type Values = Record<string, string>;
 type Row = Record<string, unknown> & {key:string; number:number|null; locked:string[]; revision:string|null; removable:boolean; source?:WorkbookSheetRow};
 type Edits = Record<number, SaveWorkbookCells['edits'][number]>;
 type Draft = {edits:Edits; removed:Record<number,string|null>; added:{key:string;values:Values}[]; reason:string};
+type SaveAttempt = {command:SaveWorkbookCells; nextSheet:string};
 type Position = {rowIdx:number; idx:number};
 type Selection = {start:Position; end:Position};
+type SheetPosition = {offset:number; position:Position|null; range:Selection|null; extra:Selection[]; left:number; top:number};
+type JumpSource = 'search'|'issue';
+type WorkbookJump =
+  | {target:WorkbookSearchMatch;source:'search'}
+  | {target:WorkbookSearchMatch;source:'issue';issue:ScheduleIssue};
+type JumpProblem = {source:JumpSource;reason:'dirty'|'paused'|'loading'|'missing'};
 const rowKey = (row: Row) => row.key;
+function updateExistingCell(edits:Edits,row:Row,column:string,value:string):Edits {
+  if(row.number===null||!row.source)return edits;
+  const number=row.number;
+  const values={...edits[number]?.values,[column]:value};
+  if(value===(row.source.values[column]??''))delete values[column];
+  const next={...edits};
+  if(Object.keys(values).length)next[number]={row:number,values,registry_revision:edits[number]?.registry_revision??row.revision};
+  else delete next[number];
+  return next;
+}
+function updateAddedCell(rows:Draft['added'],row:Row,column:string,value:string) {
+  return rows.map(item=>item.key===row.key?{...item,values:{...item.values,[column]:value}}:item);
+}
 const clamp = (value:number,min:number,max:number) => Math.max(min,Math.min(max,value));
 const columnNumber = (key:string) => [...key].reduce((value,char)=>value*26+char.charCodeAt(0)-64,0);
+function bounds({start,end}:Selection) {
+  return {
+    top:Math.min(start.rowIdx,end.rowIdx), bottom:Math.max(start.rowIdx,end.rowIdx),
+    left:Math.min(start.idx,end.idx), right:Math.max(start.idx,end.idx),
+  };
+}
+type RangeBounds = ReturnType<typeof bounds>;
+const covers=(range:RangeBounds,row:number,column:number)=>
+  row>=range.top&&row<=range.bottom&&column>=range.left&&column<=range.right;
+const workbookViewKey='fixrate.workbook-view';
+function readWorkbookView():WorkbookView {
+  try {
+    const value=localStorage.getItem(workbookViewKey);
+    if(value==='light'||value==='original')return value;
+  } catch { /* Local display settings are optional. */ }
+  return 'dark';
+}
 const keyDirections:Record<string,Position> = {
   ArrowUp:{rowIdx:-1,idx:0},ArrowDown:{rowIdx:1,idx:0},ArrowLeft:{rowIdx:0,idx:-1},ArrowRight:{rowIdx:0,idx:1},
 };
+const WorkbookPreparation=lazy(()=>import('./WorkbookPreparation').then(module=>({default:module.WorkbookPreparation})));
 
-export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAction, workspaceActions, onPendingChange, onClose, onLatest, onSaved}: {
+export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, workspaceActions, scheduleIssues, issueCount=scheduleIssues.length, checkingSchedule,
+  keepCalendarCurrent, scheduleUpdateFailed, scheduleOptions, reviewSettings, report, hasReport=false, finishReview, onDiscardSettings, onClose, onLatest, onSaved,
+  canPrepare, preparationYear, onPreparationApplied}: {
   book: WorkbookVersion; initialSheet: string; mayEdit: boolean; onClose: () => void; onLatest: (version: number) => void;
-  onSaved: (result: WorkbookCellsSaved, sheet: string) => void; title:string;
-  catalogAction?: (canPrepare:boolean,beforeOpen:()=>void)=>ReactNode; workspaceActions?: (beforeOpen:()=>void)=>ReactNode;
-  onPendingChange?: (pending:boolean)=>void;
+  onSaved: (result: WorkbookCellsSaved, sheet: string) => void; kind:WorkbookType;
+  metadata:(busy:boolean)=>ReactNode; workspaceActions:(hasOrderChanges:boolean,prepare?:()=>void)=>ReactNode; scheduleIssues:ScheduleIssue[]; issueCount?:number; checkingSchedule:boolean;
+  keepCalendarCurrent:boolean; scheduleUpdateFailed:boolean; scheduleOptions?:ScheduleOptions; reviewSettings?:(disabled:boolean,open?:boolean)=>ReactNode;
+  report:(open:(issue:ScheduleIssue)=>void,hasOrderChanges:boolean,pending:boolean,prepare?:()=>void)=>ReactNode; onDiscardSettings:()=>void;
+  hasReport?:boolean;
+  finishReview?:(sheet:string)=>void;
+  canPrepare?:boolean; preparationYear?:number; onPreparationApplied?:()=>void;
 }) {
+  const {profile,registerSessionRecovery,recoverSession}=useSession();
+  const location=useLocation();
+  const [routeParams,setRouteParams]=useSearchParams();
+  const lastRouteSheet=useRef(initialSheet);
   const [sheet,setSheet] = useState(initialSheet);
   const [offset,setOffset] = useState(0);
   const [edits,setEdits] = useState<Edits>({});
@@ -42,56 +95,133 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   const [newSheet,setNewSheet] = useState<string|null>(null);
   const [renameSheet,setRenameSheet] = useState(false);
   const [busy,setBusy] = useState(false);
+  const [unconfirmedSave,setUnconfirmedSave] = useState<SaveAttempt|null>(null);
+  const [online,setOnline] = useState(()=>navigator.onLine);
+  const [sessionExpired,setSessionExpired] = useState(false);
+  const [sessionDialog,setSessionDialog] = useState(false);
   const [retry,setRetry] = useState(0);
   const [zoom,setZoom] = useState(100);
-  const [expanded,setExpanded] = useState(false);
-  const [narrow,setNarrow] = useState(false);
+  const [view,setView] = useState<WorkbookView>(readWorkbookView);
+  const [compact,setCompact] = useState(false);
+  const [panel,setPanel] = useState<'setup'|'review'|'value'|null>(null);
+  const [preparation,setPreparation]=useState<'opened'|'closed'|null>(null);
+  const [surfaceWidth,setSurfaceWidth] = useState(0);
+  const narrow=surfaceWidth>0&&surfaceWidth<440;
   const [position,setPosition] = useState<Position|null>(null);
   const [range,setRange] = useState<Selection|null>(null);
+  const [extraRanges,setExtraRanges] = useState<Selection[]>([]);
+  const [extendOnTap,setExtendOnTap] = useState(false);
+  const sheetPositions=useRef(new Map<string,SheetPosition>());
+  const restoreSheet=useRef<string|null>(null);
   const dragSelection=useRef<Position|null>(null);
   const [widths,setWidths] = useState<ColumnWidths>(new Map());
   const [heights,setHeights] = useState<Record<string,number>>({});
+  const rowDrag=useRef<{pointer:number;start:number;height:number;key:string}|null>(null);
+  const rowGuide=useRef<HTMLDivElement>(null);
   const [pinned,setPinned] = useState(0);
   const [pinnedRows,setPinnedRows] = useState<Record<string,Row>>({});
   const [heightOpen,setHeightOpen] = useState(false);
-  const [searchOpen,setSearchOpen] = useState(false);
-  const [searchText,setSearchText] = useState('');
+  const searchInput=useRef<HTMLInputElement>(null);
+  const searchButton=useRef<HTMLButtonElement>(null);
+  const formulaBar=useRef<HTMLInputElement>(null);
   const [find,setFind] = useState('');
   const [matchIndex,setMatchIndex] = useState(-1);
+  const [jumpProblem,setJumpProblem] = useState<JumpProblem|null>(null);
+  const [openedIssue,setOpenedIssue] = useState<ScheduleIssue|null>(null);
   const [context,setContext] = useState<{x:number;y:number}|null>(null);
   const [past,setPast] = useState<Draft[]>([]);
   const [future,setFuture] = useState<Draft[]>([]);
   const [formulaInput,setFormulaInput] = useState<{cell:string;value:string}|null>(null);
   const cancelFormula=useRef(false);
   const [clipboardNotice,setClipboardNotice] = useState('');
-  const pendingMatch=useRef<WorkbookSearchMatch|null>(null);
+  const pendingJump=useRef<WorkbookJump|null>(null);
   const grid=useRef<DataGridHandle>(null);
+  const rowOpenedFromCell=useRef<Position|null>(null);
   const surface=useRef<HTMLElement>(null);
+  const {expanded,toggle:toggleFullscreen,close:closeFullscreen}=useWorkbookFullscreen(surface);
   const windowSize=useWorkbookWindow(surface,expanded);
   const fullscreenButton=useRef<HTMLButtonElement>(null);
   const sheetsBar=useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
+  const saveSequence = useRef(0);
+  const pageSequence = useRef(0);
+  const sessionRevision = useRef(0);
   const leaving = useRef(false);
-  const replay = useRef<{fingerprint: string; id: string} | null>(null);
   const removalCount=Object.keys(removed).length;
   const dirty = Object.keys(edits).length > 0 || added.length > 0 || removalCount>0 || formulaInput!==null;
-  useEffect(()=>onPendingChange?.(dirty||busy),[busy,dirty,onPendingChange]);
+  const changed=dirty||kind!==book.document_type||scheduleOptions!==undefined;
+  const hasUnsavedWork=changed||unconfirmedSave!==null;
+  const editingPaused=busy||sessionExpired||unconfirmedSave!==null;
   const query = useApiQuery(() => workbooks.cells(book.book_id,book.version,sheet,offset),
-    [book.book_id,book.version,sheet,offset,retry], undefined, `workbook-cells:${book.book_id}:${book.version}:${sheet}:${offset}`);
+    [book.book_id,book.version,sheet,offset,retry], undefined, `workbook-cells:${book.book_id}:${book.version}:${sheet}:${offset}`,
+    {retainOnUnavailable:true});
   const search=useApiQuery(()=>find?workbooks.search(book.book_id,book.version,find):Promise.resolve({matches:[],truncated:false}),
     [book.book_id,book.version,find],undefined,find?`workbook-search:${book.book_id}:${book.version}:${find}`:undefined);
   const data = query.data;
-  const editable = mayEdit && !busy && data?.latest_version === book.version;
-  const conflict=data!=null && data.latest_version!==book.version;
-  const guard = useBlocker(() => !leaving.current && (dirty || inFlight.current));
+  const visibleSheet = data?.sheet;
+  useEffect(()=>{
+    try {localStorage.setItem(workbookViewKey,view);} catch { /* The current view still works. */ }
+  },[view]);
+  useEffect(()=>{
+    const sync=()=>setOnline(navigator.onLine);
+    window.addEventListener('online',sync);
+    window.addEventListener('offline',sync);
+    return ()=>{
+      window.removeEventListener('online',sync);
+      window.removeEventListener('offline',sync);
+    };
+  },[]);
+  useLayoutEffect(() => {
+    const tabs = sheetsBar.current;
+    const active = tabs?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    if (!tabs || !active || tabs.scrollWidth <= tabs.clientWidth) return;
+    const strip = tabs.getBoundingClientRect();
+    const tab = active.getBoundingClientRect();
+    if (tab.left < strip.left || tab.width > strip.width) tabs.scrollLeft += tab.left - strip.left;
+    else if (tab.right > strip.right) tabs.scrollLeft += tab.right - strip.right;
+  }, [visibleSheet]);
+  const reviewReady=finishReview&&query.status==='success'&&!editingPaused&&!changed&&!keepCalendarCurrent&&!checkingSchedule;
+  const editable = mayEdit && !editingPaused && data?.latest_version === book.version;
+  const saveReady=editable&&(!finishReview||!checkingSchedule)&&(removalCount===0||!!reason.trim());
+  const canSave=saveReady&&(changed||keepCalendarCurrent);
+  const wasCurrent=useRef(false);
+  const [saveConflict,setSaveConflict]=useState(false);
+  useEffect(()=>{
+    if(data?.latest_version===book.version)wasCurrent.current=true;
+  },[data?.latest_version,book.version]);
+  const historical=data!=null&&data.latest_version!==book.version;
+  const conflict=!unconfirmedSave&&historical&&(wasCurrent.current||saveConflict||hasUnsavedWork);
+  const guard = useBlocker(({currentLocation,nextLocation,historyAction})=>{
+    if(leaving.current||(!hasUnsavedWork&&!inFlight.current))return false;
+    if(historyAction!=='REPLACE'||currentLocation.pathname!==nextLocation.pathname||currentLocation.hash!==nextLocation.hash)return true;
+    const before=new URLSearchParams(currentLocation.search),after=new URLSearchParams(nextLocation.search);
+    if(before.get('book')!==book.book_id||before.get('sheet')===after.get('sheet'))return true;
+    before.delete('sheet');
+    after.delete('sheet');
+    return before.toString()!==after.toString();
+  });
   useBeforeUnload(useCallback(event => {
-    if (dirty || inFlight.current) {event.preventDefault();event.returnValue='';}
-  },[dirty]));
+    if (hasUnsavedWork || inFlight.current) {event.preventDefault();event.returnValue='';}
+  },[hasUnsavedWork]));
+
+  useEffect(()=>registerSessionRecovery(()=>{
+    const focused=document.activeElement;
+    const workbookInput=focused instanceof HTMLInputElement&&surface.current?.contains(focused);
+    const inlineEdit=workbookInput&&focused.closest('.workbook-editor__grid');
+    if (!sessionExpired&&!hasUnsavedWork&&!inFlight.current&&!inlineEdit) return false;
+    // Finish the active edit while the grid still accepts its change event.
+    if (workbookInput) focused.blur();
+    saveSequence.current+=1;
+    setContext(null);
+    setSessionExpired(true);
+    setSessionDialog(true);
+    return true;
+  }),[registerSessionRecovery,sessionExpired,hasUnsavedWork]);
 
   useEffect(()=>{
     const element=surface.current;
     if (!element) return;
-    const observer=new ResizeObserver(([entry])=>setNarrow(entry.contentRect.width<440));
+    const observer=new ResizeObserver(([entry])=>setSurfaceWidth(Math.floor(entry.contentRect.width)));
     observer.observe(element);
     return ()=>observer.disconnect();
   },[]);
@@ -108,20 +238,19 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
 
   useEffect(()=>{
     if (!expanded) return;
-    const overflow=document.body.style.overflow;
-    document.body.style.overflow='hidden';
     const handleKey=(event:KeyboardEvent)=>{
+      if(event.target instanceof HTMLElement&&event.target.closest('[aria-modal="true"]')) return;
       if(event.key==='Escape' && !event.defaultPrevented) {
         event.preventDefault();
-        setExpanded(false);
-        fullscreenButton.current?.focus();
+        closeFullscreen();
+        fullscreenButton.current?.focus({preventScroll:true});
       }
       if(event.key==='Tab' && !event.defaultPrevented) {
         const controls=surface.current?.querySelectorAll<HTMLElement>(
-          'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]',
+          'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]',
         );
         if (!controls?.length) return;
-        const visible=Array.from(controls).filter(control=>control.tabIndex>=0&&control.getClientRects().length);
+        const visible=Array.from(controls).filter(control=>(control.tabIndex>=0||control.matches('summary'))&&control.getClientRects().length);
         const first=visible.at(0), last=visible.at(-1);
         if(!surface.current?.contains(document.activeElement) || document.activeElement===(event.shiftKey?first:last)) {
           event.preventDefault();
@@ -131,10 +260,27 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     };
     document.addEventListener('keydown',handleKey);
     return ()=>{
-      document.body.style.overflow=overflow;
       document.removeEventListener('keydown',handleKey);
     };
-  },[expanded]);
+  },[closeFullscreen,expanded]);
+
+  useEffect(()=>{
+    if(!expanded||!position)return;
+    const viewport=window.visualViewport;
+    let frame=0;
+    const followFormula=()=>{
+      if(document.activeElement!==formulaBar.current)return;
+      cancelAnimationFrame(frame);
+      frame=requestAnimationFrame(()=>grid.current?.scrollToCell(position));
+    };
+    viewport?.addEventListener('resize',followFormula);
+    window.addEventListener('resize',followFormula);
+    return ()=>{
+      viewport?.removeEventListener('resize',followFormula);
+      window.removeEventListener('resize',followFormula);
+      cancelAnimationFrame(frame);
+    };
+  },[expanded,position]);
 
   useEffect(()=>{
     if (!context) return;
@@ -181,23 +327,14 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   function change(row:Row,column:string,value:string) {
     if (!editable) return;
     if (row.number===null) {
-      setAdded(current=>current.map(item=>item.key===row.key ? {...item,values:{...item.values,[column]:value}} : item));
-      return;
+      setAdded(current=>updateAddedCell(current,row,column,value));
+    } else {
+      setEdits(current=>updateExistingCell(current,row,column,value));
     }
-    const number=row.number;
-    const original=data?.rows.find(item=>item.number===number);
-    if (!original) return;
-    setEdits(current=>{
-      const values={...current[number]?.values,[column]:value};
-      if (value===(original.values[column]??'')) delete values[column];
-      const next={...current};
-      if (Object.keys(values).length) next[number]={row:number,values,registry_revision:current[number]?.registry_revision??row.revision};
-      else delete next[number];
-      return next;
-    });
   }
 
   function discard() {
+    pageSequence.current+=1;
     setEdits({});
     setAdded([]);
     setRemoved({});
@@ -207,44 +344,89 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     setPast([]);
     setFuture([]);
     setError('');
-    replay.current=null;
+    setJumpProblem(null);
   }
 
-  async function persist(draft:Omit<SaveWorkbookCells,'request_id'>, nextSheet=draft.sheet) {
+  function persist(draft:Omit<SaveWorkbookCells,'request_id'>, nextSheet=draft.sheet) {
     if (!editable||inFlight.current) return;
-    const fingerprint=JSON.stringify(draft);
-    if (replay.current?.fingerprint!==fingerprint) replay.current={fingerprint,id:crypto.randomUUID()};
+    void sendSave({command:{...draft,request_id:crypto.randomUUID()},nextSheet});
+  }
+
+  async function sendSave(attempt:SaveAttempt) {
+    if (!mayEdit||sessionExpired||inFlight.current) return;
+    const sessionAtSave=sessionRevision.current;
     inFlight.current=true;
+    saveSequence.current+=1;
     setBusy(true);
     setError('');
+    let result:WorkbookCellsSaved;
     try {
-      const result=await workbooks.saveCells(book.book_id,book.version,{...draft,request_id:replay.current.id});
-      leaving.current=true;
-      discard();
-      setNewSheet(null);
-      setRenameSheet(false);
-      onSaved(result,nextSheet);
-      if (result.workbook.version===book.version) leaving.current=false;
+      result=await workbooks.saveCells(book.book_id,book.version,attempt.command);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Не удалось сохранить правки.');
-      setRetry(value=>value+1);
+      if (!(reason instanceof ApiError)||reason.status>=500) {
+        setUnconfirmedSave(attempt);
+      } else if (reason.status===401) {
+        if (sessionAtSave===sessionRevision.current) {
+          setContext(null);
+          setSessionExpired(true);
+          setSessionDialog(true);
+        }
+      } else if (unconfirmedSave&&reason.status===403) {
+        setError(reason.message);
+      } else {
+        setUnconfirmedSave(null);
+        setError(reason.message);
+        if (reason.status===409) {setSaveConflict(true);setRetry(value=>value+1);}
+      }
+      return;
     } finally {
       inFlight.current=false;
       setBusy(false);
     }
+    setUnconfirmedSave(null);
+    leaving.current=true;
+    discard();
+    setNewSheet(null);
+    setRenameSheet(false);
+    onSaved(result,attempt.nextSheet);
+    if (result.workbook.version===book.version) leaving.current=false;
   }
 
-  function save() {
-    if (!data||!dirty) return;
-    void persist({sheet:data.sheet,edits:Object.values(edits),removed,reason:reason.trim()||undefined,
-      added:added.map(row=>Object.fromEntries(Object.entries(row.values).filter(([,value])=>value.trim())))});
+  function save(publish=true,cellEdit=pendingFormula) {
+    if (!data||(!canSave&&!(saveReady&&cellEdit))) return;
+    let nextEdits=edits, nextAdded=added;
+    if(cellEdit) {
+      const {row,column,value}=cellEdit;
+      if(row.number===null)nextAdded=updateAddedCell(added,row,column,value);
+      else nextEdits=updateExistingCell(edits,row,column,value);
+      remember();
+      setAdded(nextAdded);
+      setEdits(nextEdits);
+      setFormulaInput(null);
+    }
+    const changingType=kind!==book.document_type;
+    const type=changingType?{document_type:kind,expected_type:book.document_type}:{};
+    const syncSchedule=changingType||kind==='maintenance_schedule'||kind==='procurement_plan'||scheduleOptions!==undefined;
+    if(!syncSchedule&&!Object.keys(nextEdits).length&&!nextAdded.length&&!removalCount) {
+      setFormulaInput(null);
+      return;
+    }
+    void persist({sheet:data.sheet,edits:Object.values(nextEdits),removed,reason:reason.trim()||undefined,
+      added:nextAdded.map(row=>Object.fromEntries(Object.entries(row.values).filter(([,value])=>value.trim()))),
+      sync_schedule:syncSchedule,schedule_options:scheduleOptions,...(!publish&&{publish_schedule:false}),...type});
   }
 
   function movePage(next:number) {
+    pageSequence.current+=1;
+    pendingJump.current=null;
+    restoreSheet.current=null;
+    setJumpProblem(null);
     setOffset(next);
     setSelected(null);
     setPosition(null);
     setRange(null);
+    setExtraRanges([]);
+    setExtendOnTap(false);
     setFormulaInput(null);
     setHeightOpen(false);
   }
@@ -258,23 +440,45 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   const cell=position&&rows[position.rowIdx];
   const activeColumn=position&&data?.columns[position.idx-1];
   const cellLabel=cell&&activeColumn?`${activeColumn.key}${cell.number??'+'}`:'';
+  const issueAtCell=openedIssue&&openedIssue.sheet===data?.sheet&&openedIssue.row===cell?.number&&
+    (openedIssue.column??'A')===activeColumn?.key?scheduleIssues.find(issue=>
+      issue.sheet===openedIssue.sheet&&issue.row===openedIssue.row&&issue.column===openedIssue.column&&
+      issue.code===openedIssue.code&&issue.message===openedIssue.message&&issue.task_id===openedIssue.task_id):undefined;
   const activeFormula=cell&&activeColumn?cell.source?.formulas?.[activeColumn.key]:undefined;
   const cellValue=activeFormula??(cell&&activeColumn?String(cell[activeColumn.key]??''):'');
   const canChangeFormula=!!(editable&&activeColumn?.editable&&cell&&!cell.locked.includes(activeColumn.key));
+  const pendingFormula=canChangeFormula&&cell&&activeColumn&&formulaInput?.cell===cellLabel&&formulaInput.value!==cellValue
+    ?{row:cell,column:activeColumn.key,value:formulaInput.value}:null;
   const match=search.data?.matches[matchIndex];
+  const marked=useMemo(()=>new Map(scheduleIssues.filter(issue=>issue.sheet===data?.sheet&&issue.row)
+    .map(issue=>[`${issue.row}:${issue.column??'A'}`,issue.message])),[data?.sheet,scheduleIssues]);
   const density=zoom/100;
+  const numberColumnWidth=Math.round(39*density);
   const sheetKey=data?.sheet??sheet;
-  const selectedRange=range ? {
-    top:Math.min(range.start.rowIdx,range.end.rowIdx),bottom:Math.max(range.start.rowIdx,range.end.rowIdx),
-    left:Math.min(range.start.idx,range.end.idx),right:Math.max(range.start.idx,range.end.idx),
-  }:null;
+  const selectedRange=useMemo(()=>range?bounds(range):null,[range]);
+  const otherRanges=useMemo(()=>extraRanges.map(bounds),[extraRanges]);
   const indices=useMemo(()=>new Map(rows.map((row,index)=>[row.key,index])),[rows]);
   const sourceHeights=data?.appearance?.heights;
   const rowHeight=useCallback((row:Row)=>Math.round(clamp((heights[`${sheetKey}:${row.key}`]??
-    (row.number&&sourceHeights?.[row.number]||39))*density,25,250)),[density,heights,sheetKey,sourceHeights]);
-  const headerHeight=Math.round(35*density);
+    (row.number&&sourceHeights?.[row.number]||(compact?24:narrow?37:30)))*density,20,250)),[compact,density,heights,narrow,sheetKey,sourceHeights]);
+  const fontSize=Math.max(10,(narrow?13.5:14)*density);
+  const gridRenderers=useMemo<Renderers<Row,Row>>(()=>({
+    renderRow:(key,props)=><GridRow<Row,Row> key={key} {...props}
+      style={{...props.style,'--sheet-cell-lines':Math.max(1,Math.floor((rowHeight(props.row)-3)/(fontSize*1.25)))} as CSSProperties}/>,
+  }),[fontSize,rowHeight]);
+  const headerHeight=Math.round(29*density);
   const originalColumns=data?.columns;
   const merges=data?.appearance?.merges;
+  const styles=data?.appearance?.styles;
+  const sourceWidths=data?.appearance?.widths;
+  const excelWidths=useMemo(()=>new Map(originalColumns?.map(column=>{
+    const number=columnNumber(column.key);
+    return [column.key,sourceWidths?.find(([first,last])=>first<=number&&number<=last)?.[2]];
+  })),[originalColumns,sourceWidths]);
+  const renderedStyles=useMemo(()=>Object.fromEntries(Object.entries(styles??{})
+    .map(([key,style])=>[key,cellAppearance(style,view)])),[styles,view]);
+  const rowsByNumber=useMemo(()=>new Map(data?.rows.map(row=>[row.number,row])),[data?.rows]);
+  const keysByNumber=useMemo(()=>new Map(originalColumns?.map(column=>[columnNumber(column.key),column.key])),[originalColumns]);
   const mergeRows=useMemo(()=>{
     const result=new Map<number,NonNullable<typeof merges>>();
     if (!merges) return result;
@@ -287,26 +491,66 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     return result;
   },[merges,rows]);
   const frozenEnd=Math.min(pinned,narrow?2:4,data?.columns.length??0);
-  const frozenWidth=narrow?128:frozenEnd>2?132:225;
+  const frozenWidth=narrow&&frozenEnd
+    ?clamp(Math.floor((surfaceWidth-numberColumnWidth-98)/(frozenEnd*density)),46,128)
+    :frozenEnd>2?132:225;
   const pinnedRow=pinnedRows[sheetKey];
-  const pinnedPreview=pinnedRow&&!Object.hasOwn(removed,pinnedRow.number??0)?[rows[indices.get(pinnedRow.key)??-1]??pinnedRow]:[];
+  const pinnedPreview=useMemo(()=>pinnedRow&&!Object.hasOwn(removed,pinnedRow.number??0)
+    ?[rows[indices.get(pinnedRow.key)??-1]??{...pinnedRow,...pinnedRow.source?.values,...edits[pinnedRow.number??0]?.values}]
+    :[],[edits,indices,pinnedRow,removed,rows]);
+  const selectedRowClass=useCallback((row:Row)=>row.key===pinnedRow?.key?'workbook-editor__pinned-source':undefined,[pinnedRow]);
+  const gridStyle=useMemo(()=>({
+    '--sheet-height':(rows.reduce((height,row)=>height+rowHeight(row),headerHeight)+14)+'px',
+    fontSize,
+  }) as CSSProperties,[fontSize,headerHeight,rowHeight,rows]);
   const gridWidths=useMemo<ColumnWidths>(()=>new Map([...widths].flatMap(([key,value])=>{
     const prefix=sheetKey+':';
-    return key.startsWith(prefix)?[[key.slice(prefix.length),{...value,width:Math.round(value.width*density)}]]:[];
-  })),[density,sheetKey,widths]);
+    if(!key.startsWith(prefix)) return [];
+    const column=key.slice(prefix.length);
+    const frozen=originalColumns?.slice(0,frozenEnd).some(item=>item.key===column);
+    const width=narrow&&frozen?Math.min(value.width,frozenWidth):value.width;
+    return [[column,{...value,width:Math.round(width*density)}]];
+  })),[density,frozenEnd,frozenWidth,narrow,originalColumns,sheetKey,widths]);
   const columns=useMemo<Column<Row,Row>[]>(()=>[
-    {key:'number',name:'#',width:Math.round(39*density),minWidth:28,frozen:true,cellClass:'workbook-editor__number',
+    {key:'number',name:'#',width:numberColumnWidth,minWidth:28,frozen:true,cellClass:'workbook-editor__number',
       summaryCellClass:'workbook-editor__pinned-row',renderSummaryCell:({row})=><span title="Закреплённая строка">{row.number}</span>,
       headerCellClass:'workbook-editor__number',renderCell:({row})=>
-        <button type="button" onClick={()=>setSelected(current=>current===row.key?null:row.key)}
-          aria-label={`Открыть строку ${row.number??'новую'}`} title="Поля строки">{row.number??'+'}</button>},
+        <><button type="button" onClick={()=>{
+          rowOpenedFromCell.current=null;
+          setSelected(current=>current===row.key?null:row.key);
+        }}
+          aria-label={`Открыть строку ${row.number??'новую'}`} title="Поля строки">{row.number??'+'}</button>
+        <span className="workbook-editor__row-resize" aria-hidden="true"
+          onClick={event=>event.stopPropagation()} onMouseDown={event=>event.stopPropagation()}
+          onPointerDown={event=>{
+            if(event.button!==0)return;
+            event.preventDefault();
+            rowDrag.current={pointer:event.pointerId,start:event.clientY,height:rowHeight(row),key:`${sheetKey}:${row.key}`};
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={event=>{
+            if(rowDrag.current?.pointer!==event.pointerId||!rowGuide.current)return;
+            rowGuide.current.style.top=`${event.clientY}px`;
+            rowGuide.current.hidden=false;
+          }}
+          onLostPointerCapture={()=>{rowDrag.current=null;if(rowGuide.current)rowGuide.current.hidden=true;}}
+          onPointerUp={event=>{
+            const drag=rowDrag.current;
+            if(!drag||drag.pointer!==event.pointerId||Math.abs(event.clientY-drag.start)<2)return;
+            const height=clamp(Math.round((drag.height+event.clientY-drag.start)/density),20,250);
+            setHeights(current=>({...current,[drag.key]:height}));
+          }}/></>},
     ...(originalColumns?.map((column,index):Column<Row,Row>=>{
       const number=columnNumber(column.key);
-      const excelWidth=data?.appearance?.widths.find(([first,last])=>first<=number&&number<=last)?.[2];
+      const excelWidth=excelWidths.get(column.key);
       const identity=index===1||/название|наименование|работа|операция/i.test(column.title);
-      const baseWidth=excelWidth??(index===0&&!data?.registry?65:identity?250:data?.registry?156:index<6?122:95);
+      const scheduleWidth=sheetKey==='График ППР'?[140,220,155,170,140,130,200][number-1]:undefined;
+      const baseWidth=excelWidth??scheduleWidth??(index===0&&!data?.registry?65:identity?250:data?.registry?156:index<6?122:95);
+      const firstWidth=excelWidths.get(originalColumns[0]?.key)??(data?.registry?156:65);
+      const roomForSecond=(surfaceWidth-numberColumnWidth-10)/density-firstWidth;
+      const narrowWidth=index===1&&roomForSecond>=145?Math.min(245,roomForSecond):245;
       return {
-      key:column.key,name:column.title,width:Math.round(clamp(baseWidth,46,index<frozenEnd?frozenWidth:narrow?245:520)*density),
+      key:column.key,name:column.title,width:Math.round(clamp(baseWidth,46,index<frozenEnd?frozenWidth:narrow?narrowWidth:520)*density),
       headerCellClass:column.title===column.key?'workbook-editor__letter':undefined,
       renderHeaderCell:()=> <span title={column.title+' · двойной щелчок по границе подбирает ширину'}>{column.title}</span>,
       minWidth:42,maxWidth:index<frozenEnd?frozenWidth:900,resizable:true,frozen:index<frozenEnd,
@@ -326,26 +570,34 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
       },
       cellClass:row=>{
         const rowIndex=indices.get(row.key)??-1;
-        const inRange=selectedRange&&rowIndex>=selectedRange.top&&rowIndex<=selectedRange.bottom&&
-          index+1>=selectedRange.left&&index+1<=selectedRange.right;
-        const merge=row.number===null?undefined:mergeRows.get(row.number)?.find(([left,,right,bottom])=>
-          left<=number&&number<=right&&row.number!<bottom);
+        const inRange=(selectedRange&&covers(selectedRange,rowIndex,index+1))||
+          otherRanges.some(range=>covers(range,rowIndex,index+1));
+        const span=row.number===null?undefined:mergeRows.get(row.number)?.find(([left,,right])=>
+          left<=number&&number<=right);
+        const anchorKey=span&&keysByNumber.get(span[0]);
+        const styleId=row.source?.styles?.[column.key]??
+          (anchorKey&&span?rowsByNumber.get(span[1])?.styles?.[anchorKey]:undefined);
+        const borders=styleId===undefined?undefined:styles?.[styleId]?.borders;
         return [
           inRange?'workbook-editor__range':match&&match.sheet===sheetKey&&match.number===row.number&&match.key===column.key?'workbook-editor__match':'',
-          merge?'workbook-editor__merge-continues':'',
+          span&&row.number!<span[3]?'workbook-editor__merge-continues':'',
+          marked.has(`${row.number}:${column.key}`)?'workbook-editor__invalid':'',
+          borders?.right?'workbook-editor__cell-border-right':'',
+          borders?.bottom?'workbook-editor__cell-border-bottom':'',
         ].filter(Boolean).join(' ');
       },
       renderCell:({row})=>{
         const span=row.number!==null?mergeRows.get(row.number)?.find(([left,,right])=>left<=number&&number<=right):undefined;
-        const anchor=span&&data?.rows.find(source=>source.number===span[1]);
-        const anchorKey=span&&originalColumns.find(item=>columnNumber(item.key)===span[0])?.key;
+        const anchor=span&&rowsByNumber.get(span[1]);
+        const anchorKey=span&&keysByNumber.get(span[0]);
         const styleId=row.source?.styles?.[column.key]??(anchorKey?anchor?.styles?.[anchorKey]:undefined);
-        const style=styleId!==undefined?data?.appearance?.styles[styleId]:undefined;
+        const style=styleId===undefined?undefined:styles?.[styleId];
         const value=String(row[column.key]??'');
         const formula=row.source?.formulas?.[column.key];
-        const appearance=cellAppearance(style);
+        const appearance=styleId===undefined?undefined:renderedStyles[styleId];
         const mergedValue=anchorKey?anchor?.values[anchorKey]:undefined;
-        return <div className="workbook-editor__cell" data-align={style?.align} style={appearance} title={formula??(value||mergedValue||undefined)}
+        return <div className="workbook-editor__cell" data-align={style?.align} data-compact-frozen={narrow&&index<frozenEnd||undefined} style={appearance}
+          title={marked.get(`${row.number}:${column.key}`)??formula??(value||mergedValue||undefined)}
           onMouseEnter={event=>{
             const start=dragSelection.current;
             const rowIdx=indices.get(row.key);
@@ -357,7 +609,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         </div>;
       },
     };})??[]),
-  ],[data,density,editable,frozenEnd,frozenWidth,indices,match,mergeRows,narrow,originalColumns,selectedRange,sheetKey]);
+  ],[data,density,editable,excelWidths,frozenEnd,frozenWidth,indices,keysByNumber,marked,match,mergeRows,narrow,numberColumnWidth,originalColumns,otherRanges,renderedStyles,rowHeight,rowsByNumber,selectedRange,sheetKey,styles,surfaceWidth]);
 
   function changeGrid(next:Row[],changes:RowsChangeData<Row,Row>) {
     remember();
@@ -401,44 +653,127 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
 
   function chooseMatch(index:number) {
     const target=search.data?.matches[index];
-    if (!target||!data) return;
-    if ((target.sheet!==data.sheet||target.offset!==offset)&&dirty) {
-      setClipboardNotice('Сохраните правки, чтобы перейти к совпадению на другом листе или странице.');
-      return;
-    }
-    setClipboardNotice('');
-    pendingMatch.current=target;
-    setMatchIndex(index);
-    if (target.sheet!==data.sheet||target.offset!==offset) {
-      movePage(target.offset);
-      if(target.sheet!==data.sheet) setSheet(target.sheet);
-    }
+    if (target&&openLocation({target,source:'search'})) setMatchIndex(index);
   }
 
-  useEffect(()=>{
-    const target=pendingMatch.current;
-    if (!target||!data||target.sheet!==data.sheet||target.offset!==offset) return;
+  function rememberSheet(name:string) {
+    setSheet(name);
+    if(routeParams.get('book')!==book.book_id||routeParams.get('sheet')===name)return;
+    const next=new URLSearchParams(routeParams);
+    next.set('sheet',name);
+    setRouteParams(next,{replace:true,preventScrollReset:true,state:location.state});
+  }
+
+  function openLocation(jump:WorkbookJump) {
+    const {target,source}=jump;
+    if(editingPaused||!data) {
+      setJumpProblem({source,reason:editingPaused?'paused':query.status==='loading'?'loading':'missing'});
+      return false;
+    }
+    if (target.sheet!==data.sheet&&dirty) {
+      setJumpProblem({source,reason:'dirty'});
+      return false;
+    }
+    setJumpProblem(null);
+    setClipboardNotice('');
+    if(pendingFormula)commitFormula();
+    if (target.sheet!==data.sheet||target.offset!==offset) {
+      movePage(target.offset);
+      pendingJump.current=jump;
+      if(target.sheet!==data.sheet) rememberSheet(target.sheet);
+    } else focusLocation(jump);
+    return true;
+  }
+
+  const focusLocation=useCallback((jump:WorkbookJump)=>{
+    const {target,source}=jump;
+    if (!data||target.sheet!==data.sheet||target.offset!==offset) return;
     const rowIdx=indices.get(String(target.number));
     const idx=data.columns.findIndex(column=>column.key===target.key)+1;
-    if (rowIdx===undefined||idx===0) return;
-    pendingMatch.current=null;
+    pendingJump.current=null;
+    if (rowIdx===undefined||idx<1) {
+      setJumpProblem({source,reason:'missing'});
+      return;
+    }
     grid.current?.setActivePosition({rowIdx,idx},{shouldFocus:true});
     setPosition({rowIdx,idx});
-  },[data,indices,offset,matchIndex]);
+    setRange(null);
+    setExtraRanges([]);
+    setExtendOnTap(false);
+    setOpenedIssue(jump.source==='issue'?jump.issue:null);
+    if(source==='issue'&&narrow&&!expanded) requestAnimationFrame(()=>{
+      const editor=surface.current;
+      const active=document.activeElement;
+      const formula=editor?.querySelector('.workbook-editor__formula');
+      if(!formula||!active||!editor?.contains(active)||!active.matches('[role="gridcell"][aria-selected="true"]'))return;
+      const padding=getComputedStyle(document.documentElement);
+      const top=Number.parseFloat(padding.scrollPaddingTop)||0;
+      const bottom=window.innerHeight-(Number.parseFloat(padding.scrollPaddingBottom)||0);
+      const shift=top-formula.getBoundingClientRect().top;
+      if(shift>0&&active.getBoundingClientRect().bottom+shift<=bottom) {
+        formula.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+      }
+    });
+  },[data,indices,offset,narrow,expanded]);
 
-  function selectCell(next:Position,extend=false) {
+  useEffect(()=>{
+    if(pendingJump.current)focusLocation(pendingJump.current);
+  },[focusLocation,matchIndex]);
+
+  function selectCell(next:Position,extend=false,add=false) {
+    if(add&&position) {
+      const previous=range??{start:position,end:position};
+      setExtraRanges(current=>[...current.slice(-15),previous]);
+    } else if(!extend) {
+      setExtraRanges([]);
+    }
     setPosition(next);
     setRange(extend?{start:range?.start??position??next,end:next}:null);
+    setExtendOnTap(false);
+    setClipboardNotice('');
     setFormulaInput(null);
   }
 
-  function changeSheet(name:string) {
-    if (name===data?.sheet||dirty||busy) return;
-    movePage(0);
-    setSheet(name);
-    setMatchIndex(-1);
-    pendingMatch.current=null;
+  function restorePosition(name:string) {
+    const element=grid.current?.element;
+    if(data&&element)sheetPositions.current.set(data.sheet,{offset,position,range,extra:extraRanges,left:element.scrollLeft,top:element.scrollTop});
+    movePage(sheetPositions.current.get(name)?.offset??0);
+    restoreSheet.current=name;
   }
+
+  useLayoutEffect(()=>{
+    if(!visibleSheet||restoreSheet.current!==visibleSheet||!grid.current?.element)return;
+    restoreSheet.current=null;
+    const saved=sheetPositions.current.get(visibleSheet);
+    const element=grid.current.element;
+    if(!saved) {
+      element.scrollTo(0,0);
+      return;
+    }
+    if(saved.position&&saved.position.rowIdx<rows.length&&saved.position.idx<columns.length) {
+      grid.current.setActivePosition(saved.position,{shouldFocus:false});
+      setPosition(saved.position);
+      setRange(saved.range);
+      setExtraRanges(saved.extra);
+    }
+    element.scrollTo(saved.left,saved.top);
+  },[columns.length,rows.length,visibleSheet]);
+
+  function changeSheet(name:string) {
+    if (name===data?.sheet||dirty||editingPaused) return;
+    restorePosition(name);
+    rememberSheet(name);
+    setMatchIndex(-1);
+  }
+
+  useLayoutEffect(()=>{
+    if(lastRouteSheet.current===initialSheet)return;
+    lastRouteSheet.current=initialSheet;
+    if(sheet===initialSheet)return;
+    restorePosition(initialSheet);
+    setSheet(initialSheet);
+    setMatchIndex(-1);
+  },[initialSheet,sheet]);
 
   function addRow() {
     if (!editable||!data?.can_add||added.length>=100) return;
@@ -459,6 +794,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     setSelected(null);
     setPosition(null);
     setRange(null);
+    setExtraRanges([]);
   }
 
   function clipboardText(fallback:Position) {
@@ -469,6 +805,11 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
 
   async function copy() {
     if (!position) return;
+    if (extraRanges.length) {
+      setClipboardNotice('Для копирования выберите одну ячейку или один непрерывный диапазон.');
+      setContext(null);
+      return;
+    }
     try {await navigator.clipboard.writeText(clipboardText(position));setClipboardNotice('Скопировано');}
     catch {setClipboardNotice('Для копирования нажмите Ctrl+C в таблице.');}
     setContext(null);
@@ -477,14 +818,31 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   async function pasteFromClipboard() {
     if (!cell||!activeColumn||!editable) return;
     setContext(null);
-    try {paste(cell,activeColumn.key,await navigator.clipboard.readText());}
+    if(extraRanges.length) {
+      setClipboardNotice('Для вставки выберите одну ячейку или один непрерывный диапазон.');
+      return;
+    }
+    const beforeSave=saveSequence.current;
+    const beforePage=pageSequence.current;
+    try {
+      const text=await navigator.clipboard.readText();
+      if (beforeSave!==saveSequence.current) {
+        setClipboardNotice('Вставка прервана. Повторите после сохранения.');
+        return;
+      }
+      if (beforePage!==pageSequence.current) {
+        setClipboardNotice('Рабочая область изменилась. Выберите ячейку и повторите вставку.');
+        return;
+      }
+      paste(cell,activeColumn.key,text);
+    }
     catch {setClipboardNotice('Для вставки нажмите Ctrl+V в таблице.');}
   }
 
   function commitFormula() {
-    if (!cancelFormula.current&&canChangeFormula&&cell&&activeColumn&&formulaInput?.cell===cellLabel&&formulaInput.value!==cellValue) {
+    if (!cancelFormula.current&&pendingFormula) {
       remember();
-      change(cell,activeColumn.key,formulaInput.value);
+      change(pendingFormula.row,pendingFormula.column,pendingFormula.value);
     }
     cancelFormula.current=false;
     setFormulaInput(null);
@@ -504,23 +862,130 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     setWidths(current=>new Map(current).set(sheetKey+':'+column.key,{type:'resized',width:clamp(fitted,52,520)/density}));
   }
 
+  function autofitRow() {
+    if(!cell)return;
+    const row=grid.current?.element?.querySelector('[role="gridcell"][tabindex="0"]')?.closest('[role="row"]');
+    const content=Array.from(row?.querySelectorAll('.workbook-editor__cell > span')??[]);
+    if(!content.length)return;
+    const height=clamp(Math.ceil(Math.max(...content.map(item=>item.scrollHeight))/density)+12,27,160);
+    setHeights(current=>({...current,[sheetKey+':'+cell.key]:height}));
+  }
+
   const matches=search.data?.matches??[];
-  const state=busy?'pending':conflict||error?'error':dirty?'pending':'saved';
-  const status=busy?'Сохраняем изменения…':conflict?'Доступна более новая версия':error?'Проверьте сообщение':dirty?'Есть несохранённые изменения':
-    query.status==='success'?'Все изменения сохранены':query.status==='error'?'Лист не загрузился':'Загружаем лист…';
+  const jumpNotice=jumpProblem?.reason==='dirty'?(dirty?'Сохраните или отмените правки, чтобы открыть другой лист.':''):
+    jumpProblem?.reason==='paused'?'Завершите сохранение или повторный вход и снова откройте адрес.':
+    jumpProblem?.reason==='loading'?'Дождитесь загрузки листа и снова откройте адрес.':
+    jumpProblem?.reason==='missing'?'Ячейка недоступна в открытой версии или удалена из текущих правок.':'';
+  const retryPublication=scheduleUpdateFailed&&!changed;
+  const state=busy?'pending':sessionExpired||conflict||error||unconfirmedSave||retryPublication||!online?'error':changed||checkingSchedule?'pending':'saved';
+  const status=busy?(retryPublication?'Обновляем расписание…':'Сохраняем файл…'):
+    sessionExpired?'Сессия истекла':conflict?'Доступна более новая версия':unconfirmedSave?'Результат сохранения неизвестен':historical?'Архивная версия':
+    error?'Требуется внимание':!online?'Нет соединения':changed?'Есть несохранённые изменения':
+    retryPublication?'Расписание требует обновления':
+    checkingSchedule?'Проверка данных…':query.status==='success'?'Файл сохранён':query.status==='error'?'Лист не загрузился':'Загружаем лист…';
+  const saveLabel=busy?(retryPublication?'Обновляем расписание…':'Сохраняем график…'):
+    retryPublication?'Повторить обновление':'Сохранить график';
+  const rowFields=active&&data?<RowFields key={active.key} row={active} data={data} canEdit={editable}
+    compact={narrow} onChange={(row,key,value)=>{remember();change(row,key,value);}}
+    onRemove={()=>removeRow(active)}/>:null;
+  const closeRow=()=>{
+    const previousCell=rowOpenedFromCell.current;
+    rowOpenedFromCell.current=null;
+    setSelected(null);
+    if(previousCell)requestAnimationFrame(()=>grid.current?.setActivePosition(previousCell,{shouldFocus:true}));
+  };
   const close=()=>{
-    if (!dirty||window.confirm('Закрыть таблицу и отменить несохранённые правки?')) {
+    if (!hasUnsavedWork||window.confirm(unconfirmedSave?'Закрыть таблицу без проверки результата сохранения?':'Закрыть таблицу и отменить несохранённые правки?')) {
       leaving.current=true;
       onClose();
     }
   };
   const startSheet=()=>{
-    const suggested={registry:'Оборудование',maintenance_schedule:'Работы',parts:'Детали',other:''}[book.document_type]??'';
+    const suggested={registry:'Оборудование',maintenance_schedule:'График ППР',parts:'Детали',other:'',procurement_plan:''}[kind];
     setRenameSheet(false);
     setNewSheet(data?.sheets.includes(suggested)?'':suggested);
   };
 
+  function closeSearch() {
+    setFind('');
+    setMatchIndex(-1);
+    pendingJump.current=null;
+    if(jumpProblem?.source==='search')setJumpProblem(null);
+  }
+
+  function runSearch(value:string) {
+    if(value===find) {
+      if(matches.length)chooseMatch((matchIndex+1)%matches.length);
+      return;
+    }
+    setFind(value);
+    setMatchIndex(-1);
+    pendingJump.current=null;
+    setJumpProblem(null);
+  }
+
+  const orderChanges=data?.sheets.includes('Изменения нарядов')??false;
+  const showReview=hasReport||orderChanges;
+  const openPreparation=canPrepare&&editable&&!changed&&online ? ()=>{
+    setPanel(null);
+    setPreparation('opened');
+  } : undefined;
+  const reviewLabel=issueCount?`Замечания · ${issueCount}`:'Результат проверки';
+  const reviewReport=()=>report(issue=>{
+    if(issue.row===null)return;
+    const jump:WorkbookJump={target:{sheet:issue.sheet,number:issue.row,key:issue.column??'A',offset:issue.offset},source:'issue',issue};
+    if(panel==='review') {
+      setPanel(null);
+      requestAnimationFrame(()=>openLocation(jump));
+    } else openLocation(jump);
+  },orderChanges,hasUnsavedWork,openPreparation);
+  const pinRow=<WorkbookControl label={pinnedRow?'Открепить строку':'Закрепить строку'} icon="sidebar" aria-pressed={!!pinnedRow}
+      disabled={!pinnedRow&&!(cell?.number??rows[0]?.number)} onClick={()=>{
+        const row=cell?.number?cell:rows[0];
+        setPinnedRows(current=>{
+          const next={...current};
+          if(next[sheetKey]) delete next[sheetKey];
+          else if(row) next[sheetKey]=row;
+          return next;
+        });
+      }}/>;
+  const addRowReady=editable&&!!data?.can_add&&added.length<100;
+  const quickAdd=narrow&&(!!data?.registry||sheetKey==='График ППР');
+  const addRowControl=mayEdit&&<WorkbookControl label="Добавить строку" icon="plus" disabled={!addRowReady}
+    onClick={addRow}>{narrow&&'Добавить строку'}</WorkbookControl>;
+  const rowActions=<>
+    <WorkbookControl label="Высота строки" icon="height" aria-expanded={heightOpen} disabled={!cell}
+      onClick={event=>{setHeightOpen(current=>!current);const menu=event.currentTarget.closest('details');if(menu)menu.open=false;}}>
+      {narrow&&'Высота строки'}
+    </WorkbookControl>
+    {!quickAdd&&addRowControl}
+  </>;
+
+  function mergedAnchor(rowIdx:number,idx:number):Position {
+    const row=rows[rowIdx], column=columns[idx];
+    if(row?.number==null||!column)return {rowIdx,idx};
+    const number=columnNumber(column.key);
+    const merged=mergeRows.get(row.number)?.find(([left,,right])=>left<=number&&number<=right);
+    if(!merged||merged[0]===number&&merged[1]===row.number)return {rowIdx,idx};
+    const anchorRow=indices.get(String(merged[1]));
+    const anchorColumn=columns.findIndex(item=>item.key===keysByNumber.get(merged[0]));
+    return anchorRow!==undefined&&anchorColumn>0?{rowIdx:anchorRow,idx:anchorColumn}:{rowIdx,idx};
+  }
+
+  function nextRangePosition(start:Position,step:Position) {
+    let current=start;
+    while(true) {
+      const rowIdx=clamp(current.rowIdx+step.rowIdx,0,rows.length-1);
+      const idx=clamp(current.idx+step.idx,1,columns.length-1);
+      if(rowIdx===current.rowIdx&&idx===current.idx)return start;
+      const anchor=mergedAnchor(rowIdx,idx);
+      if(anchor.rowIdx!==start.rowIdx||anchor.idx!==start.idx)return anchor;
+      current={rowIdx,idx};
+    }
+  }
+
   return <section ref={surface} aria-label="Редактор Excel" className="workbook-editor" data-expanded={expanded}
+    data-control-portal={expanded?'':undefined}
     onDoubleClickCapture={event=>{
       if(!(event.target instanceof Element))return;
       const column=event.target.closest('[role="columnheader"]');
@@ -529,111 +994,152 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
       autofit(Number(column.getAttribute('aria-colindex'))-1);
     }}
     onKeyDown={event=>{
+      if(event.defaultPrevented||(event.target instanceof Element&&event.target.closest('[aria-modal="true"]')))return;
       if (event.key==='Escape'&&context) {event.stopPropagation();setContext(null);grid.current?.element?.focus();}
+      if ((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='f'&&data) {
+        event.preventDefault();
+        if(searchInput.current)searchInput.current.focus({preventScroll:true});
+        else searchButton.current?.click();
+      }
+      if ((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s') {event.preventDefault();save();}
     }}>
-    <header className="grid gap-3">
+    <header className="workbook-editor__header">
       <div className="workbook-editor__identity">
         <WorkbookIcon name="table"/>
-        <div className="workbook-editor__title" onDoubleClick={()=>setExpanded(current=>!current)}>
-          <h3>{book.filename.replace(/\.xlsx$/i,'')}</h3>
-          <p>{title}{data?.sheet?' / '+data.sheet:''} · Версия {book.version}</p>
+        <div className="workbook-editor__title" onDoubleClick={toggleFullscreen}>
+          <h3 title={book.filename}>{book.filename.replace(/\.xlsx$/i,'')}</h3>
         </div>
-        <WorkbookControl ref={fullscreenButton} label={expanded?'Выйти из полноэкранного режима':'На весь экран'}
-          icon={expanded?'collapse':'expand'} onClick={()=>setExpanded(current=>!current)}/>
-        <WorkbookControl label="Закрыть таблицу" icon="close" disabled={busy} onClick={close}/>
-      </div>
-      <div className="workbook-editor__commands">
         <span className="workbook-editor__state" data-state={state} role="status">
           <WorkbookIcon name={state==='saved'?'check':state==='pending'?'clock':'alert'}/>{status}
         </span>
+        <WorkbookControl ref={fullscreenButton} label={expanded?'Выйти из полноэкранного режима':'На весь экран'}
+          icon={expanded?'collapse':'expand'} shortcut={expanded?'Esc':undefined} onClick={toggleFullscreen}/>
+        <WorkbookControl label="Закрыть таблицу" icon="close" disabled={busy} onClick={close}/>
+      </div>
+      <div className="workbook-editor__commands">{!expanded&&metadata(editingPaused||historical)}
         <div className="workbook-editor__actions">
-          <a className="workbook-editor__control workbook-editor__control--outline" aria-label="Скачать XLSX" title="Скачать XLSX"
-            href={workbooks.download(book.book_id,book.version)}><WorkbookIcon name="download"/>XLSX</a>
-          {workspaceActions?.(()=>setExpanded(false))}
-          {catalogAction?.(!dirty&&!busy,()=>setExpanded(false))}
-          {mayEdit&&dirty&&<WorkbookControl className="workbook-editor__control--accent" label={busy?'Сохраняем…':'Сохранить'}
-            disabled={!editable||removalCount>0&&!reason.trim()} onClick={save}>{busy?'Сохраняем…':'Сохранить'}</WorkbookControl>}
+          {workspaceActions(orderChanges,openPreparation)}
+          {canPrepare&&editable&&<WorkbookControl label="Подготовить ППР" className="workbook-editor__control--outline"
+            disabled={changed||!online} aria-description={changed?'Сначала сохраните правки в книге.':undefined}
+            onClick={openPreparation}>Подготовить ППР</WorkbookControl>}
+          {expanded&&<WorkbookControl className="workbook-editor__control--outline" label="Настройки графика"
+            icon="settings" onClick={()=>setPanel('setup')}>Настройки</WorkbookControl>}
+          {expanded&&showReview&&<WorkbookControl className="workbook-editor__control--outline" label={reviewLabel}
+            icon={issueCount?'alert':'check'} onClick={()=>setPanel('review')}>
+            {reviewLabel}
+          </WorkbookControl>}
+          {historical&&!conflict&&<WorkbookControl label="Открыть актуальную версию" onClick={()=>{leaving.current=true;onLatest(data.latest_version);}}>
+            Актуальная версия
+          </WorkbookControl>}
+          {quickAdd&&addRowControl}
+          {reviewReady&&data&&<WorkbookControl className="workbook-editor__control--accent" label="Завершить проверку"
+            onClick={()=>finishReview(data.sheet)}><span>Завершить<span className="workbook-editor__finish-suffix"> проверку</span></span></WorkbookControl>}
+          {mayEdit&&(!historical||conflict)&&!reviewReady&&<WorkbookControl className="workbook-editor__control--accent" label={saveLabel} shortcut="Ctrl+S"
+            disabled={!canSave}
+            onClick={()=>save()}>{saveLabel}</WorkbookControl>}
         </div>
       </div>
     </header>
     {guard.state==='blocked'&&<Callout tone="warning">
-      <p>Правки ещё не сохранены.</p>
+      <p>{unconfirmedSave?'Результат сохранения ещё не подтверждён.':'Правки ещё не сохранены.'}</p>
       <div className="mt-2 flex flex-wrap gap-2">
         <Button onClick={()=>guard.reset()}>Остаться в таблице</Button>
-        <Button variant="secondary" disabled={busy} onClick={()=>{leaving.current=true;guard.proceed();}}>Уйти без сохранения</Button>
+        <Button variant="secondary" disabled={busy} onClick={()=>{
+          discard();setUnconfirmedSave(null);onDiscardSettings();guard.proceed();
+        }}>Уйти без сохранения</Button>
       </div>
     </Callout>}
-    {error&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}
-    {conflict&&<Callout tone="warning">
+    {sessionExpired&&<div role="alert"><Callout tone="warning">
+      <p>Войдите снова, чтобы продолжить работу с графиком.</p>
+      <Button variant="secondary" onClick={()=>setSessionDialog(true)}>Войти снова</Button>
+    </Callout></div>}
+    {sessionDialog&&<WorkbookSessionDialog email={profile?.email} portalTarget={surface.current} onClose={()=>setSessionDialog(false)} onRecover={async password=>{
+      await recoverSession(password);
+      sessionRevision.current+=1;
+      setSessionDialog(false);
+      setSessionExpired(false);
+      setRetry(value=>value+1);
+    }}/>}
+    {unconfirmedSave&&!sessionExpired&&<div role="alert"><Callout tone="warning">
+      <p>Ответ о сохранении не получен. Повторите сохранение, чтобы узнать результат.</p>
+      {error&&<p>{error}</p>}
+      <Button variant="secondary" disabled={busy||!mayEdit} onClick={()=>void sendSave(unconfirmedSave)}>Повторить сохранение</Button>
+    </Callout></div>}
+    {!online&&!unconfirmedSave&&!sessionExpired&&<div role="alert"><Callout tone="warning">
+      Подключитесь к сети, чтобы сохранить график. Введённые правки остаются в открытом редакторе.
+    </Callout></div>}
+    {error&&!conflict&&!unconfirmedSave&&!sessionExpired&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}
+    {conflict&&!sessionExpired&&<div role="alert"><Callout tone="warning">
       <p>Книгу уже обновили. Откройте последнюю версию, чтобы продолжить редактирование.</p>
-      <Button variant="secondary" onClick={()=>{if (!dirty||window.confirm('Открыть последнюю версию и отменить правки?')) {
+      <Button variant="secondary" onClick={()=>{if (!changed||window.confirm('Открыть последнюю версию и отменить правки?')) {
         leaving.current=true;onLatest(data.latest_version);
       }}}>Открыть последнюю версию</Button>
-    </Callout>}
-    <div className="workbook-editor__frame">
+    </Callout></div>}
+    {!expanded&&reviewSettings?.(!editable||checkingSchedule)}
+    <div className="workbook-editor__frame" data-view={view} data-density={compact?'compact':undefined}>
       <div className="workbook-editor__tools" role="group" aria-label="Инструменты Excel">
         {mayEdit&&<div className="workbook-editor__group">
-          <WorkbookControl label="Отменить действие" icon="undo" disabled={!editable||!past.length} onClick={()=>history('undo')}/>
-          <WorkbookControl label="Повторить действие" icon="redo" disabled={!editable||!future.length} onClick={()=>history('redo')}/>
+          <WorkbookControl label="Отменить действие" icon="undo" shortcut="Ctrl+Z" disabled={!editable||!past.length} onClick={()=>history('undo')}/>
+          <WorkbookControl label="Повторить действие" icon="redo" shortcut="Ctrl+Y" disabled={!editable||!future.length} onClick={()=>history('redo')}/>
         </div>}
         <div className="workbook-editor__group">
-          <WorkbookControl label="Копировать" icon="copy" disabled={!cell} onClick={()=>void copy()}/>
-          {mayEdit&&<WorkbookControl label="Вставить" icon="paste" disabled={!canChangeFormula} onClick={()=>void pasteFromClipboard()}/>}
+          <WorkbookControl label="Копировать" icon="copy" shortcut="Ctrl+C" disabled={!cell} onClick={()=>void copy()}/>
+          {mayEdit&&<WorkbookControl label="Вставить" icon="paste" shortcut="Ctrl+V" disabled={!canChangeFormula} onClick={()=>void pasteFromClipboard()}/>}
         </div>
         <div className="workbook-editor__group">
           <WorkbookControl label="Закрепить первые два столбца" icon="pin" aria-pressed={!!pinned} disabled={!data?.columns.length}
             onClick={()=>setPinned(current=>current?0:2)}/>
-          <WorkbookControl label={pinnedRow?'Открепить строку':'Закрепить строку'} icon="sidebar" aria-pressed={!!pinnedRow}
-            disabled={!pinnedRow&&!(cell?.number??rows[0]?.number)} onClick={()=>{
-              const row=cell?.number?cell:rows[0];
-              setPinnedRows(current=>{
-                const next={...current};
-                if(next[sheetKey]) delete next[sheetKey];
-                else if(row) next[sheetKey]=row;
-                return next;
-              });
-            }}/>
-          <WorkbookControl label="Высота строки" icon="height" aria-expanded={heightOpen} disabled={!cell}
-            onClick={()=>setHeightOpen(current=>!current)}/>
-          {mayEdit&&<WorkbookControl label="Добавить строку" icon="plus" disabled={!editable||!data?.can_add||added.length>=100}
-            onClick={addRow}/>}
+          {pinRow}
+          {!narrow&&rowActions}
         </div>
         <div className="workbook-editor__group workbook-editor__search">
-          <WorkbookControl label="Найти в книге" icon="search" aria-expanded={searchOpen} disabled={!data} onClick={()=>{
-            if (searchOpen) {setFind('');setMatchIndex(-1);pendingMatch.current=null;}
-            setSearchOpen(current=>!current);
-          }}/>
+          <details className="workbook-editor__view" name="workbook-toolbar" onKeyDown={event=>{
+            if(event.key==='Escape'&&event.currentTarget.open) {
+              event.preventDefault();
+              event.stopPropagation();
+              event.currentTarget.open=false;
+              event.currentTarget.querySelector('summary')?.focus();
+            }
+          }}>
+            <summary className="workbook-editor__control" aria-label="Вид листа" title="Вид листа"><WorkbookIcon name="view"/></summary>
+            <div className="workbook-editor__view-menu">
+              <span>Вид листа</span>
+              {([['dark','Тёмный'],['light','Светлый'],['original','Как в XLSX']] as const).map(([mode,label])=>
+                <WorkbookControl key={mode} label={label} aria-pressed={view===mode} onClick={()=>setView(mode)}>{label}</WorkbookControl>)}
+              <WorkbookControl label="Компактные строки" aria-pressed={compact} onClick={()=>setCompact(current=>!current)}>Компактные строки</WorkbookControl>
+              {narrow&&<>
+                <span>Действия со строками</span>
+                <WorkbookControl label="Расширить выделение" aria-pressed={extendOnTap} disabled={!cell} onClick={event=>{
+                  setExtendOnTap(current=>!current);
+                  const options=event.currentTarget.closest('details');
+                  if(options)options.open=false;
+                }}>Расширить выделение</WorkbookControl>
+                {rowActions}
+              </>}
+            </div>
+          </details>
         </div>
+        <WorkbookSearchBar trigger={searchButton} input={searchInput} enabled={!!data} onClose={closeSearch} onSearch={runSearch}>
+          {find&&<><span role="status">{search.status==='loading'?'Ищем по сохранённым листам…':search.status==='error'?search.error:matches.length
+            ? (matchIndex<0?'':(matchIndex+1)+' / ')+matches.length+(search.data?.truncated?'+':'')+(match?' · '+match.sheet+'!'+match.key+match.number:'')
+            :'Совпадений нет'}</span>
+            <WorkbookControl label="Предыдущее совпадение" icon="back" disabled={!matches.length}
+              onClick={()=>chooseMatch((matchIndex<0?matches.length-1:(matchIndex+matches.length-1)%matches.length))}/>
+            <WorkbookControl label="Следующее совпадение" icon="chevron" disabled={!matches.length}
+              onClick={()=>chooseMatch((matchIndex+1)%matches.length)}/></>}
+          {jumpProblem?.source==='search'&&jumpNotice&&<span role="status" className="text-warning">{jumpNotice}</span>}
+        </WorkbookSearchBar>
       </div>
-      {searchOpen&&<form className="workbook-editor__find" role="search" onSubmit={event=>{
-        event.preventDefault();
-        const value=searchText.trim();
-        if (value===find) {chooseMatch((matchIndex+1)%matches.length);return;}
-        setFind(value);
-        setMatchIndex(-1);
-        pendingMatch.current=null;
-      }}>
-        <input autoFocus type="search" aria-label="Поиск по книге" maxLength={160} value={searchText} placeholder="Значение или формула"
-          onChange={event=>setSearchText(event.target.value)}/>
-        <WorkbookControl label="Найти" icon="search" type="submit" disabled={!searchText.trim()}/>
-        {find&&<><span role="status">{search.status==='loading'?'Ищем по сохранённым листам…':search.status==='error'?search.error:matches.length
-          ? (matchIndex<0?'':(matchIndex+1)+' / ')+matches.length+(search.data?.truncated?'+':'')+(match?' · '+match.sheet+'!'+match.key+match.number:'')
-          :'Совпадений нет'}</span>
-          <WorkbookControl label="Предыдущее совпадение" icon="back" disabled={!matches.length}
-            onClick={()=>chooseMatch((matchIndex<0?matches.length-1:(matchIndex+matches.length-1)%matches.length))}/>
-          <WorkbookControl label="Следующее совпадение" icon="chevron" disabled={!matches.length}
-            onClick={()=>chooseMatch((matchIndex+1)%matches.length)}/></>}
-        {clipboardNotice&&<span className="text-muted">{clipboardNotice}</span>}
-      </form>}
-      {heightOpen&&cell&&<label className="workbook-editor__find">
-        Высота строки
-        <input type="range" min={27} max={160} step={1} value={heights[sheetKey+':'+cell.key]??clamp(Math.round(rowHeight(cell)/density),27,160)}
-          onChange={event=>{const height=Number(event.target.value);setHeights(current=>({...current,[sheetKey+':'+cell.key]:height}));}}/>
+      {heightOpen&&cell&&<div className="workbook-editor__find">
+        <label>Высота строки <input type="range" min={20} max={250} step={1} value={heights[sheetKey+':'+cell.key]??clamp(Math.round(rowHeight(cell)/density),20,250)}
+          onChange={event=>{const height=Number(event.target.value);setHeights(current=>({...current,[sheetKey+':'+cell.key]:height}));}}/></label>
         <output>{Math.round(rowHeight(cell)/density)} px</output>
-      </label>}
-      <div className="workbook-editor__formula">
+        <WorkbookControl label="Подобрать высоту строки" onClick={autofitRow}>Автовысота</WorkbookControl>
+        <WorkbookControl label="Закрыть настройки высоты" icon="close" onClick={()=>setHeightOpen(false)}/>
+      </div>}
+      <div className="workbook-editor__formula" data-issue={issueAtCell?true:undefined}>
         <output aria-label="Адрес ячейки">{cellLabel||'—'}</output><i aria-hidden="true">ƒx</i>
-        <input aria-label="Содержимое ячейки" disabled={!cellLabel} readOnly={!canChangeFormula}
+        <input ref={formulaBar} aria-label="Содержимое ячейки" disabled={!cellLabel} readOnly={!canChangeFormula}
           maxLength={32767} value={formulaInput?.cell===cellLabel?formulaInput.value:cellValue}
           onChange={event=>setFormulaInput({cell:cellLabel,value:event.target.value})}
           onBlur={commitFormula} onKeyDown={event=>{
@@ -645,11 +1151,13 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
               if(position) grid.current?.setActivePosition(position,{shouldFocus:true});
             }
           }}/>
+        <WorkbookControl label="Раскрыть значение ячейки" icon="expand" disabled={!cellLabel} onClick={()=>setPanel('value')}/>
+        {issueAtCell&&<p className="workbook-editor__cell-issue" role="status">{issueAtCell.message}</p>}
       </div>
       {query.status==='loading'&&<LoadingState/>}
       {query.status==='error'&&<ErrorState description={query.error} action={<Button onClick={()=>setRetry(value=>value+1)}>Повторить</Button>}/>}
-      {data&&<DataGrid<Row,Row> ref={grid} className="workbook-editor__grid" columns={columns} rows={rows} columnWidths={gridWidths}
-        topSummaryRows={pinnedPreview} summaryRowHeight={headerHeight} rowClass={row=>row.key===pinnedRow?.key?'workbook-editor__pinned-source':undefined}
+      {data&&<DataGrid<Row,Row> ref={grid} className="workbook-editor__grid" columns={columns} rows={rows} columnWidths={gridWidths} renderers={gridRenderers}
+        topSummaryRows={pinnedPreview} summaryRowHeight={headerHeight} rowClass={selectedRowClass}
         onColumnWidthsChange={next=>setWidths(previous=>{
           const resized=new Map(previous);
           for(const [key,value] of next) {
@@ -658,28 +1166,46 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
           return resized;
         })} headerRowHeight={headerHeight} rowHeight={rowHeight}
         getRowKey={rowKey} onRowsChange={changeGrid} aria-label="Строки Excel"
-        style={{'--sheet-height':(rows.reduce((height,row)=>height+rowHeight(row),headerHeight)+14)+'px',
-          fontSize:Math.max(10,14*density)} as CSSProperties}
+        style={gridStyle}
         onActivePositionChange={({rowIdx,column,row})=>{
           if (row&&column&&column.idx>0) setPosition({rowIdx,idx:column.idx});
         }}
         onCellMouseDown={({rowIdx,column,setActivePosition},event)=>{
           if (column.idx<1||event.button!==0) return;
-          dragSelection.current=event.shiftKey?null:{rowIdx,idx:column.idx};
-          selectCell({rowIdx,idx:column.idx},event.shiftKey);
-          if (event.shiftKey) {event.preventGridDefault();setActivePosition({shouldFocus:true});}
+          const extend=event.shiftKey||extendOnTap;
+          const add=event.ctrlKey||event.metaKey;
+          const next=mergedAnchor(rowIdx,column.idx);
+          dragSelection.current=extend?null:next;
+          selectCell(next,extend,add);
+          if(next.rowIdx!==rowIdx||next.idx!==column.idx) {
+            event.preventGridDefault();
+            grid.current?.setActivePosition(next,{shouldFocus:true});
+          } else if (extend) {event.preventGridDefault();setActivePosition({shouldFocus:true});}
         }}
         onCellKeyDown={(args,event)=>{
+          if (args.mode==='EDIT'&&(event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s') {
+            event.preventDefault();event.preventGridDefault();event.stopPropagation();
+            const row=rows[args.rowIdx];
+            const column=args.column.key;
+            if(!saveReady||!row)return;
+            const value=String(args.row[column]??'');
+            const cellEdit=value===String(row[column]??'')?null:{row,column,value};
+            if(cellEdit||canSave) {
+              args.onClose();
+              save(true,cellEdit);
+            }
+            return;
+          }
           if (event.key==='Escape'&&args.mode==='EDIT') {event.stopPropagation();return;}
           if (args.mode!=='ACTIVE'||!args.column||args.column.idx===0) return;
           const step=keyDirections[event.key];
           if (step&&event.shiftKey) {
             event.preventDefault();event.preventGridDefault();
             const start={rowIdx:args.rowIdx,idx:args.column.idx};
-            const end={rowIdx:clamp(start.rowIdx+step.rowIdx,0,rows.length-1),idx:clamp(start.idx+step.idx,1,columns.length-1)};
+            const end=nextRangePosition(start,step);
             selectCell(end,true);
             args.setActivePosition(end,{shouldFocus:true});
-          } else if (step||event.key==='Tab') setRange(null);
+          } else if (step||event.key==='Tab') {setRange(null);setExtraRanges([]);}
           if ((event.ctrlKey||event.metaKey)&&['z','y'].includes(event.key.toLowerCase())) {
             event.preventDefault();event.preventGridDefault();
             history(event.key.toLowerCase()==='y'||event.shiftKey?'redo':'undo');
@@ -689,16 +1215,21 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
           if (!column.idx) return;
           event.preventDefault();
           setActivePosition({shouldFocus:true});
-          selectCell({rowIdx,idx:column.idx});
+          if(!selectedRange||!covers(selectedRange,rowIdx,column.idx))selectCell({rowIdx,idx:column.idx});
           setContext({x:Math.max(4,Math.min(event.clientX,innerWidth-260)),y:Math.max(4,Math.min(event.clientY,innerHeight-190))});
         }}
         onCellCopy={({row,column},event)=>{
           event.preventDefault();
+          if(extraRanges.length) {
+            setClipboardNotice('Для копирования выберите одну ячейку или один непрерывный диапазон.');
+            return;
+          }
           event.clipboardData.setData('text/plain',clipboardText({rowIdx:indices.get(row.key)??0,idx:column.idx}));
         }}
         onCellPaste={({row,column},event)=>{
           event.preventDefault();
-          if (editable) paste(row,column.key,event.clipboardData.getData('text/plain'));
+          if(extraRanges.length)setClipboardNotice('Для вставки выберите одну ячейку или один непрерывный диапазон.');
+          else if (editable) paste(row,column.key,event.clipboardData.getData('text/plain'));
           return row;
         }}/>}
       {data&&!rows.length&&<p className="p-3 text-sm text-muted">На листе пока нет строк.</p>}
@@ -709,9 +1240,9 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         </>}
         <div className="workbook-editor__tabs" role="tablist" aria-label="Листы Excel" ref={sheetsBar}>
           {data.sheets.map((name,index)=><button key={name} type="button" role="tab" aria-selected={name===data.sheet}
-            tabIndex={name===data.sheet?0:-1} className="workbook-editor__tab" disabled={(dirty||busy)&&name!==data.sheet}
+            tabIndex={name===data.sheet?0:-1} className="workbook-editor__tab" disabled={(dirty||editingPaused)&&name!==data.sheet}
             onClick={()=>changeSheet(name)} onKeyDown={event=>{
-              if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||dirty||busy) return;
+              if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)||dirty||editingPaused) return;
               event.preventDefault();
               const last=data.sheets.length-1;
               const next=event.key==='Home'?0:event.key==='End'?last:clamp(index+(event.key==='ArrowLeft'?-1:1),0,last);
@@ -719,10 +1250,10 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
               sheetsBar.current?.querySelectorAll('button')[next]?.focus();
             }} title={name}>{name}</button>)}
         </div>
-        {mayEdit&&<WorkbookControl label="Добавить лист" icon="plus" disabled={!editable||dirty} onClick={startSheet}/>}
-        {mayEdit&&data.appearance?.can_rename&&<WorkbookControl label="Переименовать лист" icon="edit" disabled={!editable||dirty}
+        {mayEdit&&<WorkbookControl label="Добавить лист" icon="plus" disabled={!editable||dirty||!!scheduleOptions} onClick={startSheet}/>}
+        {mayEdit&&data.appearance?.can_rename&&<WorkbookControl label="Переименовать лист" icon="edit" disabled={!editable||dirty||!!scheduleOptions}
           onClick={()=>{setRenameSheet(true);setNewSheet(data.sheet);}}/>}
-        {mayEdit&&data.appearance?.can_delete&&<WorkbookControl label="Удалить лист" icon="trash" disabled={!editable||dirty}
+        {mayEdit&&data.appearance?.can_delete&&<WorkbookControl label="Удалить лист" icon="trash" disabled={!editable||dirty||!!scheduleOptions}
           onClick={()=>{
             if (window.confirm('Удалить лист «'+data.sheet+'» из новой версии книги?')) {
               void persist({sheet:data.sheet,delete_sheet:true,edits:[],added:[]},'');
@@ -733,11 +1264,12 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     </div>
     <div className="workbook-editor__footer">
       <span title={selectedRange?'Выделенный диапазон':undefined}>{cellLabel?'Ячейка '+cellLabel:'Ячейка не выбрана'}
-        {selectedRange?' · '+(selectedRange.bottom-selectedRange.top+1)+' × '+(selectedRange.right-selectedRange.left+1):''}</span>
+        {selectedRange?' · '+(selectedRange.bottom-selectedRange.top+1)+' × '+(selectedRange.right-selectedRange.left+1):''}
+        {extraRanges.length>0&&` · Областей ${extraRanges.length+1}`}</span>
       {data&&data.total>data.limit&&<nav className="workbook-editor__group" aria-label="Страницы Excel">
-        <WorkbookControl label="Назад" icon="back" disabled={!offset||busy} onClick={()=>movePage(offset-data.limit)}/>
+        <WorkbookControl label="Назад" icon="back" disabled={!offset||editingPaused} onClick={()=>movePage(offset-data.limit)}/>
         <span>{offset+1}–{Math.min(offset+data.limit,data.total)} из {data.total}</span>
-        <WorkbookControl label="Далее" icon="chevron" disabled={offset+data.limit>=data.total||busy} onClick={()=>movePage(offset+data.limit)}/>
+        <WorkbookControl label="Далее" icon="chevron" disabled={offset+data.limit>=data.total||editingPaused} onClick={()=>movePage(offset+data.limit)}/>
       </nav>}
       <div className="workbook-editor__zoom">
         {!expanded&&(windowSize.preferred.width||windowSize.preferred.height)&&<WorkbookControl label="Сбросить размеры окна" icon="redo" onClick={windowSize.reset}/>}
@@ -748,13 +1280,28 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
         <output>{zoom}%</output>
       </div>
     </div>
-    <span className="sr-only" role="status">{clipboardNotice}</span>
+    {jumpProblem?.source==='issue'&&jumpNotice&&<div role="status"><Callout tone="warning">{jumpNotice}</Callout></div>}
+    {!expanded&&reviewReport()}
+    {(finishReview||changed)&&kind==='maintenance_schedule'&&canSave&&<div className="schedule-editor__draft">
+      <WorkbookControl label="Сохранить без публикации" onClick={()=>save(false)}>Сохранить без публикации</WorkbookControl>
+    </div>}
+    <span className="workbook-editor__interaction-status" role="status">
+      {extendOnTap?'Коснитесь последней ячейки диапазона.':clipboardNotice}
+    </span>
+    <div ref={rowGuide} className="workbook-editor__row-guide" hidden/>
     {context&&<div className="workbook-editor__context" role="group" aria-label="Действия с ячейкой" style={{left:context.x,top:context.y}}
       onPointerDown={event=>event.stopPropagation()}>
       <WorkbookControl label="Копировать ячейку" icon="copy" autoFocus onClick={()=>void copy()}>Копировать</WorkbookControl>
       {mayEdit&&<WorkbookControl label="Вставить в ячейку" icon="paste" disabled={!canChangeFormula} onClick={()=>void pasteFromClipboard()}>Вставить</WorkbookControl>}
-      <WorkbookControl label="Открыть поля строки" icon="edit" onClick={()=>{if(cell)setSelected(cell.key);setContext(null);}}>Поля строки</WorkbookControl>
+      <WorkbookControl label="Открыть поля строки" icon="edit" onClick={()=>{
+        if(cell) {
+          rowOpenedFromCell.current=position;
+          setSelected(cell.key);
+        }
+        setContext(null);
+      }}>Поля строки</WorkbookControl>
       <WorkbookControl label="Подобрать ширину столбца" icon="table" onClick={()=>{if(position)autofit(position.idx);setContext(null);}}>Подобрать ширину</WorkbookControl>
+      <WorkbookControl label="Подобрать высоту строки" icon="table" onClick={()=>{autofitRow();setContext(null);}}>Подобрать высоту</WorkbookControl>
       {position&&position.idx<=(narrow?2:4)&&<WorkbookControl label="Закрепить столбцы до выбранного" icon="pin"
         onClick={()=>{setPinned(position.idx);setContext(null);}}>Закрепить столбцы до выбранного</WorkbookControl>}
     </div>}
@@ -767,20 +1314,41 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
     }}>
       <label className="grid gap-1 text-sm">{renameSheet?'Новое название листа':'Название нового листа'}
         <input autoFocus className="rounded border border-line bg-surface p-2" maxLength={31} value={newSheet}
-          disabled={busy} onChange={event=>setNewSheet(event.target.value)}/>
+          disabled={editingPaused} onChange={event=>setNewSheet(event.target.value)}/>
       </label>
-      <Button type="submit" disabled={!newSheet.trim()||busy}>{renameSheet?'Переименовать':'Создать лист'}</Button>
-      <Button variant="ghost" disabled={busy} onClick={()=>setNewSheet(null)}>Отмена</Button>
+      <Button type="submit" disabled={!newSheet.trim()||editingPaused}>{renameSheet?'Переименовать':'Создать лист'}</Button>
+      <Button variant="ghost" disabled={editingPaused} onClick={()=>setNewSheet(null)}>Отмена</Button>
     </form>}
-    {active&&data&&<RowFields key={active.key} row={active} data={data} canEdit={editable} onChange={(row,key,value)=>{
-      remember();change(row,key,value);
-    }} onRemove={()=>removeRow(active)}/>}
+    {rowFields&&active&&(narrow||expanded)?<Modal open fitVisualViewport portalTarget={surface.current} title={rowTitle(active)}
+      onClose={closeRow} footer={<Button onClick={closeRow}>К таблице</Button>}>
+      {rowFields}
+    </Modal>:rowFields}
+    {panel&&<Modal open instant fitVisualViewport portalTarget={surface.current}
+      title={panel==='setup'?'Настройки графика':panel==='review'?'Результат проверки':`Значение ${cellLabel}`}
+      size={panel==='value'?'default':'wide'} onClose={()=>setPanel(null)}>
+      {panel==='setup'&&<div className="grid gap-3">
+        {metadata(editingPaused||historical)}
+        {reviewSettings?.(!editable||checkingSchedule,true)}
+      </div>}
+      {panel==='review'&&reviewReport()}
+      {panel==='value'&&<textarea className="workbook-editor__full-value" aria-label="Полное значение ячейки" rows={8} readOnly value={cellValue}/>}
+    </Modal>}
+    {preparation!==null&&<Suspense fallback={<Modal open={preparation==='opened'} title="Подготовить ППР"
+      onClose={()=>setPreparation('closed')} portalTarget={surface.current} fitVisualViewport><LoadingState/></Modal>}>
+      <WorkbookPreparation id={book.book_id} version={book.version} sheet={data?.sheet??sheet} year={preparationYear}
+        open={preparation==='opened'} portalTarget={surface.current} onClose={()=>setPreparation('closed')}
+        onApplied={()=>onPreparationApplied?.()} onIssue={issue=>{
+          if(issue.row===null)return;
+          const jump:WorkbookJump={target:{sheet:issue.sheet,number:issue.row,key:issue.column??'A',offset:issue.offset},source:'issue',issue};
+          requestAnimationFrame(()=>openLocation(jump));
+        }}/>
+    </Suspense>}
     {removalCount>0&&<label className="grid max-w-xl gap-1 text-sm">
       Причина удаления ({removalCount})
       <textarea className="rounded border border-line bg-surface p-2" value={reason} maxLength={2000}
-        disabled={busy} onChange={event=>setReason(event.target.value)}/>
+        disabled={editingPaused} onChange={event=>setReason(event.target.value)}/>
     </label>}
-    {dirty&&<div><Button variant="ghost" disabled={busy} onClick={discard}>Отменить правки</Button></div>}
+    {changed&&<div><Button variant="ghost" disabled={editingPaused} onClick={()=>{discard();onDiscardSettings();}}>Отменить правки</Button></div>}
     {data?.registry&&<div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
       <p>{data.registry_kind==='maintenance'?'Изменения работ сохраняются в черновике регламента.':
         data.registry_kind==='part'?'Изменения деталей обновляют реестр. Удаление строки снимает привязку к оборудованию.':
@@ -800,29 +1368,75 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, title, catalogAct
   </section>;
 }
 
-function RowFields({row,data,canEdit,onChange,onRemove}:{
-  row:Row; data:WorkbookSheet; canEdit:boolean; onChange:(row:Row,key:string,value:string)=>void; onRemove:()=>void;
+function rowTitle(row:Row) {
+  return row.number===null?'Новая строка':`Строка ${row.number}`;
+}
+
+function WorkbookSearchBar({trigger,input,enabled,onSearch,onClose,children}:{
+  trigger:RefObject<HTMLButtonElement|null>; input:RefObject<HTMLInputElement|null>; enabled:boolean;
+  onSearch:(value:string)=>void; onClose:()=>void; children:ReactNode;
 }) {
-  const fields=data.columns.filter(column=>column.editable&&!row.locked.includes(column.key));
+  const [open,setOpen]=useState(false);
+  const [text,setText]=useState('');
+  useLayoutEffect(()=>{
+    if(open)input.current?.focus({preventScroll:true});
+  },[input,open]);
+  function close() {
+    setOpen(false);
+    onClose();
+    trigger.current?.focus({preventScroll:true});
+  }
+  return <>
+    <WorkbookControl ref={trigger} label="Найти в книге" icon="search" shortcut="Ctrl+F" aria-expanded={open}
+      disabled={!enabled} onClick={()=>{if(open)close();else setOpen(true);}}/>
+    {open&&<form className="workbook-editor__find workbook-editor__book-search" role="search" onKeyDown={event=>{
+      if(event.key==='Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    }} onSubmit={event=>{
+      event.preventDefault();
+      onSearch(text.trim());
+    }}>
+      <input ref={input} type="search" aria-label="Поиск по книге" maxLength={160}
+        placeholder="Значение или формула" value={text} onChange={event=>setText(event.target.value)}/>
+      <WorkbookControl label="Найти" icon="search" type="submit" disabled={!text.trim()}/>
+      {children}
+    </form>}
+  </>;
+}
+
+function RowFields({row,data,canEdit,compact,onChange,onRemove}:{
+  row:Row; data:WorkbookSheet; canEdit:boolean; compact:boolean;
+  onChange:(row:Row,key:string,value:string)=>void; onRemove:()=>void;
+}) {
+  const fields=compact?data.columns:data.columns.filter(column=>column.editable&&!row.locked.includes(column.key));
   const [chosen,setChosen]=useState('');
   const displayed=fields.length>16?[fields.find(column=>column.key===chosen)??fields[0]]:fields;
-  return <fieldset className="space-y-2 rounded border border-border p-3" disabled={!canEdit}>
-    <legend className="px-2 text-sm font-semibold">{row.number===null?'Новая строка':`Строка ${row.number}`}</legend>
+  return <fieldset className={compact?'space-y-3':'space-y-2 rounded border border-border p-3'} disabled={!compact&&!canEdit}>
+    <legend className={compact?'sr-only':'px-2 text-sm font-semibold'}>{rowTitle(row)}</legend>
     {fields.length>16&&<label className="block text-sm">Колонка
       <select className="ml-2 max-w-60 rounded border border-border p-1" value={displayed[0].key} onChange={event=>setChosen(event.target.value)}>
         {fields.map(field=><option key={field.key} value={field.key}>{field.title}</option>)}
       </select>
     </label>}
     <div className="grid gap-2 sm:grid-cols-2">
-      {displayed.map(field=><label className="grid gap-1 text-sm" key={field.key}>
+      {displayed.map(field=>{
+        const readOnly=!canEdit||!field.editable||row.locked.includes(field.key);
+        const props={className:`min-w-0 rounded border border-line bg-surface p-2 ${compact?'text-base':''}`,
+          value:row.source?.formulas?.[field.key]??String(row[field.key]??''), readOnly, maxLength:32767,
+          onChange:(event:ChangeEvent<HTMLInputElement|HTMLTextAreaElement>)=>onChange(row,field.key,event.target.value)};
+        return <label className="grid gap-1 text-sm" key={field.key}>
         {field.title}
         {field.title==='Пункты регламента'||field.title==='Инструкция'
-          ? <textarea className="min-w-0 rounded border border-line bg-surface p-2" value={String(row[field.key]??'')}
-              maxLength={32767} onChange={event=>onChange(row,field.key,event.target.value)}/>
-          : <input className="min-w-0 rounded border border-line bg-surface p-2" value={String(row[field.key]??'')}
-              maxLength={32767} onChange={event=>onChange(row,field.key,event.target.value)}/>}
-      </label>)}
+          ? <textarea {...props}/>
+          : <input {...props}/>}
+        </label>;
+      })}
     </div>
-    {row.removable&&<Button variant="ghost" onClick={onRemove}>{row.number===null?'Убрать новую строку':'Удалить строку'}</Button>}
+    {row.removable&&(!compact||canEdit)&&<Button variant="ghost" onClick={onRemove}>
+      {row.number===null?'Убрать новую строку':'Удалить строку'}
+    </Button>}
   </fieldset>;
 }

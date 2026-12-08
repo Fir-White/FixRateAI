@@ -7,7 +7,7 @@ import { useApiQueryCache } from "@/shared/lib/ApiQueryProvider";
 import { warmWorkspacePath } from "@/features/navigation/warmWorkspacePath";
 import { AccessBrand } from "@/shared/ui/Brand";
 import { Icon } from "@/shared/ui/Icon";
-import type { NavigationItem } from "./navigation";
+import { activeNavigationItem, type NavigationItem } from "./navigation";
 import "./Sidebar.css";
 
 export function Sidebar({items, open, onClose, timezone, role}: {
@@ -16,6 +16,7 @@ export function Sidebar({items, open, onClose, timezone, role}: {
   const cache = useApiQueryCache();
   const warm = (path: string) => warmWorkspacePath(cache,path,timezone,role);
   const pathname = useLocation().pathname.replace(/\/+$/,'');
+  const active = activeNavigationItem(items, pathname);
   const dialog = useDialogFocus<HTMLElement>(open,onClose);
   useScrollBoundary(dialog,open);
 
@@ -35,11 +36,10 @@ export function Sidebar({items, open, onClose, timezone, role}: {
       </header>
       <nav aria-label="Основная навигация" className="ops-sidebar-nav scroll-boundary" data-scroll-key="sidebar">
         <ul>{items.map((item,index)=>{
-          const active=[item.to,...item.activePaths??[]].some(path=>pathname===path||!item.end&&pathname.startsWith(path+'/'));
           const showGroup=item.group&&item.group!==items[index-1]?.group;
           return <li key={item.to}>
             {showGroup&&<p className="fr-nav-caption">{item.group}</p>}
-            <Link to={item.to} aria-current={active?"page":undefined} className="ops-sidebar-link"
+            <Link to={item.to} aria-current={active===item?"page":undefined} className="ops-sidebar-link"
               onFocus={()=>warm(item.to)} onPointerDown={()=>warm(item.to)} onClick={event=>follow(event,item.to)}>
               <Icon name={item.icon} size={19}/><span>{item.label}</span>
             </Link>

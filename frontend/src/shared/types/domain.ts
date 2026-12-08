@@ -93,6 +93,9 @@ export interface CalendarOccurrence {
   id: string;
   occurrenceDate: string;
   sourceDate?:string|null;
+  executionSlot?: number;
+  scheduledStartAt?: string | null;
+  scheduledEndAt?: string | null;
   equipmentId: string | null;
   equipmentName: string;
   operationCode: string;

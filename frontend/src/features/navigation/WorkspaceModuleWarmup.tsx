@@ -3,7 +3,7 @@ import { useLocation } from "react-router-dom";
 import { DEMO_MODE } from "@/shared/api/request";
 import { useSession } from "@/shared/session/SessionContext";
 import { preloadPage } from "@/app/pageModules";
-import { NAVIGATION_ITEMS } from "@/layouts/navigation";
+import { workspaceNavigation } from "@/layouts/navigation";
 import { useApiQueryCache } from "@/shared/lib/ApiQueryProvider";
 import { homePathForRole } from "@/shared/lib/roles";
 import { warmWorkspacePath } from "./warmWorkspacePath";
@@ -28,7 +28,7 @@ export function WorkspaceModuleWarmup() {
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     if (connection?.saveData || connection?.effectiveType?.endsWith("2g")) return;
     let active = true;
-    const paths = [...NAVIGATION_ITEMS.filter(item => item.roles.includes(role)).map(item => item.to), "/profile"];
+    const paths = [...workspaceNavigation(role).primary.map(item => item.to), "/assistant", "/profile"];
     let moduleTimer: number | undefined;
     let moduleIdle: number | undefined;
     const scheduleModule = () => {

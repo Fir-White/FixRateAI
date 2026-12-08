@@ -283,7 +283,7 @@ for (const { width, cpuRate } of cpuRates.flatMap(cpuRate => [1440, 390].map(wid
       await expect(comparison).toBeVisible();
       await executor.reload();
       await expect(comparison).toBeVisible();
-      await executor.getByRole("button",{name:"Итоговый отчёт"}).click();
+      await executor.getByRole("button", { name: width <= 899 ? "Отчёт" : "Итоговый отчёт", exact: true }).click();
       const comment = executor.getByLabel("Что выполнено и какие замечания остались");
       await comment.evaluate(input => input.addEventListener("input", () => {
         const at = performance.now();

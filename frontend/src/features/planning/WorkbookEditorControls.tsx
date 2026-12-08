@@ -13,6 +13,8 @@ const extraIcons = {
   expand: <path d="M14 4h6v6M20 4l-5 5M10 20H4v-6m0 6 5-5"/>,
   collapse: <path d="M20 10h-6V4m0 6 6-6M4 14h6v6m0-6-6 6"/>,
   minus: <path d="M5 12h14"/>,
+  view: <path d="M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6Zm12 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>,
+  settings: <path d="M4 7h16M4 17h16M9 4v6m6 4v6"/>,
 };
 
 type EditorIcon = IconName | keyof typeof extraIcons;
@@ -23,19 +25,33 @@ export function WorkbookIcon({name}: {name:EditorIcon}) {
     strokeLinecap="round" strokeLinejoin="round">{extraIcons[name as keyof typeof extraIcons]}</svg>;
 }
 
-export function WorkbookControl({label,icon,children,className='',...props}: ComponentPropsWithRef<'button'> & {
-  label:string; icon?:EditorIcon; children?:ReactNode;
+export function WorkbookControl({label,icon,children,className='',shortcut,...props}: ComponentPropsWithRef<'button'> & {
+  label:string; icon?:EditorIcon; children?:ReactNode; shortcut?:string;
 }) {
-  return <button {...props} type={props.type??'button'} title={label} aria-label={label}
+  return <button {...props} type={props.type??'button'} title={shortcut?`${label} · ${shortcut}`:label} aria-label={label}
     className={`workbook-editor__control ${className}`}>{icon&&<WorkbookIcon name={icon}/>} {children}</button>;
 }
 
-export function cellAppearance(style?:WorkbookCellStyle): CSSProperties | undefined {
-  if (!style) return undefined;
-  const color=style.fill?style.color??(luminance(style.fill)>.179?'#121b1e':'#f2f7f7'):
-    style.color&&luminance(style.color)<.13?`color-mix(in srgb, ${style.color} 40%, var(--color-ink))`:style.color;
+export type WorkbookView = 'dark' | 'light' | 'original';
+
+const sheetBackground = {dark:'#0b171d',light:'#f8fbfa',original:'#ffffff'};
+const neutral = (color:string) => {
+  const rgb=channels(color);
+  return Math.max(...rgb)-Math.min(...rgb)<=22;
+};
+
+export function cellAppearance(style:WorkbookCellStyle, view:WorkbookView): CSSProperties {
+  let fill=style.fill;
+  if (fill&&view==='dark'&&neutral(fill)) {
+    const tone=luminance(fill);
+    fill=tone>.75?'#12232a':tone>.3?'#243841':tone>.09?'#344b53':'#081219';
+  }
+  const background=fill??sheetBackground[view];
+  const ink=view==='dark'&&style.color&&neutral(style.color)&&luminance(style.color)<.14?'#d5e4e5':style.color;
+  const color=view==='original'?style.color??'#000000':
+    (ink||fill)?readableInk(ink,background):undefined;
   const css: CSSProperties = {
-    backgroundColor:style.fill, color,
+    backgroundColor:fill, color,
     fontWeight:style.bold?600:undefined, fontStyle:style.italic?'italic':undefined,
     textDecoration:style.underline?'underline':undefined,
   };
@@ -43,16 +59,41 @@ export function cellAppearance(style?:WorkbookCellStyle): CSSProperties | undefi
     const edge=style.borders?.[side];
     if (edge) {
       const name=(`border${side[0].toUpperCase()}${side.slice(1)}`) as 'borderTop'|'borderBottom'|'borderLeft'|'borderRight';
-      css[name]=`${edge.width}px ${edge.line} ${edge.color??css.color??'var(--color-line-strong)'}`;
+      const edgeColor=edge.color;
+      const border=view==='dark'&&edgeColor&&neutral(edgeColor)?
+        edge.width===1?'var(--sheet-border-line)':'var(--sheet-border-ink)':edgeColor;
+      css[name]=`${edge.width}px ${edge.line} ${border??'var(--sheet-border-ink)'}`;
     }
   }
   return css;
 }
 
+function channels(color:string) {
+  return [1,3,5].map(index=>Number.parseInt(color.slice(index,index+2),16));
+}
+
 function luminance(fill:string) {
-  const rgb=[1,3,5].map(index=>{
-    const channel=Number.parseInt(fill.slice(index,index+2),16)/255;
+  const rgb=channels(fill).map(value=>{
+    const channel=value/255;
     return channel<=.04045?channel/12.92:((channel+.055)/1.055)**2.4;
   });
   return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;
+}
+
+function readableInk(ink:string|undefined,background:string) {
+  const shade=luminance(background);
+  const contrast=(color:string)=>{
+    const light=luminance(color);
+    return (Math.max(shade,light)+.05)/(Math.min(shade,light)+.05);
+  };
+  if(ink&&contrast(ink)>=4.5)return ink;
+  const target=contrast('#ffffff')>=contrast('#000000')?'#ffffff':'#000000';
+  if(!ink)return target;
+  const end=target==='#ffffff'?255:0;
+  const start=channels(ink);
+  for(let step=1;step<10;step++){
+    const candidate='#'+start.map(value=>Math.round(value+(end-value)*step/10).toString(16).padStart(2,'0')).join('');
+    if(contrast(candidate)>=4.5)return candidate;
+  }
+  return target;
 }

@@ -203,7 +203,7 @@ const PAGE_ROUTES: { path: string; role: string; heading: string }[] = [
   {
     path: "/calendar",
     role: "dispatcher",
-    heading: "График ТО и ППР",
+    heading: "Календарь ППР",
   },
   {
     path: "/tasks",

@@ -3,6 +3,7 @@ import { request } from './request';
 const BASE='/api/v1/maintenance/planning/order-table';
 export type OrderRow = {
   task_id:string; revision:number; state:string; title:string; equipment:string; system:string;
+  worker_names?:string[];
   due_date:string|null; planned_start:string|null; planned_end:string|null;
   normative_hours:string; normative_unit:string|null; planned_person_hours:string|null;
   note:string; locked_reason:string|null;

@@ -20,7 +20,7 @@ from .management import _edit, save_equipment
 from .registry import lock_registry_catalog
 from .registry_excel import EQ, GROUP_LABELS, PART, WORK
 from .workbook_registry_rows import PARTS, PART_ID, WORKS, BINDING, apply_related, columns_for, read_related, row_locks, writable
-from .workbooks import BASE, CACHE, _checked, _read_guard, append_version, lock_book, read_version, require_editor
+from .workbooks import BASE, CACHE, _checked, _read_guard, append_version, change_type, lock_book, read_version, require_editor
 
 
 FIELDS = {
@@ -39,7 +39,8 @@ MANAGED_SHEETS = {name.casefold() for name in (*MANAGED_HEADERS, "Изменен
 def _sheet(content, title=None, document_type=None):
     try:
         sheets = read_workbook(content, provenance=True)
-        preferred = {"parts": PARTS, "maintenance_schedule": WORKS, "registry": "Оборудование"}.get(document_type)
+        preferred = {"parts": PARTS, "maintenance_schedule": "График ППР" if "График ППР" in sheets else WORKS,
+                     "registry": "Оборудование"}.get(document_type)
         title = title if title is not None else preferred if preferred in sheets else next(iter(sheets))
         if title not in sheets:
             raise HTTPException(404, "Лист Excel не найден.")
@@ -66,6 +67,11 @@ def _headers(title, rows):
     if not REQUIRED.issubset(labels.values()) or len(set(labels.values())) != len(labels):
         return {}
     return {key: FIELDS[label] for key, label in labels.items() if label in FIELDS}
+
+
+def grid_row_start(title, rows):
+    """Exclude the first row when it supplies the editor's column headings."""
+    return int(bool(_headers(title, rows) or columns_for(title, rows)))
 
 
 def _values(cells):
@@ -216,7 +222,7 @@ def register_routes(app, views):
         sheets = read_workbook(bytes(info["content"]), include_formula_text=True)
         matches = []
         for title, rows in sheets.items():
-            display = rows[1:] if _headers(title, rows) or columns_for(title, rows) else rows
+            display = rows[1:] if grid_row_start(title, rows) else rows
             for index, (number, cells) in enumerate(display):
                 for key, cell in cells.items():
                     if needle not in cell["value"].casefold() and needle not in (cell["formula_text"] or "").casefold():
@@ -301,10 +307,17 @@ def register_routes(app, views):
         actor, site = v.principal.user_id, v.principal.site_id
         identity = uuid5(NAMESPACE_URL, f"fixrate:workbook-cells:{site}:{actor}:{book_id}:{command.request_id}")
         identity_fields = command.model_dump(mode="json")
+        if command.schedule_options is None:
+            identity_fields.pop("schedule_options")
+        if command.publish_schedule:
+            identity_fields.pop("publish_schedule")
         if command.rename_sheet is None:
             identity_fields.pop("rename_sheet")
         if not command.delete_sheet:
             identity_fields.pop("delete_sheet")
+        if not command.sync_schedule:
+            for field in ("sync_schedule", "document_type", "expected_type"):
+                identity_fields.pop(field)
         digest = sha256(json.dumps(identity_fields, sort_keys=True).encode()).hexdigest()
         with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
             current = lock_book(v, book_id)
@@ -314,15 +327,23 @@ def register_routes(app, views):
                 if result["digest"] != digest or result["base"] != version:
                     raise HTTPException(409, "Ключ повторного сохранения относится к другим правкам.")
                 return dict(workbook=read_version(v, book_id, result["version"]),
-                            registry_saved=result["registry_saved"], last_row=result["last_row"])
+                            registry_saved=result["registry_saved"], last_row=result["last_row"], schedule=result.get("schedule"))
             if current != version:
                 raise HTTPException(409, "Книга уже изменилась. Откройте последнюю версию.")
             original = read_version(v, book_id, version, include_content=True)
+            if command.expected_type is not None and command.expected_type != original["document_type"]:
+                raise HTTPException(409, "Тип графика уже изменился. Откройте документ заново.")
+            if command.document_type is not None and command.document_type != original["document_type"]:
+                change_type(v, original, command.document_type)
             content = bytes(original["content"])
             if command.new_sheet:
                 try:
                     content = add_sheet(content, command.sheet)
                     template = MANAGED_HEADERS.get(command.sheet)
+                    if command.sheet == "График ППР":
+                        from .workbook_schedule import SCHEDULE_HEADERS
+
+                        template = SCHEDULE_HEADERS
                     if template:
                         content = patch_sheet(content,command.sheet,[],[],{},
                                               [{column(i+1):label for i,label in enumerate(template)}])
@@ -352,11 +373,32 @@ def register_routes(app, views):
                 lock_registry_catalog(v.session,v.principal.site_id)
                 updates, added, affected = apply_related(v,title,rows,related,command)
             try:
-                updated = patch_sheet(content,title,rows,spans,updates,added,command.removed) if updates or added or command.removed else content
-                _checked(original["filename"], updated)
+                updated = content
+                if updates or added or command.removed:
+                    updated = patch_sheet(content,title,rows,spans,updates,added,command.removed,validate_result=False)
+                _, final_sheets = _checked(original["filename"], updated)
             except ValueError as error:
                 raise HTTPException(422, str(error)) from None
-            saved = append_version(v, book_id, current, updated, sha256(updated).hexdigest())
+            options = original["schedule_options"]
+            if command.schedule_options is not None:
+                options = command.schedule_options.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+                if set(options.get("sheets", {})) - set(final_sheets):
+                    raise HTTPException(422, "Настройки указывают на отсутствующий лист.")
+                system_ids = {str(row.system_id) for row in v.rows("engineering_systems")}
+                if any(choice.get("system_id") not in system_ids for choice in options.get("sheets", {}).values()
+                       if choice.get("system_id")):
+                    raise HTTPException(422, "Выберите инженерную систему текущего объекта.")
+                selected = {sheet: choice for sheet, choice in options.pop("sheets", {}).items() if choice}
+                if selected:
+                    options["sheets"] = selected
+            if command.rename_sheet is not None or command.delete_sheet:
+                choices = dict(options.get("sheets", {}))
+                previous_choice = choices.pop(command.sheet, None)
+                if previous_choice is not None and command.rename_sheet:
+                    choices[command.rename_sheet] = previous_choice
+                options = {**options, "sheets": choices}
+            saved = append_version(v, book_id, current, updated, sha256(updated).hexdigest(), options,
+                                   sheet_count=len(final_sheets))
             if saved["version"] != current:
                 v.session.execute(text("""
                     INSERT INTO source_workbook_equipment(site_id,book_id,version,sheet_name,row_number,equipment_id)
@@ -365,9 +407,15 @@ def register_routes(app, views):
                 """), dict(site=site, book=book_id, base=current, version=saved["version"]))
             _save_links(v, book_id, saved["version"], title, links)
             last_row = max((number for number, _ in rows), default=0) + len(added)
+            schedule = None
+            if command.sync_schedule:
+                from .workbook_schedule import synchronize_schedule
+
+                schedule = synchronize_schedule(v, saved, updated, saved["document_type"], options, command.publish_schedule)
             v.repo.add("audit_events", audit_event_id=identity, site_id=site, actor_type="user", actor_user_id=actor,
                        entity_type="source_workbooks", entity_id=book_id, action="save_cells",
                        after_snapshot=dict(digest=digest, base=version, version=saved["version"],
                                            registry_saved=affected, last_row=last_row, removed=len(command.removed), reason=command.reason,
-                                           renamed_sheet=command.rename_sheet, deleted_sheet=command.sheet if command.delete_sheet else None))
-            return dict(workbook=saved, registry_saved=affected, last_row=last_row)
+                                           renamed_sheet=command.rename_sheet, deleted_sheet=command.sheet if command.delete_sheet else None,
+                                           schedule=schedule, document_type=saved["document_type"]))
+            return dict(workbook=saved, registry_saved=affected, last_row=last_row, schedule=schedule)

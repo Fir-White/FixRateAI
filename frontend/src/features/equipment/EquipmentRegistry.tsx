@@ -4,6 +4,7 @@ import { registryApi } from '@/shared/api/registry';
 import { readQueries } from '@/shared/api/readQueries';
 import { isShortString, useWorkspaceState } from '@/shared/lib/workspaceState';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
+import { useMediaQuery } from '@/shared/lib/useMediaQuery';
 import { useSession } from '@/shared/session/SessionContext';
 import { canOpenSection, hasPermission } from '@/shared/lib/roles';
 import { Button, buttonClassName } from '@/shared/ui/Button';
@@ -21,6 +22,7 @@ import './registry.css';
 const failure = (error: unknown) => error instanceof Error ? error.message : 'Не удалось сохранить';
 export function EquipmentRegistry() {
   const {profile, switchSite} = useSession();
+  const compact = useMediaQuery('(max-width: 640px)');
   const [refresh, setRefresh] = useState(0);
   const [group, setGroup] = useWorkspaceState<SystemGroup | 'unclassified' | 'all'>('registry.group', 'all', (value): value is SystemGroup | 'unclassified' | 'all' => typeof value === 'string' && ['electricity','water','air','unclassified','all'].includes(value));
   const [page, setPage] = useWorkspaceState('registry.page', 1, (value): value is number => Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= 100_000);
@@ -48,15 +50,28 @@ export function EquipmentRegistry() {
   const currentPage = Math.min(page, pages);
   const visible = items.slice((currentPage - 1) * 25, currentPage * 25);
   const canConfigure = canOpenSection(profile?.role,'service_settings');
+  const groupLabel = group === 'all' ? 'Все системы' : group === 'unclassified' ? 'Без группы' : systemGroups[group];
+  const searchField = <label className="space-y-1 text-sm"><FieldCaption>Поиск оборудования, работы или детали</FieldCaption>
+    <Input aria-label="Поиск по реестру" value={search} onChange={e => {setSearch(e.target.value);setPage(1);}} placeholder="Название, номер или расположение"/>
+  </label>;
+  const buildingField = query.data && <label className="space-y-1 text-sm"><FieldCaption>Здание</FieldCaption>
+    <Select aria-label="Здание" value={query.data.registry.site_id} disabled={busy} onChange={async e => {setBusy(true);setError('');try{await switchSite(e.target.value);}catch(error){setError(failure(error));setBusy(false);}}}>
+      {query.data.sites.map(site => <option key={site.site_id} value={site.site_id}>{site.name}</option>)}
+    </Select>
+  </label>;
+  const groupTabs = <div className="registry-tabs" role="tablist" aria-label="Инженерные системы"><Button role="tab" id="registry-tab-all" aria-controls="registry-table-panel" aria-selected={group==='all'} variant={group==='all'?'primary':'ghost'} onClick={()=>{setGroup('all');setPage(1);}}>Все системы <span>{all.length}</span></Button>{(Object.entries(systemGroups) as [SystemGroup, string][]).map(([key, label]) => <Button key={key} role="tab" id={`registry-tab-${key}`} aria-controls="registry-table-panel" aria-selected={group === key} variant={group === key ? 'primary' : 'ghost'} onClick={() => {setGroup(key);setPage(1);}}>{label} <span>{counts[key]}</span></Button>)}<Button role="tab" id="registry-tab-unclassified" aria-controls="registry-table-panel" aria-selected={group === 'unclassified'} variant={group === 'unclassified' ? 'primary' : 'ghost'} onClick={() => {setGroup('unclassified');setPage(1);}}>Без группы <span>{counts.unclassified}</span></Button></div>;
   return <div className="space-y-6 registry-page"><PageHeader title="Оборудование" description="Реестр, инженерные системы и наработка деталей по зданиям." actions={mayEdit ? <Link to="/settings/equipment" className={buttonClassName('primary')}>Добавить оборудование</Link> : undefined}/>
     {error && <p role="alert"><Callout tone="danger">{error}</Callout></p>}
     {query.status === 'loading' && <LoadingState/>}{query.status === 'error' && <ErrorState description={query.error}/>}
     {query.status === 'success' && <>
-      <Card className="space-y-4 p-5"><div className="registry-tools"><label className="space-y-1 text-sm"><FieldCaption>Здание</FieldCaption><Select aria-label="Здание" value={query.data.registry.site_id} disabled={busy} onChange={async e => {setBusy(true); setError(''); try{await switchSite(e.target.value);}catch(error){setError(failure(error));setBusy(false);}}}>{query.data.sites.map(site => <option key={site.site_id} value={site.site_id}>{site.name}</option>)}</Select></label><label className="space-y-1 text-sm"><FieldCaption>Поиск оборудования, работы или детали</FieldCaption><Input aria-label="Поиск по реестру" value={search} onChange={e => {setSearch(e.target.value);setPage(1);}} placeholder="Название, номер или расположение"/></label></div>
+      <Card className={compact?'space-y-2 p-3':'space-y-4 p-5'}>
+        {compact ? <>{searchField}<details className="fr-rule-section"><summary>Здание и системы · {groupLabel}</summary>
+          <div className="space-y-3 p-3">{buildingField}{groupTabs}</div>
+        </details></> : <div className="registry-tools">{buildingField}{searchField}</div>}
         {mayManage && <BuildingForm timezone={profile?.timezone ?? 'Asia/Yekaterinburg'} onSaved={() => setRefresh(n => n+1)}/>}
-        <div className="registry-tabs" role="tablist" aria-label="Инженерные системы"><Button role="tab" id="registry-tab-all" aria-controls="registry-table-panel" aria-selected={group==='all'} variant={group==='all'?'primary':'ghost'} onClick={()=>{setGroup('all');setPage(1);}}>Все системы <span>{all.length}</span></Button>{(Object.entries(systemGroups) as [SystemGroup, string][]).map(([key, label]) => <Button key={key} role="tab" id={`registry-tab-${key}`} aria-controls="registry-table-panel" aria-selected={group === key} variant={group === key ? 'primary' : 'ghost'} onClick={() => {setGroup(key);setPage(1);}}>{label} <span>{counts[key]}</span></Button>)}<Button role="tab" id="registry-tab-unclassified" aria-controls="registry-table-panel" aria-selected={group === 'unclassified'} variant={group === 'unclassified' ? 'primary' : 'ghost'} onClick={() => {setGroup('unclassified');setPage(1);}}>Без группы <span>{counts.unclassified}</span></Button></div>
+        {!compact && groupTabs}
       </Card>
-      {systems.some(system => !system.system_group) && <Callout>Есть системы без группы. Их оборудование сохранено во вкладке «Без группы». {mayManage ? 'Укажите группу ниже, чтобы распределить его по таблицам.' : 'Группировку меняет ответственный за справочник.'}</Callout>}
+      {systems.some(system => !system.system_group) && <Callout>Оборудование без группы находится во вкладке «Без группы». {mayManage && 'Группу можно указать ниже.'}</Callout>}
       {mayManage && <SystemGroups systems={systems} onSaved={() => setRefresh(n => n+1)}/>}
       <div id="registry-table-panel" role="tabpanel" aria-labelledby={`registry-tab-${group}`}>
         {!items.length ? <EmptyState title="В этой таблице пока нет оборудования" description={search ? 'Измените поисковый запрос.' : 'Добавьте оборудование или укажите группу существующей системы.'}/> : <Card className="overflow-hidden"><div className="registry-scroll"><table className="registry-table" aria-label={`${group === 'all' ? 'Все системы' : group === 'unclassified' ? 'Без группы' : systemGroups[group]} — работы и оборудование`}><thead><tr><th>Оборудование</th><th>Работы и периодичность</th><th>Трудозатраты на одно ТО</th><th>Детали и наработка</th>{canConfigure && <th><span className="sr-only">Действия</span></th>}</tr></thead><tbody>{visible.map(item => <RegistryRow key={item.equipment_id} item={item} system={systemIndex.get(item.system_id)} canConfigure={canConfigure}/>)}</tbody></table></div></Card>}

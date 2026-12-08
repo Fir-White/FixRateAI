@@ -1,5 +1,6 @@
 """A bounded common ledger, real source scope, and no live-schedule writes."""
 from contextlib import closing
+from calendar import monthrange
 from datetime import date,datetime,timezone
 from decimal import Decimal
 import json
@@ -64,6 +65,28 @@ def test_common_ledger_combines_catalog_and_active_rules_without_touching_schedu
     assert data['source_sha256']==admin.post(PATH,json=body|dict(q='pump',offset=0)).json()['source_sha256']
     assert not data['ready_for_real_plan']
     with engine.connect() as c:assert before=={t:c.scalar(text(f'SELECT count(*) FROM {t} WHERE site_id=:site'),ids) for t in tables}
+
+
+def test_confirmed_quarterly_requirements_are_identical_in_year_and_month_reads(managed):
+    anchor = date(2027, 1, 1)
+    admin, _, configured = setup_rule(managed, valid_from=anchor.isoformat(), pattern=dict(
+        frequency='quarter', anchor_date=anchor.isoformat(), quarter_policy='calendar_edge',
+        period_edge='start', weekend_policy='none', excluded_dates=['2027-04-01'],
+    ))
+    scope = dict(binding_ids=[configured['binding_id']])
+
+    def preview(period):
+        response = admin.post(PATH, json=period | scope)
+        assert response.status_code == 200, response.text
+        return response.json()['items']
+
+    annual = preview(YEAR)
+    monthly = [item for month in range(1, 13) for item in preview(dict(
+        starts_on=date(2027, month, 1).isoformat(),
+        ends_on=date(2027, month, monthrange(2027, month)[1]).isoformat(),
+    ))]
+    assert [item['source_date'] for item in annual] == ['2027-01-01', '2027-07-01', '2027-10-01']
+    assert monthly == annual
 
 def test_unapproved_or_missing_norm_is_unknown_not_zero_and_changes_the_snapshot(managed):
     engine,_,_,_,ids=managed;admin,_,configured=setup_rule(managed)

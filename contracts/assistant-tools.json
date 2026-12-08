@@ -7503,6 +7503,359 @@
       "operator": "unavailable"
     },
     {
+      "name": "workbook_schedules",
+      "title": "Найти графики объекта. Руководителю доступны сохранённые планы закупок с kind=procurement_plan",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/schedules",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.schedules",
+      "operation_id": "schedules_api_v1_maintenance_workbooks_schedules_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": [
+          "kind",
+          "offset",
+          "q"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "read"
+    },
+    {
+      "name": "workbook_schedule_template",
+      "title": "Скачать шаблон графика ППР с явными кодами работ, оборудования, операций и датами",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/schedule-template",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.schedule_template",
+      "operation_id": "schedule_template_api_v1_maintenance_workbooks_schedule_template_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_schedule_check",
+      "title": "Проверить строки графика перед обновлением календаря. Руководитель видит сводку закупок с document_type=procurement_plan",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/schedule-check",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.schedule_check",
+      "operation_id": "schedule_check_api_v1_maintenance_workbooks__book_id__versions__version__schedule_check_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "document_type"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_preparation",
+      "title": "Показать календарные отметки, действующие привязки и настройки подготовки ППР",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_preparation:register_routes.<locals>.load",
+      "operation_id": "load_api_v1_maintenance_workbooks__book_id__versions__version__preparation_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "q"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_preparation_preview",
+      "title": "Проверить выбранные отметки с подтверждёнными кодами, временем и сроком. Предпросмотр не пишет в календарь",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_preparation:register_routes.<locals>.preview",
+      "operation_id": "preview_api_v1_maintenance_workbooks__book_id__versions__version__preparation_preview_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "bindings",
+          "combined_shift",
+          "confirmed_marks",
+          "day_start",
+          "day_times",
+          "deadline_days",
+          "deadline_same_day",
+          "default_start",
+          "manual",
+          "month",
+          "month_day",
+          "night_after_midnight_times",
+          "night_start",
+          "night_times",
+          "quantity_rules",
+          "regular_times",
+          "sheet",
+          "year"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_preparation_source",
+      "title": "Проверить ручное сопоставление столбцов и календаря исходного листа Excel",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/source",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_preparation:register_routes.<locals>.source",
+      "operation_id": "source_api_v1_maintenance_workbooks__book_id__versions__version__preparation_source_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "manual",
+          "sheet"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_preparation_save",
+      "title": "Сохранить настройки подготовки ППР. С актуальным confirmation_token из предпросмотра применить выбранные работы к календарю. Используй полученную revision и UUID request_id",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_preparation:register_routes.<locals>.save",
+      "operation_id": "save_api_v1_maintenance_workbooks__book_id__versions__version__preparation_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "confirmation_token",
+          "expected_revision",
+          "request_id",
+          "settings"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
       "name": "workbook_versions",
       "title": "Получить историю версий исходной книги Excel",
       "method": "GET",
@@ -7551,7 +7904,7 @@
         }
       },
       "before_read": null,
-      "operator": "unavailable"
+      "operator": "read"
     },
     {
       "name": "workbook_version",
@@ -7805,7 +8158,7 @@
     },
     {
       "name": "workbook_cells_save",
-      "title": "Сохранить Excel и связанные строки оборудования, деталей или ТО. Для правок и снятия используй ревизии из чтения и UUID request_id. Отдельно можно переименовать или удалить обычный лист, если чтение разрешает это в appearance",
+      "title": "Сохранить Excel и связанные данные. sync_schedule проверяет график; schedule_options задаёт подтверждённый год и назначение листов. publish_schedule=false сохраняет без публикации. Проверь статус schedule. Для правок используй ревизии и UUID request_id.",
       "method": "POST",
       "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/cells",
       "roles": [
@@ -7831,13 +8184,18 @@
         "body": [
           "added",
           "delete_sheet",
+          "document_type",
           "edits",
+          "expected_type",
           "new_sheet",
+          "publish_schedule",
           "reason",
           "removed",
           "rename_sheet",
           "request_id",
-          "sheet"
+          "schedule_options",
+          "sheet",
+          "sync_schedule"
         ]
       },
       "response_schemas": {
@@ -7898,6 +8256,44 @@
       },
       "before_read": null,
       "operator": "unavailable"
+    },
+    {
+      "name": "workbook_delete",
+      "title": "Удалить книгу Excel и все её версии. Работы ППР, наряды и перенесённые данные сохранятся. Укажи book_id и номер последней версии; требуется подтверждение.",
+      "method": "DELETE",
+      "path": "/api/v1/maintenance/workbooks/{book_id}",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.delete_workbook",
+      "operation_id": "delete_workbook_api_v1_maintenance_workbooks__book_id__delete",
+      "argument_fields": {
+        "path": [
+          "book_id"
+        ],
+        "query": [
+          "expected_version"
+        ]
+      },
+      "response_schemas": {
+        "204": {},
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
     },
     {
       "name": "workbook_upload",

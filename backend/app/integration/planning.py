@@ -130,7 +130,9 @@ def generate_tasks(v, year, month, key, token, forecaster, *, forecast_timeout_s
         for row, binding_id, item, snapshot, values in prepared:
             algorithmic, ai, decision = values
             due = date.fromisoformat(row["mandatoryDueDate"])
-            existing = [entry for entry in v.rows("schedule_entries", binding_id=binding_id) if (entry.source_date or entry.regulatory_deadline_on) == date.fromisoformat(row.get("sourceDate",row["mandatoryDueDate"]))]
+            existing = [entry for entry in v.rows("schedule_entries", binding_id=binding_id)
+                        if entry.execution_slot == 1
+                        and (entry.source_date or entry.regulatory_deadline_on) == date.fromisoformat(row.get("sourceDate",row["mandatoryDueDate"]))]
             if len(existing) > 1:
                 raise HTTPException(409, "EXISTING_OCCURRENCE_CONFLICT: несколько сохранённых вхождений одного обязательства")
             if existing:

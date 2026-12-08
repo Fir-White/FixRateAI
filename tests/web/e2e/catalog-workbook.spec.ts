@@ -32,18 +32,17 @@ for (const width of [1440,390]) {
     await page.getByLabel('Пароль',{exact:true}).fill(password!);
     await button('Войти').click();
     await expect(page).not.toHaveURL(/\/login$/);
-    await page.goto('/planning');
+    await page.goto('/planning?mode=catalog');
     await button('Загрузить Excel с регламентами').click();
     await page.getByLabel('Excel каталога СВиК').setInputFiles({name:filename,
       mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:data});
     await button('Проверить каталог').click();
     await button('Сохранить каталог-черновик').click();
     await expect(page).toHaveURL(/catalog=/);
-    await button('← Все файлы и планы').click();
+    await page.getByRole('link',{name:'Графики',exact:true}).click();
 
     const file = page.getByRole('button',{name:new RegExp(filename)});
-    const row = page.getByRole('listitem').filter({has:file});
-    await expect(row.getByRole('button',{name:'Подготовка и график ППР',exact:true})).toBeVisible();
+    await expect(file).toBeVisible();
     let editorWrites=0;
     page.on('request',req=>{
       if(req.method()==='POST'&&new URL(req.url()).pathname.includes('/workbooks/from-catalog/')) editorWrites++;

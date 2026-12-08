@@ -14,6 +14,10 @@ CONNECTIONS = "xl/connections.xml"
 def workbook_filename(filename: str) -> str:
     name = "".join(char for char in PureWindowsPath(filename).name if ord(char) >= 32 and ord(char) != 127)
     stem, extension = PureWindowsPath(name).stem, PureWindowsPath(name).suffix
+    if extension.lower() == ".xls":
+        raise ValueError("Откройте книгу в Excel и сохраните её в формате XLSX.")
+    if extension.lower() == ".xlsm":
+        raise ValueError("Загрузите копию книги в формате XLSX без макросов.")
     if extension.lower() != ".xlsx" or not stem:
         raise ValueError("Загрузите книгу в формате .xlsx.")
     return stem[:251] + ".xlsx"
@@ -22,14 +26,23 @@ def workbook_filename(filename: str) -> str:
 def validate_xlsx(content: bytes) -> dict:
     if not content or len(content) > MAX_FILE:
         raise ValueError("Размер книги должен быть от 1 байта до 5 МиБ.")
+    if content.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
+        raise ValueError("Сохраните незашифрованную копию книги в формате XLSX и загрузите её.")
     sheets = read_workbook(content)
     if not sheets:
         raise ValueError("В книге Excel нет листов.")
     try:
         with ZipFile(BytesIO(content)) as package:
             names = set(package.namelist())
-            if CONNECTIONS in names:
-                xml(package.read("[Content_Types].xml"))
+            types = xml(package.read("[Content_Types].xml"))
+            if not any(element.get("PartName") == "/xl/workbook.xml" and element.get("ContentType") ==
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+                       for element in types):
+                raise ValueError("Книга не является XLSX без макросов.")
+            root = xml(package.read("_rels/.rels"))
+            if not any(element.get("Type") == REL + "/officeDocument" and
+                       element.get("Target") in ("xl/workbook.xml", "/xl/workbook.xml") for element in root):
+                raise ValueError("В архиве не найдена основная книга XLSX.")
             for member in package.namelist():
                 lowered = member.lower()
                 if (lowered.startswith(("xl/externallinks/", "xl/querytables/", "xl/embeddings/", "xl/model/"))

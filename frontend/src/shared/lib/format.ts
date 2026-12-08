@@ -19,6 +19,16 @@ const MONTH_FORMATTER = new Intl.DateTimeFormat("ru-RU", {
   timeZone: "UTC",
 });
 
+const HOURS_FORMATTER = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 3 });
+
+export function formatPersonHours(value: string): string {
+  const decimal = /^(\d+)(?:\.(\d+))?$/.exec(value);
+  if (!decimal) return HOURS_FORMATTER.format(Number(value));
+  const fraction = decimal[2]?.replace(/0+$/, "");
+  const whole = HOURS_FORMATTER.format(BigInt(decimal[1]));
+  return fraction ? `${whole},${fraction}` : whole;
+}
+
 function asDate(value: string): Date {
   return value.length === 10 ? new Date(`${value}T00:00:00Z`) : new Date(value);
 }

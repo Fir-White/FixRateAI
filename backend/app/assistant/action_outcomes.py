@@ -12,6 +12,7 @@ from hashlib import sha256
 import json
 from uuid import UUID
 
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import text
 
@@ -19,7 +20,7 @@ EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
 SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'catalog_decision', 'instruction_generate',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
-                                 'started_instruction_propose', 'started_instruction_confirm'}
+                                 'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete'}
 _SUMMARIES = {
     'confirmed': 'Изменение проверено по сохранённому состоянию.',
     'failed': 'Сохранённое состояние не подтверждает запрошенное изменение.',
@@ -469,6 +470,21 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
     # rechecks it. A tool descriptor does not confer authorization.
     from .tools import TOOLS
     try:
+        if tool.name == 'workbook_delete':
+            book_id = arguments['path']['book_id']
+            version = arguments['query']['expected_version']
+            if not before or str(before['book_id']) != str(book_id) or before['version'] != version:
+                return _outcome('unverified', 'workbook_snapshot_mismatch', before, receipt, None)
+            read = next(item for item in TOOLS if item.name == 'workbook_version')
+            try:
+                after = await invoke(app, read, validate_arguments(app, read,
+                    {'path': {'book_id': book_id, 'version': version}}), headers)
+            except HTTPException as error:
+                if error.status_code != 404:
+                    raise
+                return _outcome('confirmed', 'workbook_removed', before, receipt,
+                                {'book_id': book_id, 'version': version, 'deleted': True})
+            return _outcome('unverified', 'workbook_still_readable', before, receipt, after)
         if tool.name in ('started_instruction_propose', 'started_instruction_confirm'):
             path = {'task_id': arguments['path']['task_id']}
             read = next(item for item in TOOLS if item.name == 'started_instruction_proposals')

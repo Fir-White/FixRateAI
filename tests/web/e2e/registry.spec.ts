@@ -31,6 +31,7 @@ for(const width of [1440,390]) {
     const systems=await page.request.get('/api/v1/maintenance/registry');
     const systemName=(await systems.json()).systems.find((s:{id:string})=>s.id===system).name;
     await page.getByLabel(`Группа системы ${systemName}`,{exact:true}).selectOption('water');
+    if(width<=640) await page.getByText(/^Здание и системы ·/).click();
     await page.getByRole('tab',{name:/Вода/}).click();
     const row=page.getByRole('row').filter({hasText:asset});
     await expect(row).toContainText('ТО3');await expect(row).toContainText('4 чел.-ч');

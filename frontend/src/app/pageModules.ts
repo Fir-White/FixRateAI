@@ -4,6 +4,7 @@ import { pageModule } from "./pageModule";
 export const pageLoaders = {
   AssistantPage: pageModule(() => import("@/pages/AssistantPage").then(module => ({ default: module.AssistantPage }))),
   PlanningPage: pageModule(() => import("@/pages/PlanningPage").then(module => ({ default: module.PlanningPage }))),
+  ProcurementPage: pageModule(() => import("@/pages/ProcurementPage").then(module => ({ default: module.ProcurementPage }))),
   DispatcherPage: pageModule(() => import("@/pages/DispatcherPage").then(module => ({ default: module.DispatcherPage }))),
   EquipmentPage: pageModule(() => import("@/pages/EquipmentPage").then(module => ({ default: module.EquipmentPage }))),
   EquipmentDetailPage: pageModule(() => import("@/pages/EquipmentDetailPage").then(module => ({ default: module.EquipmentDetailPage }))),
@@ -26,11 +27,13 @@ export const pageLoaders = {
 const byPath: Record<string, () => Promise<unknown>> = {
   "/assistant": pageLoaders.AssistantPage,
   "/planning": pageLoaders.PlanningPage,
+  "/procurement": pageLoaders.ProcurementPage,
   "/equipment": pageLoaders.EquipmentPage,
   "/calendar": pageLoaders.CalendarPage,
   "/tasks": pageLoaders.TasksPage,
   "/quality": pageLoaders.QualityPage,
   "/reports": pageLoaders.ReportsPage,
+  "/statistics": pageLoaders.ReportsPage,
   "/comparisons": pageLoaders.ComparisonsPage,
   "/settings/equipment": pageLoaders.ServiceSettingsPage,
   "/settings/workforce": pageLoaders.WorkforceSettingsPage,

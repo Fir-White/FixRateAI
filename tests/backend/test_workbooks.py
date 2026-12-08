@@ -3,14 +3,17 @@ from datetime import date
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from random import Random
 from uuid import uuid4
-from zipfile import ZipFile
+import zipfile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from sqlalchemy import text
 
 from app.catalog_excel import MAX_FILE, column, read_workbook, write_workbook
 from app.integration.registry_excel import PART, WORK
+from app.security.sessions import COOKIE, digest
 from app.workbook_cells import add_sheet, cell_is_protected, patch_sheet, read_sheet, sheet_parts
 from tests.backend.test_management import equipment, managed
 from tests.backend.test_runtime_integration import PREFIX, login, runtime
@@ -35,6 +38,94 @@ def workbook_site(managed):
 
 def upload(client, blob, filename="Регламент.xlsx"):
     return client.post(BASE, files={"file": (filename, blob, MIME)})
+
+
+def test_workbook_save_still_rejects_a_version_that_exceeds_the_xlsx_limit(workbook_site):
+    chief = workbook_site[2].chief
+    original = write_workbook({"Лист": [["Значение"]]})
+    padding = Random(113).randbytes(MAX_FILE)
+
+    def with_padding(size):
+        buffer = BytesIO()
+        with ZipFile(BytesIO(original)) as source, ZipFile(buffer, "w") as target:
+            for entry in source.infolist():
+                data = source.read(entry)
+                if entry.filename == "[Content_Types].xml":
+                    data = data.replace(b"</Types>", b'<Default Extension="bin" ContentType="application/octet-stream"/></Types>')
+                target.writestr(entry, data)
+            target.writestr("docProps/padding.bin", padding[:size], compress_type=ZIP_DEFLATED)
+        return buffer.getvalue()
+
+    padding_size = MAX_FILE - 4096
+    remaining = MAX_FILE - len(with_padding(padding_size))
+    content = with_padding(padding_size + remaining - 512)
+    assert MAX_FILE - 1024 < len(content) <= MAX_FILE
+    uploaded = upload(chief, content, "Workbook near size limit.xlsx")
+    assert uploaded.status_code == 201, uploaded.text
+    versions = f"{BASE}/{uploaded.json()['book_id']}/versions"
+    key = str(uuid4())
+    value = "".join(Random(17).choices("0123456789abcdefghijklmnopqrstuvwxyz", k=4000))
+    save = dict(sheet="Лист", request_id=key, edits=[dict(row=1, values={"A": value})])
+    denied = chief.post(versions + "/1/cells", json=save)
+    assert denied.status_code == 422, denied.text
+    assert denied.json()["detail"] == "Размер Excel должен быть от 1 байта до 5 МиБ"
+    assert [item["version"] for item in chief.get(versions).json()["items"]] == [1]
+    assert chief.get(versions + "/1/xlsx").content == content
+    retry = chief.post(versions + "/1/cells", json=save | {"edits": [dict(row=1, values={"A": "После"})]})
+    assert retry.status_code == 200 and retry.json()["workbook"]["version"] == 2
+
+
+def test_independent_save_of_identical_cells_keeps_the_existing_version(workbook_site, monkeypatch):
+    chief = workbook_site[2].chief
+    original = write_workbook({"Лист": [["До"]], "Второй лист": [["Контроль"]]})
+    uploaded = upload(chief, original)
+    assert uploaded.status_code == 201, uploaded.text
+    versions = f"{BASE}/{uploaded.json()['book_id']}/versions"
+    command = dict(sheet="Лист", edits=[dict(row=1, values={"A": "После"})])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(zipfile.time, "localtime", lambda *_: (2030, 1, 1, 0, 0, 0, 1, 1, -1))
+        first = chief.post(versions + "/1/cells", json=command | {"request_id": str(uuid4())})
+        assert first.status_code == 200 and first.json()["workbook"]["version"] == 2
+        patch.setattr(zipfile.time, "localtime", lambda *_: (2030, 1, 1, 0, 1, 0, 1, 1, -1))
+        second = chief.post(versions + "/2/cells", json=command | {"request_id": str(uuid4())})
+        assert second.status_code == 200 and second.json()["workbook"]["version"] == 2
+
+    assert chief.get(versions + "/1/xlsx").content == original
+    exported = chief.get(versions + "/2/xlsx").content
+    with ZipFile(BytesIO(original)) as before, ZipFile(BytesIO(exported)) as after:
+        untouched = sheet_parts(before)["Второй лист"]
+        assert before.read(untouched) == after.read(untouched)
+        assert {part.filename: part.date_time for part in before.infolist()} == {
+            part.filename: part.date_time for part in after.infolist()
+        }
+    assert [item["version"] for item in chief.get(versions).json()["items"]] == [2, 1]
+
+
+def test_expired_workbook_session_cannot_write_and_same_scope_can_retry(workbook_site):
+    engine, _, admin, sign_in, _ = workbook_site
+    chief = admin.chief
+    original = write_workbook({"Лист": [["Показатель", "До"]]})
+    uploaded = upload(chief, original)
+    assert uploaded.status_code == 201, uploaded.text
+    book = uploaded.json()["book_id"]
+    versions = f"{BASE}/{book}/versions"
+    profile = chief.get("/api/v1/auth/session").json()["profile"]
+    with engine.begin() as conn:
+        expired = conn.execute(text("""UPDATE fixrate_sessions SET expires_at=now()-interval '1 second'
+            WHERE token_hash=:token"""), dict(token=digest(chief.cookies[COOKIE])))
+        assert expired.rowcount == 1
+    command = dict(sheet="Лист", request_id=str(uuid4()), edits=[dict(row=1, values={"B": "После"})])
+    denied = chief.post(versions + "/1/cells", json=command)
+    assert denied.status_code == 401 and "Сессия истекла" in denied.json()["detail"]
+    with closing(sign_in(profile["email"])) as recovered:
+        fresh = recovered.get("/api/v1/auth/session").json()["profile"]
+        assert (fresh["userId"], fresh["siteId"], fresh["role"]) == (profile["userId"], profile["siteId"], profile["role"])
+        assert [item["version"] for item in recovered.get(versions).json()["items"]] == [1]
+        saved = recovered.post(versions + "/1/cells", json=command)
+        assert saved.status_code == 200 and saved.json()["workbook"]["version"] == 2
+        assert recovered.get(versions + "/1/xlsx").content == original
+        assert recovered.get(versions + "/2/cells").json()["rows"][0]["values"]["B"] == "После"
 
 
 def test_workbook_cells_save_updates_registry_and_new_version_atomically(workbook_site):
@@ -262,6 +353,41 @@ def test_original_is_immutable_and_scoped(workbook_site):
         assert upload(worker, content).status_code == 403
 
 
+def test_delete_workbook_removes_all_versions_and_keeps_prepared_catalog(workbook_site):
+    engine, app, admin, _, ids = workbook_site
+    chief = admin.chief
+    original = catalog_book(2)
+    book = upload(chief, original, "Проверка удаления.xlsx").json()["book_id"]
+    path = f"{BASE}/{book}"
+    saved = chief.post(path + "/versions/1/catalog")
+    assert saved.status_code == 201, saved.text
+    catalog_id = saved.json()["import_id"]
+    uploaded = chief.post(path + "/versions/from-file", files={"file": ("Версия.xlsx", write_workbook({"Лист": [["Изменение"]]}), MIME)},
+                          data={"expected_version": 1, "idempotency_key": str(uuid4())})
+    assert uploaded.status_code == 201, uploaded.text
+    assert chief.delete(path, params={"expected_version": 1}).status_code == 409
+    assert chief.delete(path).status_code == 422
+    assert admin.delete(path, params={"expected_version": 2}).status_code == 403
+    with closing(login(app, "chief_engineer")) as other:
+        assert other.delete(path, params={"expected_version": 2}).status_code == 404
+    with closing(login(app, "engineer")) as reader:
+        assert reader.delete(path, params={"expected_version": 2}).status_code == 403
+    for _ in range(2):
+        removed = chief.delete(path, params={"expected_version": 2})
+        assert removed.status_code == 204 and not removed.content, removed.text
+    assert chief.get(path + "/versions").status_code == 404
+    for version in (1, 2):
+        assert chief.get(f"{path}/versions/{version}/xlsx").status_code == 404
+    assert chief.get(BASE + "/schedules", params={"q": "Проверка удаления"}).json()["items"] == []
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM source_workbook_versions WHERE book_id=:book"), {"book": book}) == 0
+        assert conn.scalar(text("SELECT count(*) FROM regulation_catalog_imports WHERE import_id=:id"), {"id": catalog_id}) == 1
+        assert conn.scalar(text("""SELECT count(*) FROM audit_events WHERE site_id=:site AND entity_id=:book
+                                    AND entity_type='source_workbooks' AND action='delete'"""), dict(ids, book=book)) == 1
+    new_upload = upload(chief, original)
+    assert new_upload.status_code == 201 and new_upload.json()["book_id"] != book
+
+
 def test_explicit_catalog_import_uses_only_selected_version(workbook_site):
     engine, _, admin, _, ids = workbook_site
     chief = admin.chief
@@ -302,10 +428,95 @@ def test_unsupported_xlsx_is_rejected(workbook_site):
         (b"not a workbook", "Workbook.xlsx", 422),
         (stream.getvalue(), "Workbook.xlsx", 422),
         (b"0" * (MAX_FILE + 1), "Workbook.xlsx", 413),
+        (b"", "Empty.xlsx", 422),
+        (write_workbook({"Лист 1": [[None]]}), "Blank.xlsx", 422),
     )
     for content, name, status_code in cases:
         assert upload(chief, content, name).status_code == status_code
+    assert "нет заполненных ячеек" in upload(chief, cases[-1][0], "Blank.xlsx").json()["detail"]
     assert chief.get(BASE).json()["total"] == 0
+
+
+def test_workbook_review_options_pin_the_version_and_exclude_hidden_sheets(workbook_site):
+    engine, _, admin, _, ids = workbook_site
+    chief = admin.chief
+    source = BytesIO(write_workbook({
+        "Закупки": [["Наименование", "Количество", "Поставщик"], ["Фильтр", 3, "Компания"]],
+        "Скрытый": [["Код работы", "Инвентарный номер", "Код операции", "Начало", "Крайний срок"],
+                    ["hidden", "unknown", "unknown", "2027-01-10 09:00", "2027-01-10"]],
+        "График": [["Операция", "Вид ТО", "Периодичность", "Часы", "Январь"],
+                   [None, None, None, None, *range(1, 32)],
+                   ["Очистка", "ТО1", "1/мес", "", "ТО1"]],
+    }))
+    package = BytesIO()
+    with ZipFile(source) as original, ZipFile(package, "w") as target:
+        for member in original.namelist():
+            data = original.read(member)
+            if member == "xl/workbook.xml":
+                data = data.replace(b'sheetId="2"', b'sheetId="2" state="hidden"')
+            target.writestr(member, data)
+    content = package.getvalue()
+    response = chief.post(BASE, files={"file": ("График.xlsx", content, MIME)},
+                          data={"document_type": "maintenance_schedule"})
+    assert response.status_code == 201, response.text
+    versions = f"{BASE}/{response.json()['book_id']}/versions"
+    graph = chief.get(BASE + "/schedules", params={"q": "График.xlsx"}).json()["items"][0]
+    assert graph["sheet_count"] == 3 and graph["systems"] == []
+    check = chief.get(versions + "/1/schedule-check").json()
+    assert check["recognized"] == 0
+    assert [sheet["included"] for sheet in check["sheets"]] == [True, False, True]
+    assert {issue.get("code") for issue in check["issues"]} >= {"missing_year", "purpose_mismatch"}
+    command = dict(sheet="График", request_id=str(uuid4()), sync_schedule=True, publish_schedule=False,
+                   schedule_options=dict(year=2027, sheets={"Закупки": {"included": False},
+                                                           "График": {"system_id": str(ids["system"])}}))
+    saved = chief.post(versions + "/1/cells", json=command)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["workbook"]["version"] == 2
+    assert chief.post(versions + "/1/cells", json=command).json() == saved.json()
+    assert chief.post(versions + "/1/cells", json=command | {"request_id": str(uuid4())}).status_code == 409
+    reviewed = chief.get(versions + "/2/schedule-check").json()
+    assert [sheet["included"] for sheet in reviewed["sheets"]] == [False, False, True]
+    assert reviewed["sources"][0]["year"] == 2027 and not any(issue.get("code") for issue in reviewed["issues"])
+    graph = chief.get(BASE + "/schedules", params={"q": "График.xlsx"}).json()["items"][0]
+    assert graph["version"] == 2 and graph["sheet_count"] == 3 and graph["systems"] == ["Managed system"]
+    assert chief.get(versions + "/1/schedule-check").json()["options"] == {}
+    assert chief.get(versions + "/2/xlsx").content == content
+    duplicate = upload(chief, content, "Копия.xlsx")
+    assert duplicate.status_code == 200 and duplicate.headers["X-FixRate-Workbook-Duplicate"] == "1"
+    assert duplicate.json() == saved.json()["workbook"]
+    invalid = command | {"request_id": str(uuid4()), "schedule_options": {"sheets": {"График": {"system_id": str(uuid4())}}}}
+    assert chief.post(versions + "/2/cells", json=invalid).status_code == 422
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM source_workbook_schedule_rows WHERE site_id=:site"), ids) == 0
+
+
+def test_procurement_workbook_reports_only_valid_priced_rows(workbook_site):
+    _, _, admin, _, _ = workbook_site
+    chief = admin.chief
+    content = write_workbook({"Материалы": [
+        ["Ед. изм.", "Цена, ₽", "Наименование", "Количество", "Дата закупки"],
+        ["шт.", "10,25", "Фильтр", 4, "2027-03-21"],
+        ["шт.", "10,25", "Фильтр", 4, "2027-03-21"],
+        ["шт.", "-1", "Клапан", 2, "2027-04-21"],
+        ["шт.", "0", "Крепление", 2, "2027-04-21"],
+    ]})
+    receipt = chief.post(BASE, files={"file": ("План.xlsx", content, MIME)}, data={"document_type": "procurement_plan"})
+    assert receipt.status_code == 201, receipt.text
+    version = f"{BASE}/{receipt.json()['book_id']}/versions/1"
+    check = chief.get(version + "/schedule-check").json()
+    assert check["state"] == "source_only" and check["issue_count"] == 2
+    assert check["procurement"] == [
+        {"month": "2027-03", "items": 1, "rubles": "41.00"},
+        {"month": "2027-04", "items": 1, "rubles": "0.00"},
+    ]
+    wrong = chief.get(version + "/schedule-check", params={"document_type": "maintenance_schedule"}).json()
+    assert wrong["state"] == "needs_data" and wrong["issues"][0]["code"] == "purpose_mismatch"
+    assert {field: wrong["issues"][0][field] for field in ("sheet", "row", "column", "offset")} == {
+        "sheet": "Материалы", "row": 1, "column": "C", "offset": 0,
+    }
+    saved = chief.post(version + "/cells", json=dict(sheet="Материалы", request_id=str(uuid4()), sync_schedule=True))
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["schedule"]["procurement"] == check["procurement"]
 
 
 def test_catalog_open_returns_latest_without_changing_original(workbook_site):

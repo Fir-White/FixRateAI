@@ -44,6 +44,57 @@ def test_entire_authenticated_business_api_is_accounted_for(assistant_case):
     from scripts.assistant_capabilities import manifest
     assert json.loads((Path(__file__).resolve().parents[2]/'contracts/assistant-tools.json').read_text(encoding='utf-8'))==manifest(app)
 
+def test_workbook_schedule_tools_respect_mvp_write_boundary(monkeypatch):
+    from app.security.permissions import tool_allowed
+
+    monkeypatch.setenv('FIXRATE_PERMISSION_PROFILE', 'mvp')
+    tools = {tool.name: tool for tool in TOOLS}
+    check = tools['workbook_schedule_check']
+    for write in (tools['workbook_cells_save'], tools['workbook_delete']):
+        assert write.mode == 'write'
+        assert tool_allowed('chief_engineer', write)
+        assert not tool_allowed('engineer', write)
+        assert not tool_allowed('director', write)
+    assert tool_allowed('engineer', check)
+    assert tool_allowed('director', check)
+
+def test_workbook_delete_through_assistant_requires_confirmation_and_current_version(assistant_case):
+    from app.assistant.erp_operator import exposure
+    from app.catalog_excel import write_workbook
+
+    _, app, admin, _, _ = assistant_case
+    chief = admin.chief
+    chat = thread(chief)
+    source = write_workbook({'Лист': [['Проверка удаления']]})
+    filename = 'Удаляемая книга.xlsx'
+    uploaded = chief.post(P + '/workbooks', files={'file': (filename, source)})
+    assert uploaded.status_code == 201, uploaded.text
+    book = uploaded.json()['book_id']
+    versions = f'{P}/workbooks/{book}/versions'
+    arguments = {'path': {'book_id': book}, 'query': {'expected_version': 1}}
+    tool = available(app, 'chief_engineer')['workbook_delete']
+    assert exposure(tool) == 'confirmation'
+    action = proposal(chief, chat, tool.name, arguments)
+    assert action['status'] == 'proposed' and filename in action['explanation']
+    assert chief.get(versions + '/1/xlsx').content == source
+
+    edited = chief.post(versions + '/1/cells', json={
+        'sheet': 'Лист', 'request_id': str(uuid4()), 'edits': [{'row': 1, 'values': {'A': 'Новая версия'}}],
+    })
+    assert edited.status_code == 200, edited.text
+    assert confirm(chief, action).status_code == 409
+    assert chief.get(versions + '/2/xlsx').status_code == 200
+
+    arguments['query']['expected_version'] = 2
+    current = proposal(chief, chat, tool.name, arguments)
+    response = confirm(chief, current)
+    assert response.status_code == 200, response.text
+    outcome = response.json()
+    assert outcome['status'] == 'succeeded' and outcome['result']['verification']['status'] == 'confirmed', outcome
+    assert confirm(chief, current).json()['result'] == outcome['result']
+    for version in (1, 2):
+        assert chief.get(f'{versions}/{version}/xlsx').status_code == 404
+
 def upload(client,chat,content,name='TEST.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'):
     response=client.post(B+f'/conversations/{chat}/attachments',files={'file':(name,content,mime)})
     assert response.status_code==201,response.text

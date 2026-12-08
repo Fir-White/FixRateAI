@@ -13,14 +13,14 @@ import { IconButton } from "@/shared/ui/Button";
 import { Select } from "@/shared/ui/Form";
 import { Icon } from "@/shared/ui/Icon";
 import { useSession } from "@/shared/session/SessionContext";
-import { ROLE_LABELS, homePathForRole, hasPermission } from "@/shared/lib/roles";
+import { ROLE_LABELS, canOpenSection, homePathForRole, hasPermission } from "@/shared/lib/roles";
 import type { Role } from "@/shared/types/domain";
 import { usePageEntry } from "@/shared/motion/usePageEntry";
 import { useScrollBoundary } from "@/shared/lib/useScrollBoundary";
 import { isBoolean, useWorkspaceState } from "@/shared/lib/workspaceState";
 import { isAuthEntryNavigation } from "@/shared/motion/authEntry";
 import { Sidebar } from "./Sidebar";
-import { isFocusedPhoneRoute, MORE_PATH, NAVIGATION_ITEMS, phoneTabs } from "./navigation";
+import { activeNavigationItem, isFocusedPhoneRoute, MORE_PATH, workspaceNavigation } from "./navigation";
 import { MobileBottomNavigation } from "./MobileBottomNavigation";
 import { WorkspaceMore } from "./WorkspaceMore";
 import "./operations.css";
@@ -31,7 +31,6 @@ import { AccessBrand } from "@/shared/ui/Brand";
 import { useApiQueryCache } from "@/shared/lib/ApiQueryProvider";
 import { warmWorkspacePath } from "@/features/navigation/warmWorkspacePath";
 import { WorkspaceSearch } from "./WorkspaceSearch";
-import { canOpenSection } from "@/shared/lib/roles";
 import "./e3-shell.css";
 import { FIELD_MEDIA } from "@/features/executor/fieldViewport";
 import { useMediaQuery } from "@/shared/lib/useMediaQuery";
@@ -57,7 +56,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
   const fieldViewport = useMediaQuery(FIELD_MEDIA);
   const pathname = location.pathname.replace(/\/+$/, "");
   const field = fieldViewport && profile?.role === "executor";
-  const tabsPossible = field || (isPhone && profile?.role === "chief_engineer");
+  const tabsPossible = field || isPhone;
   const mobileOpen = isMobile && menuOpen && !field && !(tabsPossible && !isFocusedPhoneRoute(pathname));
 
   useEffect(() => {
@@ -86,27 +85,21 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
     return null;
   }
 
-  const items = NAVIGATION_ITEMS.filter(item => item.roles.includes(profile.role)).map(item => {
-    if (item.to === "/dispatcher") return { ...item, to: homePathForRole(profile.role), label: profile.role==='director'?'Обзор объекта':item.label };
-    return item;
-  });
+  const { primary, more } = workspaceNavigation(profile.role);
+  const items = [...primary, ...more];
+  const searchItems: {to: string; label: string}[] = [...items];
+  if (!items.some(item => item.to === "/calendar") && canOpenSection(profile.role, "calendar")) {
+    searchItems.push({to: "/calendar", label: "Действующий календарь"});
+  }
+  if (!items.some(item => item.to === "/settings/equipment") && canOpenSection(profile.role, "service_settings")) {
+    searchItems.push({to: "/settings/equipment", label: "Настройка обслуживания"});
+  }
+  const activeTab = activeNavigationItem(primary, pathname);
   const home = homePathForRole(profile.role);
   const focused = isFocusedPhoneRoute(pathname);
   const engineeringHeader = hasPermission(profile,"engineering_workspace");
   const assistantLabel = "ИИ-помощник";
-  const searchItems = [...items];
-  if(profile.role!=="executor"&&canOpenSection(profile.role,"calendar")) searchItems.push({to:"/calendar",label:"Действующий календарь",icon:"calendar",roles:[profile.role]});
-  if(canOpenSection(profile.role,"service_settings")) searchItems.push({to:"/settings/equipment",label:"Настройка обслуживания",icon:"equipment",roles:[profile.role]});
-  const mobileItems = tabsPossible ? [
-    ...items,
-    ...(canOpenSection(profile.role, "calendar") ? [{ to: "/calendar", label: "Календарь", icon: "calendar" as const, roles: [profile.role], group: "График" }] : []),
-    ...(profile.role === "executor" ? [{ to: "/my-shifts", label: "Мои смены", icon: "clock" as const, roles: [profile.role], group: "График" }] : []),
-    ...(canOpenSection(profile.role, "comparisons") ? [{ to: "/comparisons", label: "Прогнозы", icon: "forecast" as const, roles: [profile.role], group: "Аналитика" }] : []),
-    ...(canOpenSection(profile.role, "service_settings") ? [{ to: "/settings/equipment", label: "Регламенты", icon: "service" as const, roles: [profile.role], group: "Подготовка" }] : []),
-    { to: "/profile", label: "Профиль", icon: "user" as const, roles: [profile.role], group: "Аккаунт" },
-  ] : items;
-  const tabs = phoneTabs(profile.role, mobileItems);
-  const showBottom = tabsPossible && tabs.length > 0 && !focused;
+  const showBottom = tabsPossible && !focused;
   const warm = (path: string) => warmWorkspacePath(cache,path,profile.timezone,profile.role);
   const initials = profile.name.trim().split(/\s+/).slice(0,2).map(part => [...part][0]).join("").toLocaleUpperCase("ru-RU");
   const handleRoleChange = (role: Role) => {
@@ -128,7 +121,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
       {isMobile && !showBottom && !field && <Sidebar
         role={profile.role}
         timezone={profile.timezone}
-        items={mobileItems}
+        items={items}
         open={mobileOpen}
         onClose={() => setMenuOpen(false)}
       />}
@@ -140,14 +133,12 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
               ? <span className="e3-brand"><AccessBrand /></span>
               : <Link to={home} className="e3-brand" aria-label="FixRate AI" onMouseEnter={()=>warm(home)}><AccessBrand /></Link>}
             {!isMobile && <nav className="e3-navigation" aria-label="Основная навигация">
-              {items.filter(item => item.to !== "/assistant").map(item => {
-                const path = location.pathname.replace(/\/+$/, "");
-                const active = [item.to, ...item.activePaths??[]].some(value=>path===value||(!item.end&&path.startsWith(value+"/")));
-                const label = item.to==="/settings/workforce"?"Команда":item.to==="/quality"?"Приёмка":item.label;
-                return <Link key={item.to} to={item.to} aria-label={item.label} aria-current={active?"page":undefined}
-                  onClick={event=>{if(path===item.to&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey)event.preventDefault();}}
-                  onMouseEnter={()=>warm(item.to)} onFocus={()=>warm(item.to)} onPointerDown={()=>warm(item.to)}><span>{label}</span></Link>;
-              })}
+              {primary.map(item => <Link key={item.to} to={item.to} aria-label={item.label} aria-current={activeTab===item?"page":undefined}
+                onClick={event=>{if(pathname===item.to&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey)event.preventDefault();}}
+                onMouseEnter={()=>warm(item.to)} onFocus={()=>warm(item.to)} onPointerDown={()=>warm(item.to)}><span>{item.label}</span></Link>)}
+              <Link to={MORE_PATH} aria-current={pathname===MORE_PATH?"page":undefined} data-current={!activeTab||undefined}>
+                <span>Ещё</span>
+              </Link>
             </nav>}
             <div className="fr-topbar-actions">
               <NavLink to="/assistant" className="e3-assistant-trigger" aria-label={assistantLabel} onMouseEnter={()=>warm("/assistant")} onFocus={()=>warm("/assistant")}>
@@ -192,10 +183,10 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
           className={`ops-main mx-auto px-4 py-6 sm:px-6 lg:px-8 lg:py-10 ${profile.role === "executor" ? "workspace-executor-main" : ""} ${location.pathname.replace(/\/+$/, "") === "/assistant" ? "ops-main--assistant" : ""}`}
         >
           <ContentTheme>{pathname === MORE_PATH
-            ? <WorkspaceMore profile={profile} initials={initials} warm={warm} items={mobileItems.filter(item => !tabs.some(tab => tab.to === item.to))}/>
+            ? <WorkspaceMore profile={profile} initials={initials} warm={warm} items={more}/>
             : <>{!(field && pathname === "/calendar") && <SectionNavigation/>}<Outlet /></>}</ContentTheme>
         </main>
-        {showBottom && <MobileBottomNavigation items={tabs} pathname={pathname} warm={warm}/>}
+        {showBottom && <MobileBottomNavigation items={primary} pathname={pathname} warm={warm}/>}
       </div>
     </div>
   );

@@ -46,14 +46,16 @@ test('от правки исходного XLSX до обновления тог
   expect(before.assignees).toHaveLength(1);
 
   await page.goto('/planning?mode=workbooks');
+  await page.getByRole('link',{name:'Загрузить график',exact:true}).click();
   await page.getByLabel('Исходный XLSX',{exact:true}).setInputFiles({name:'issued-order-qa.xlsx',mimeType:mime,buffer:original});
-  await page.getByRole('button',{name:'Загрузить книгу',exact:true}).click();
+  await page.getByRole('combobox',{name:'Использовать документ как',exact:true}).selectOption('other');
+  await page.getByRole('button',{name:'Перейти к проверке',exact:true}).click();
   await expect(page).toHaveURL(/version=1/);
-  const originalUrl=(await page.getByRole('link',{name:'Скачать XLSX',exact:true}).getAttribute('href'))!;
-  await page.getByRole('button',{name:/^(Редактировать книгу|Открыть таблицу)$/}).click();
+  const originalUrl=(await page.locator('a').filter({hasText:/^Скачать XLSX$/}).getAttribute('href'))!;
   const grid=page.getByRole('region',{name:'Редактор Excel'});
   await grid.getByRole('tab',{name:'Изменения нарядов'}).click();
-  await grid.getByRole('button',{name:'Изменить наряд'}).click();
+  await grid.locator('summary').filter({hasText:/^Ещё$/}).click();
+  await grid.getByRole('link',{name:'Сверить выпущенные наряды'}).click();
   await page.getByText('Подготовить строку с изменениями',{exact:true}).click();
   await page.getByRole('button',{name:'Скопировать заголовки',exact:true}).click();
   const clipboard=()=>page.evaluate(()=>navigator.clipboard.readText());
@@ -62,16 +64,17 @@ test('от правки исходного XLSX до обновления тог
   await page.getByRole('button',{name:'Найти выпущенный наряд',exact:true}).click();
   await page.getByRole('button',{name:`Скопировать строку наряда ${taskCode}`,exact:true}).click();
   await expect.poll(clipboard).toBe(taskId);
-  await page.getByRole('button',{name:'Закрыть подробности'}).click();
+  await page.goBack();
+  await grid.getByRole('tab',{name:'Изменения нарядов'}).click();
   await grid.getByRole('button',{name:'Добавить строку'}).click();
   await grid.getByRole('gridcell').nth(1).click();
   await page.evaluate(value=>navigator.clipboard.writeText(value),
     `Наряд\tНачало\tПлан, чел.-ч\tПримечание\n${taskId}\t2027-01-02T10:00\t3,5\t${note}`);
   await page.keyboard.press('Control+v');
-  await grid.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await grid.getByRole('button',{name:'Сохранить график',exact:true}).click();
   await expect(page).toHaveURL(/version=2/,{timeout:45000});
 
-  const revisedUrl=(await page.getByRole('link',{name:'Скачать XLSX',exact:true}).getAttribute('href'))!;
+  const revisedUrl=(await page.locator('a').filter({hasText:/^Скачать XLSX$/}).getAttribute('href'))!;
   const revised=await page.request.get(revisedUrl);
   expect(revised.status()).toBe(200);
   const rows=JSON.parse(execFileSync(python!,['-c',readChanges],{env:pythonEnv,input:await revised.body(),encoding:'utf8'}));
@@ -82,7 +85,8 @@ test('от правки исходного XLSX до обновления тог
   expect(await (await page.request.get(originalUrl)).body()).toEqual(original);
   expect(await task()).toMatchObject({revision:before.revision,scheduledStart:before.scheduledStart});
 
-  await grid.getByRole('button',{name:'Изменить наряд'}).click();
+  await grid.locator('summary').filter({hasText:/^Ещё$/}).click();
+  await grid.getByRole('link',{name:'Сверить выпущенные наряды'}).click();
   const selected=page.getByRole('combobox',{name:'Наряд из сохранённой книги'});
   await expect(selected).toHaveValue('2');
   await expect(selected.locator('option:checked')).toContainText(taskCode);

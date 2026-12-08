@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { orderTableApi, type AddedEdit, type ExistingEdit, type OrderRow, type SheetEdit, type WorksheetPreview, type WorksheetRequest } from '@/shared/api/orderTable';
 import { ApiError } from '@/shared/api/request';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
-import { Button, buttonClassName } from '@/shared/ui/Button';
+import { downloadBlob } from '@/shared/lib/workspaceDownload';
+import { Button } from '@/shared/ui/Button';
 import { Input } from '@/shared/ui/Form';
 import { Modal } from '@/shared/ui/Modal';
 import { OrderTablePreview, formatOrderTime, orderNormUnits } from '@/shared/ui/OrderTablePreview';
@@ -27,8 +28,13 @@ const WorkRow=memo(function WorkRow({row,change,busy,allowMove,edit,reset,move}:
   const start=change?.planned_start??row.planned_start??'';
   const hours=change && 'planned_person_hours' in change ? change.planned_person_hours : row.planned_person_hours;
   return <tr>
-    <th scope="row" className={`${cell} text-left font-normal`}><Link className="fr-text-link font-semibold" to={`/tasks/${row.task_id}`}>{row.title}</Link><p className="text-xs text-muted">{code} · {row.equipment}</p><p className="text-xs">{stateNames[row.state]??row.state}</p></th>
-    <td className={cell}>{locked?<span>{formatOrderTime(row.planned_start)}</span>:<Input type="datetime-local" aria-label={`Плановое начало · ${code}`} value={start} disabled={busy} onChange={e=>edit(row,{planned_start:e.target.value})}/>}</td>
+    <th scope="row" className={`${cell} text-left font-normal`}>
+      <Link className="fr-text-link font-semibold" to={`/tasks/${row.task_id}`}>{row.title}</Link>
+      <p className="text-xs text-muted">{row.equipment}</p>
+      <p className="text-xs">{stateNames[row.state]??row.state}</p>
+      <p className="text-xs text-muted">{row.worker_names?.length?row.worker_names.join(', '):'Исполнители не назначены'}</p>
+    </th>
+    <td className={`${cell} min-w-[240px]`}>{locked?<span>{formatOrderTime(row.planned_start)}</span>:<Input type="datetime-local" aria-label={`Плановое начало · ${code}`} value={start} disabled={busy} onChange={e=>edit(row,{planned_start:e.target.value})}/>}</td>
     <td className={cell}><p>{row.due_date??'—'}</p><p className="text-xs text-muted">{row.normative_hours} {row.normative_unit?orderNormUnits[row.normative_unit]??'': ''}</p></td>
     <td className={cell}>{locked||assigned?<span>{row.planned_person_hours??'—'}</span>:<Input type="number" min="0.01" max="9999" step="0.01" aria-label={`План, чел.-ч · ${code}`} value={hours??''} disabled={busy} onChange={e=>edit(row,{planned_person_hours:e.target.value||null})}/>}</td>
     <td className={cell}>{locked||assigned?<span className="break-words">{row.note||'—'}</span>:<Input aria-label={`Примечание · ${code}`} maxLength={500} value={change?.note??row.note} disabled={busy} onChange={e=>edit(row,{note:e.target.value})}/>}</td>
@@ -82,6 +88,7 @@ export function OrderTable({month,onMonth,timezone}:{month:string;onMonth:(value
   const [edits,setEdits]=useState<Changes>({}),[added,setAdded]=useState<NewDraft[]>([]),[reason,setReason]=useState('');
   const [pending,setPending]=useState<Pending|null>(null),[agreed,setAgreed]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[finish,setFinish]=useState<{task_id:string}[]>([]);
+  const [exporting,setExporting]=useState(false);
   const rows=useApiQuery(()=>orderTableApi.rows(month,q,offset),[month,q,offset,reload],undefined,`order-table:${month}:${q}:${offset}`);
   const draftChanges=Object.values(edits).filter(item=>!item.assigned).map(item=>item.change);
   const total=draftChanges.length+added.length;
@@ -129,24 +136,41 @@ export function OrderTable({month,onMonth,timezone}:{month:string;onMonth:(value
   };
   const assigned=pending?.result.requires_assigned_confirmation??false;
   const close=()=>{if(!busy){setPending(null);setAgreed(false);}};
+  async function download() {
+    if(exporting)return;
+    setExporting(true);setError('');
+    try {
+      const response=await fetch(orderTableApi.export(month,q));
+      if(!response.ok)throw new Error('Не удалось скачать таблицу нарядов.');
+      downloadBlob(await response.blob(),`fixrate-to-${month}.xlsx`);
+    } catch(error) {
+      setError(failure(error));
+    } finally {
+      setExporting(false);
+    }
+  }
   return <section aria-label="Таблица нарядов ТО" className="min-w-0 space-y-4">
     <header><h2 className="text-xl font-semibold">Таблица нарядов ТО</h2><p className="mt-1 text-sm text-muted">Правки в ячейках не записываются до подтверждения. Плановое окно меняется в пределах регламента; нормы, исходный Excel и история сохраняются.</p></header>
     <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();setQ(needle.trim());setOffset(0);}}>
       <label className="text-sm">Месяц<Input type="month" min="2000-01" max="2099-12" value={month} onChange={e=>{if(/^[0-9]{4}-(0[1-9]|1[0-2])$/.test(e.target.value)){setOffset(0);onMonth(e.target.value);}}}/></label>
       <label className="min-w-0 flex-1 text-sm">Поиск по нарядам<Input type="search" maxLength={120} value={needle} onChange={e=>setNeedle(e.target.value)}/></label>
       <Button type="submit" variant="secondary">Найти</Button>
-      <a className={buttonClassName('secondary')} href={orderTableApi.export(month,q)}>Скачать сохранённое XLSX</a>
+      <Button type="button" variant="secondary" disabled={exporting} onClick={()=>void download()}>
+        {exporting?'Готовим XLSX…':'Скачать сохранённое XLSX'}
+      </Button>
     </form>
     <p className="text-xs text-muted">Время объекта: {rows.data?.timezone??timezone}. Для назначенного наряда перенос проверяется отдельно с прежним составом.</p>
     {rows.status==='loading'&&<LoadingState label="Загрузка нарядов"/>}
     {rows.status==='error'&&<div><p role="alert">{rows.error}</p><Button variant="secondary" onClick={()=>setReload(n=>n+1)}>Повторить загрузку</Button></div>}
     {rows.data?.items.length===0&&<p className="text-sm text-muted">Нет нарядов по этому месяцу и фильтру. Можно добавить новый разовый наряд.</p>}
-    {Boolean(rows.data?.items.length)&&<div className="max-w-full overflow-x-auto rounded-xl border border-line" tabIndex={0} role="region" aria-label="Прокручиваемые строки таблицы">
+    {Boolean(rows.data?.items.length)&&<>
+    <p className="text-xs text-muted lg:hidden">Прокрутите таблицу вбок, чтобы увидеть сроки, примечания и действия.</p>
+    <div className="max-w-full overflow-x-auto rounded-xl border border-line" tabIndex={0} role="region" aria-label="Прокручиваемые строки таблицы">
       <table className="w-full min-w-[880px] text-sm"><thead><tr className="text-left text-muted">
-        {['Наряд и оборудование','Плановое начало','Обязательный срок и норма','План, чел.-ч','Примечание','Действия'].map(label=><th className={cell} key={label} scope="col">{label}</th>)}</tr></thead>
+        {['Наряд и оборудование','Плановое начало','Обязательный срок и норма','План, чел.-ч','Примечание','Действия'].map(label=><th className={cell} key={label} scope="col">{label==='План, чел.-ч'?<span className="whitespace-nowrap">{label}</span>:label}</th>)}</tr></thead>
         <tbody>{rows.data!.items.map(row=><WorkRow key={row.task_id} row={row} change={edits[row.task_id]?.change} busy={busy} allowMove={Boolean(reason.trim())} edit={edit} reset={reset} move={move}/>)}</tbody>
       </table>
-    </div>}
+    </div></>}
     <div className="flex flex-wrap gap-2">
       <Button size="sm" variant="ghost" disabled={!offset||rows.status==='loading'} onClick={()=>setOffset(n=>n-PAGE)}>Предыдущие наряды</Button>
       <Button size="sm" variant="ghost" disabled={!rows.data?.has_more} onClick={()=>setOffset(n=>n+PAGE)}>Следующие наряды</Button>

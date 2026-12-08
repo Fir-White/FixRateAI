@@ -1,9 +1,11 @@
 """Bounded XLSX interchange using inline strings; formulas are never evaluated."""
 from io import BytesIO
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+import os
 import re
 from pathlib import PurePosixPath
+from time import monotonic
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED, BadZipFile
 
@@ -27,16 +29,24 @@ def column(index):
     return result
 
 
-def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=False, include_formula_text=False):
+def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=False, include_formula_text=False,
+                  sheet_states=None):
     if not data or len(data) > max_file: raise ValueError(f'Размер Excel должен быть от 1 байта до {max_file//1048576} МиБ')
+    deadline = monotonic() + int(os.environ.get("FIXRATE_XLSX_PARSE_SECONDS", "10"))
     try:
         with ZipFile(BytesIO(data)) as archive:
             files = archive.infolist()
-            if len(files) > 200 or sum(f.file_size for f in files) > 20*1024*1024 or len({f.filename for f in files}) != len(files):
+            max_members = int(os.environ.get("FIXRATE_XLSX_MAX_MEMBERS", "200"))
+            max_unpacked = int(os.environ.get("FIXRATE_XLSX_MAX_UNPACKED_BYTES", str(20 * 1024 * 1024)))
+            if len(files) > max_members or sum(f.file_size for f in files) > max_unpacked or len({f.filename for f in files}) != len(files):
                 raise ValueError('Слишком большой или неоднозначный архив Excel')
             if any('vbaproject' in f.filename.lower() or f.flag_bits & 1 for f in files): raise ValueError('Макросы и зашифрованные книги не поддерживаются')
             shared = []
             book=xml(archive.read('xl/workbook.xml'))
+            workbook_sheets = book.findall(f'{{{NS}}}sheets/{{{NS}}}sheet')
+            names = [sheet.attrib['name'] for sheet in workbook_sheets]
+            if len(set(names)) != len(names):
+                raise ValueError('Повтор названия листа')
             properties=book.find(f'{{{NS}}}workbookPr')
             calendar1904=properties is not None and properties.attrib.get('date1904') in ('1','true')
             date_styles=set()
@@ -53,14 +63,18 @@ def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=F
             sheets = {}
             count = 0
             cell_count = 0
-            for sheet in book.findall(f'{{{NS}}}sheets/{{{NS}}}sheet'):
-                if sheet.attrib['name'] in sheets:raise ValueError('Повтор названия листа')
+            text_size = 0
+            for sheet in workbook_sheets:
+                if sheet_states is not None:
+                    sheet_states[sheet.attrib["name"]] = sheet.attrib.get("state", "visible") != "visible"
                 target = links[sheet.attrib[f'{{{REL}}}id']]
                 target = target.lstrip('/') if target.startswith('/') else 'xl/' + target
                 if '..' in PurePosixPath(target).parts: raise ValueError('Недопустимая ссылка на лист')
                 rows = []
                 seen_rows = set()
                 for row in xml(archive.read(target)).findall(f'{{{NS}}}sheetData/{{{NS}}}row'):
+                    if monotonic() >= deadline:
+                        raise ValueError("Книга Excel обрабатывается слишком долго. Разделите её на несколько файлов.")
                     row_number = int(row.attrib['r'])
                     if row_number in seen_rows or not 1 <= row_number <= 1048576:
                         raise ValueError('Неоднозначный номер строки Excel')
@@ -70,6 +84,8 @@ def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=F
                     cells = {}
                     for cell in row.findall(f'{{{NS}}}c'):
                         cell_count += 1
+                        if cell_count % 1024 == 0 and monotonic() >= deadline:
+                            raise ValueError("Книга Excel обрабатывается слишком долго. Разделите её на несколько файлов.")
                         if cell_count > 200000: raise ValueError('Слишком много ячеек в Excel')
                         address = cell.attrib['r']
                         match = re.fullmatch(r'([A-Z]{1,3})([1-9][0-9]{0,6})', address)
@@ -79,7 +95,11 @@ def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=F
                         if key in cells: raise ValueError('Повтор адреса ячейки Excel')
                         value = cell.findtext(f'{{{NS}}}v', '')
                         raw_value = value
-                        if cell.attrib.get('t') == 's': value = shared[int(value)]
+                        if cell.attrib.get('t') == 's':
+                            index = int(value)
+                            if not 0 <= index < len(shared):
+                                raise ValueError("Некорректная ссылка на строку Excel")
+                            value = shared[index]
                         elif cell.attrib.get('t') == 'inlineStr': value = ''.join(cell.find(f'{{{NS}}}is').itertext())
                         elif value and cell.attrib.get('t','n')=='n' and int(cell.attrib.get('s','0')) in date_styles:
                             serial=Decimal(value)
@@ -89,6 +109,9 @@ def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=F
                             value=((base+timedelta(seconds=round(serial*86400))).isoformat() if datetime_cells
                                    else (base+timedelta(days=float(serial))).date().isoformat())
                         if len(value) > 32767: raise ValueError('Слишком длинное значение в Excel')
+                        text_size += len(value)
+                        if text_size > max_unpacked:
+                            raise ValueError("Слишком большой объём текста в книге Excel")
                         formula=cell.find(f'{{{NS}}}f')
                         cells[key] = dict(value=value.strip(), formula=formula is not None)
                         if include_formula_text or provenance:
@@ -97,10 +120,13 @@ def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=F
                             cell_type=cell.attrib.get('t','n')
                             cells[key].update(address=address, text=value if cell_type in ('s','inlineStr') else raw_value,
                                 raw_value=raw_value, cell_type=cell_type, style=cell.attrib.get('s'))
+                            if row.get("hidden") in ("1", "true"):
+                                cells[key]["row_hidden"] = True
                     rows.append((row_number, cells))
                 sheets[sheet.attrib['name']] = rows
             return sheets
-    except (BadZipFile, KeyError, IndexError, ET.ParseError, TypeError, OSError, RuntimeError, OverflowError, ValueError) as error:
+    except (BadZipFile, KeyError, IndexError, AttributeError, InvalidOperation, ET.ParseError, TypeError, OSError,
+            RuntimeError, OverflowError, ValueError) as error:
         if isinstance(error, ValueError): raise
         raise ValueError('Не удалось прочитать XLSX. Используйте шаблон реестра без пароля и макросов.') from None
 

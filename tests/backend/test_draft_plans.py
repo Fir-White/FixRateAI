@@ -149,6 +149,18 @@ def test_confirmed_calendar_uses_shared_recurrence_and_date_identity(managed):
     assert first['items']==second['items']
     assert Decimal(first['total_person_hours'])==36
 
+
+def test_confirmed_daily_excel_rule_has_365_and_366_distinct_dates(managed):
+    pattern = dict(frequency="day", anchor_date="2027-01-01", interval=1, weekend_policy="none")
+    admin, _, _, _, _, request = prepare(managed, interpretation="FIXED_EXECUTION", frequency_kind="day",
+                                        calendar_pattern=pattern)
+    for year, count in [(2027, 365), (2028, 366)]:
+        yearly = dict(request, expansion="confirmed_rule", starts_on=f"{year}-01-01", ends_on=f"{year}-12-31")
+        result = admin.post(BASE + "/preview", json=yearly)
+        assert result.status_code == 200, result.text
+        assert result.json()["can_save"] and result.json()["total_occurrences"] == count
+        assert Decimal(result.json()["total_person_hours"]) == count * 3
+
 def test_recurring_window_requires_explicit_anchor_and_lead_policy(managed):
     pattern=dict(frequency='month',anchor_date='2027-01-10',interval=1,weekend_policy='none')
     admin,_,_,_,_,request=prepare(managed,calendar_pattern=pattern,allowed_lead_days=9)
@@ -186,13 +198,14 @@ def test_roles_site_scope_concurrent_versions_and_bounded_reads(managed):
         assert response.status_code==200 and len(response.json()['items'])<=25 and len(statements)<=10
     finally:event.remove(engine,'before_cursor_execute',count)
 
-def worker(managed,label):
+def worker(managed,label,*,starts_at='2027-01-01T00:00:00+05:00',ends_at='2027-01-11T00:00:00+05:00'):
     engine,_,_,_,ids=managed;identity=uuid4()
     with engine.begin() as c:
         c.execute(text('''INSERT INTO users(user_id,full_name,email,password_hash)
             SELECT :id,:name,:email,password_hash FROM users WHERE user_id=:actor'''),dict(id=identity,name=label,email=f'{identity}@example.test',actor=ids['user']))
         c.execute(text("INSERT INTO site_memberships(site_id,user_id,role) VALUES (:site,:id,'technician')"),dict(site=ids['site'],id=identity))
-        c.execute(text("INSERT INTO availability_slots(site_id,user_id,starts_at,ends_at,status) VALUES (:site,:id,'2027-01-01T00:00:00+05:00','2027-01-11T00:00:00+05:00','available')"),dict(site=ids['site'],id=identity))
+        c.execute(text("INSERT INTO availability_slots(site_id,user_id,starts_at,ends_at,status) VALUES (:site,:id,:start,:end,'available')"),
+                  dict(site=ids['site'],id=identity,start=starts_at,end=ends_at))
     return str(identity)
 
 def test_real_crew_local_time_split_locks_and_immutable_versions(managed):

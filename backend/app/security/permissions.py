@@ -36,6 +36,7 @@ TOOL_PERMISSIONS = {
                      "started_instruction_preview", "started_instruction_propose"), "confirm_task_instructions"),
     **dict.fromkeys(("catalog_import_preview", "catalog_import", "catalog_decision"), "prepare_catalog"),
     **dict.fromkeys(("workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
+                     "workbook_cells_save", "workbook_type", "workbook_from_registry", "workbook_delete",
                      "workbook_issued_orders", "workbook_order_rows", "workbook_order_preview", "workbook_order_apply",
                      "instruction_xlsx_export", "workbook_instruction_preview", "workbook_instruction_apply",
                      "operation_xlsx_export", "workbook_operation_preview", "workbook_operation_apply"),

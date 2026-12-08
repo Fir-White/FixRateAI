@@ -11,19 +11,20 @@ BEGIN
         'assistant_conversations','assistant_turns','assistant_actions','assistant_attachments','assistant_model_preferences',
         'assistant_graph_threads','work_consumptions','source_workbooks','source_workbook_versions','source_workbook_editor_sessions',
         'technical_instruction_documents','technical_instruction_revisions','technical_instruction_operations',
-        'technical_instruction_search','source_workbook_equipment'
+        'technical_instruction_search','source_workbook_equipment','source_workbook_schedule_rows','source_workbook_preparations'
     ]) name WHERE NOT EXISTS (
         SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('public.'||name) AND c.contype='p');
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime table/primary key: %',missing; END IF;
     SELECT count(*) INTO amount FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
         WHERE n.nspname='public' AND c.contype='p' AND c.conrelid<>coalesce(to_regclass('public.fixrate_schema_migrations'),0::oid);
-    IF amount<>72 THEN RAISE EXCEPTION 'Expected 72 application primary keys, found %',amount; END IF;
+    IF amount<>74 THEN RAISE EXCEPTION 'Expected 74 application primary keys, found %',amount; END IF;
     SELECT string_agg(expected.rel||'.'||expected.col,', ') INTO missing FROM (VALUES
         ('schedule_entries','source_date'),('work_orders','overdue_since_at'),('work_reports','execution_context'),('work_readings','phase'),('evidence_files','verification_context'),('equipment','revision'),('work_orders','revision'),('work_orders','planned_end_at'),
         ('work_reports','checklist_snapshot'),('acceptance_reviews','decision_context'),
         ('evidence_files','checklist_item_id'),('evidence_files','view_key'),('evidence_files','equipment_id'),
         ('work_assignments','start_at'),('work_assignments','end_at'),('work_assignments','qualification_snapshot'),
         ('work_assignments','reason'),('work_assignments','released_at'),('schedule_entries','source_occurrence_id'),
+        ('schedule_entries','execution_slot'),
         ('site_memberships','revision'),('site_memberships','employed_from'),('site_memberships','employed_until'),
         ('crews','revision'),('availability_slots','revision'),('availability_slots','is_active'),('user_skills','revision'),
         ('source_imports','system_id'),('source_imports','effective_from'),('source_imports','source_workbook'),
@@ -31,8 +32,10 @@ BEGIN
         ('assistant_turns','worker_claimed_at'),('assistant_turns','execution_engine'),
         ('assistant_turns','agent_context'),('assistant_conversations','subject_task_id'),
         ('work_consumptions','idempotency_key'),('equipment_components','replacement_work_report_id'),
-        ('source_workbooks','original_sha256'),('source_workbook_versions','content'),
-        ('source_workbook_versions','size_bytes'),('source_workbook_editor_sessions','snapshot_sha256'),
+        ('source_workbooks','original_sha256'),('source_workbooks','schedule_applied_version'),('source_workbook_versions','content'),
+        ('source_workbook_versions','size_bytes'),('source_workbook_versions','schedule_options'),
+        ('source_workbook_preparations','revision'),('source_workbook_preparations','settings'),
+        ('source_workbook_editor_sessions','snapshot_sha256'),
         ('technical_instruction_revisions','original_content'),('technical_instruction_revisions','approved_by'),
         ('technical_instruction_operations','operation_id'),('technical_instruction_search','search_vector')
     ) expected(rel,col) WHERE NOT EXISTS(SELECT 1 FROM information_schema.columns c
@@ -40,7 +43,7 @@ BEGIN
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime columns: %',missing; END IF;
     SELECT string_agg(name,', ') INTO missing FROM unnest(ARRAY[
         'users_email_casefold','work_assignments_current_worker','work_assignments_worker_interval',
-        'schedule_entries_source_occurrence','schedule_entries_binding_source_date','employee_shift_rules_worker',
+        'schedule_entries_source_occurrence','schedule_entries_binding_source_slot','employee_shift_rules_worker',
         'source_catalog_index_vector','assistant_graph_threads_conversation_idx','work_consumptions_attempt',
         'source_workbooks_site_created','source_workbook_editor_sessions_book','technical_instructions_by_operation',
         'technical_instruction_search_words'

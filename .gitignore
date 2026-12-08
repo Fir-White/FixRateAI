@@ -65,9 +65,25 @@ Desktop.ini
 *~
 
 # Local tooling and worktrees
-/.opencode/
+/.opencode/*
+!/.opencode/agents/
+/.opencode/agents/*
+!/.opencode/agents/fixrate-*.md
+!/.opencode/commands/
+/.opencode/commands/*
+!/.opencode/commands/fixrate-*.md
+!/.opencode/skills/
+/.opencode/skills/*
+!/.opencode/skills/fixrate-*/
+/.opencode/skills/fixrate-*/*
+!/.opencode/skills/fixrate-*/SKILL.md
 /.codex/
-/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/fixrate-acceptance/
+/.agents/skills/fixrate-acceptance/*
+!/.agents/skills/fixrate-acceptance/SKILL.md
 /.worktrees/
 
 # Generated local source/report archive

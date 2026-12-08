@@ -3,9 +3,10 @@ from urllib.parse import quote
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import Depends, File, Form, HTTPException, Path, Query, Response, UploadFile
+from psycopg.types.json import Jsonb
 from sqlalchemy import text
 
-from app.catalog_excel import MAX_FILE
+from app.catalog_excel import MAX_FILE, write_workbook
 from app.schemas.catalog import CatalogPreview, CatalogSaved
 from app.schemas.workbooks import WorkbookPage, WorkbookType, WorkbookTypeInput, WorkbookVersion
 from app.security.permissions import permits
@@ -16,7 +17,8 @@ from .management import PREFIX, _audit, _edit, _guard
 
 BASE = PREFIX + "/workbooks"
 CACHE = {"Cache-Control": "private, no-store"}
-_FIELDS = "b.book_id,b.filename,b.document_type,w.version,w.sha256,w.size_bytes,w.created_by,w.created_at"
+_FIELDS = """b.book_id,b.filename,b.document_type,w.version,w.sha256,w.size_bytes,w.created_by,w.created_at,
+    (SELECT full_name FROM users WHERE user_id=w.created_by) AS author_name"""
 
 
 def require_editor(v):
@@ -34,7 +36,7 @@ def _not_found():
 
 
 def read_version(v, book_id: UUID, version: int, *, include_content: bool = False) -> dict:
-    fields = _FIELDS + (",w.content" if include_content else "")
+    fields = _FIELDS + (",w.content,w.schedule_options" if include_content else "")
     found = v.session.execute(text(f"""
         SELECT {fields} FROM source_workbooks b JOIN source_workbook_versions w USING(site_id,book_id)
         WHERE b.site_id=:site AND b.book_id=:book_id AND w.version=:version
@@ -66,16 +68,38 @@ def lock_book(v, book_id):
     """), where)
 
 
-def append_version(v, book_id, current, content, checksum):
+def change_type(v, book, kind):
+    params = dict(kind=kind, site=v.principal.site_id, book=book["book_id"])
+    if (book["document_type"] == "maintenance_schedule" and kind != "maintenance_schedule"
+            and v.session.scalar(text("""SELECT schedule_applied_version FROM source_workbooks
+                    WHERE site_id=:site AND book_id=:book"""), params) is not None):
+        raise HTTPException(409, "График уже связан с календарём. Сохраните тип «График ТО и ППР».")
+    v.session.execute(text("""UPDATE source_workbooks SET document_type=:kind,
+            schedule_checked_version=NULL,schedule_result=NULL
+        WHERE site_id=:site AND book_id=:book"""), params)
+    _audit(v, "source_workbooks", book["book_id"], "change_document_type",
+           dict(before=book["document_type"], document_type=kind))
+
+
+def append_version(v, book_id, current, content, checksum, schedule_options=None, *, sheet_count):
     """Append under the caller's authorized book lock."""
     original = read_version(v, book_id, current)
-    if original["sha256"] == checksum:
+    options = v.session.scalar(text("""SELECT schedule_options FROM source_workbook_versions
+        WHERE site_id=:site AND book_id=:book AND version=:version"""),
+        dict(site=v.principal.site_id, book=book_id, version=current))
+    if schedule_options is None:
+        schedule_options = options
+    if original["sha256"] == checksum and options == schedule_options:
+        v.session.execute(text("""
+            UPDATE source_workbook_versions SET sheet_count=:count
+            WHERE site_id=:site AND book_id=:book AND version=:version AND sheet_count IS NULL
+        """), dict(site=v.principal.site_id, book=book_id, version=current, count=sheet_count))
         return original
     v.session.execute(text("""
-        INSERT INTO source_workbook_versions(site_id,book_id,version,sha256,content,created_by)
-        VALUES (:site,:book,:version,:sha,:content,:actor)
+        INSERT INTO source_workbook_versions(site_id,book_id,version,sha256,content,created_by,schedule_options,sheet_count)
+        VALUES (:site,:book,:version,:sha,:content,:actor,:options,:count)
     """), dict(site=v.principal.site_id, book=book_id, version=current + 1, sha=checksum,
-               content=content, actor=v.principal.user_id))
+               content=content, actor=v.principal.user_id, options=Jsonb(schedule_options), count=sheet_count))
     _audit(v, "source_workbooks", book_id, "save_version",
            dict(version=current + 1, base_version=current, sha256=checksum))
     return read_version(v, book_id, current + 1)
@@ -84,6 +108,9 @@ def append_version(v, book_id, current, content, checksum):
 def store_original(v, filename: str, content: bytes, document_type: WorkbookType | None = None) -> tuple[dict, bool]:
     require_editor(v)
     name, sheets = _checked(filename, content)
+    if not any(cell["value"] or cell["formula"] for rows in sheets.values()
+               for _, cells in rows for cell in cells.values()):
+        raise HTTPException(422, "В книге Excel нет заполненных ячеек. Добавьте данные и выберите файл снова.")
     if document_type is None:
         document_type = ("registry" if "Оборудование" in sheets else
                          "maintenance_schedule" if "Работы" in sheets else
@@ -100,9 +127,9 @@ def store_original(v, filename: str, content: bytes, document_type: WorkbookType
         inserted = book_id is not None
         if inserted:
             v.session.execute(text("""
-                INSERT INTO source_workbook_versions (site_id,book_id,version,sha256,content,created_by)
-                VALUES (:site,:book_id,1,:sha,:content,:actor)
-            """), dict(params, book_id=book_id, content=content))
+                INSERT INTO source_workbook_versions (site_id,book_id,version,sha256,content,created_by,sheet_count)
+                VALUES (:site,:book_id,1,:sha,:content,:actor,:count)
+            """), dict(params, book_id=book_id, content=content, count=len(sheets)))
             _audit(v, "source_workbooks", book_id, "upload", {"version": 1, "sha256": params["sha"], "document_type": document_type})
             from .workbook_grid import link_registry_rows
 
@@ -110,11 +137,146 @@ def store_original(v, filename: str, content: bytes, document_type: WorkbookType
         else:
             book_id = v.session.scalar(text("""
                 SELECT book_id FROM source_workbooks WHERE site_id=:site AND original_sha256=:sha
+                FOR KEY SHARE
             """), params)
-        return read_version(v, book_id, 1), inserted
+            if book_id is None:
+                raise HTTPException(409, "Книгу удалили во время загрузки. Повторите загрузку.")
+        latest = 1 if inserted else v.session.scalar(text("""SELECT max(version) FROM source_workbook_versions
+            WHERE site_id=:site AND book_id=:book"""), dict(params, book=book_id))
+        return read_version(v, book_id, latest), inserted
 
 
 def register_routes(app, views):
+    @app.get(BASE + "/schedules")
+    def schedules(response: Response, q: str = Query("", max_length=120), kind: WorkbookType | None = None,
+                  offset: int = Query(0, ge=0, le=1_000_000), v=Depends(views)):
+        purchase_view = v.principal.role == "director" and kind == "procurement_plan"
+        if not purchase_view:
+            _read_guard(v)
+        response.headers.update(CACHE)
+        rows = v.session.execute(text("""
+            WITH deleted_catalogs AS MATERIALIZED (
+              SELECT jsonb_array_elements_text(after_snapshot->'catalog_ids')::uuid AS id
+              FROM audit_events
+              WHERE site_id=:site AND entity_type='source_workbooks' AND action='delete' AND NOT :purchase_view
+            ), graphs AS (
+              SELECT b.book_id,NULL::uuid AS catalog_id,b.filename,b.document_type,w.version,w.created_at,
+                     w.sheet_count,w.schedule_options,
+                     CASE WHEN b.schedule_checked_version=w.version THEN b.schedule_result->>'starts_on' END AS starts_on,
+                     CASE WHEN b.schedule_checked_version=w.version THEN b.schedule_result->>'ends_on' END AS ends_on,
+                     CASE WHEN b.document_type<>'maintenance_schedule' THEN 'source_only'
+                          WHEN b.schedule_checked_version=w.version AND b.schedule_result->>'state'='update_failed'
+                            THEN 'update_failed'
+                          WHEN b.schedule_checked_version=w.version AND b.schedule_result ? 'preparation'
+                            AND b.schedule_result->>'state'='requires_review' THEN 'requires_review'
+                          WHEN b.schedule_applied_version=w.version THEN
+                            CASE WHEN EXISTS (SELECT 1 FROM source_workbook_schedule_rows sr
+                              JOIN work_orders o USING(site_id,work_order_id)
+                              LEFT JOIN schedule_entries e USING(site_id,schedule_entry_id)
+                              WHERE sr.site_id=b.site_id AND sr.book_id=b.book_id
+                                AND (o.revision<>sr.order_revision OR e.revision IS DISTINCT FROM sr.entry_revision))
+                            THEN 'requires_review' ELSE 'current' END
+                          WHEN b.schedule_checked_version=w.version THEN coalesce(b.schedule_result->>'state','unchecked')
+                          ELSE 'unchecked' END AS state
+              FROM source_workbooks b
+              JOIN LATERAL (SELECT version,created_at,sheet_count,schedule_options FROM source_workbook_versions
+                  WHERE site_id=b.site_id AND book_id=b.book_id ORDER BY version DESC LIMIT 1) w ON true
+              WHERE b.site_id=:site AND (NOT :purchase_view OR (
+                b.document_type='procurement_plan' AND b.schedule_checked_version=w.version
+                AND b.schedule_result ? 'procurement'))
+              UNION ALL
+              SELECT NULL,c.import_id,c.filename,'maintenance_schedule',NULL,c.created_at,NULL,'{}'::jsonb,NULL,NULL,'unchecked'
+              FROM regulation_catalog_imports c WHERE c.site_id=:site AND NOT :purchase_view AND NOT EXISTS (
+                 SELECT 1 FROM source_workbook_versions x WHERE x.site_id=c.site_id AND x.sha256=c.source_sha256)
+                AND NOT EXISTS (SELECT 1 FROM deleted_catalogs d WHERE d.id=c.import_id)
+            ), filtered AS (
+              SELECT * FROM graphs WHERE (CAST(:kind AS text) IS NULL OR document_type=:kind)
+                AND (:needle='' OR strpos(lower(filename COLLATE pg_catalog.pg_unicode_fast),:needle)>0)
+            )
+            SELECT count(*) AS total, coalesce((SELECT jsonb_agg(
+                (to_jsonb(page) - 'schedule_options') || jsonb_build_object('systems', (
+                    SELECT coalesce(jsonb_agg(s.name ORDER BY s.name,s.system_id),'[]'::jsonb)
+                    FROM engineering_systems s
+                    WHERE s.site_id=:site AND NOT :purchase_view AND EXISTS (
+                        SELECT 1 FROM jsonb_each(coalesce(page.schedule_options->'sheets','{}'::jsonb)) AS choices
+                        WHERE choices.value->>'system_id'=s.system_id::text
+                          AND choices.value->>'included' IS DISTINCT FROM 'false'
+                    )
+                )) ORDER BY page.created_at DESC,page.filename,coalesce(page.book_id,page.catalog_id))
+                FROM (SELECT * FROM filtered ORDER BY created_at DESC,filename,coalesce(book_id,catalog_id)
+                      LIMIT 25 OFFSET :offset) page),'[]'::jsonb) AS items FROM filtered
+            """), dict(site=v.principal.site_id, kind=kind, needle=q.strip().lower(), offset=offset,
+                       purchase_view=purchase_view)).mappings().one()
+        return dict(items=rows["items"], total=rows["total"], site=v.one("sites").name)
+
+    @app.get(BASE + "/schedule-template")
+    def schedule_template(v=Depends(views)):
+        _read_guard(v)
+        from .workbook_schedule import SCHEDULE_HEADERS, SCHEDULE_SHEET
+
+        name = quote("Шаблон графика ППР.xlsx", safe="")
+        return Response(write_workbook({SCHEDULE_SHEET: [SCHEDULE_HEADERS]}), media_type=XLSX_MIME, headers={
+            **CACHE, "Content-Disposition": f"attachment; filename*=UTF-8''{name}",
+        })
+
+    @app.get(BASE + "/{book_id}/versions/{version}/schedule-check")
+    def schedule_check(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
+                       document_type: WorkbookType | None = None, v=Depends(views)):
+        from .workbook_schedule import check_schedule
+
+        response.headers.update(CACHE)
+        if v.principal.role == "director" and document_type == "procurement_plan":
+            result = v.session.scalar(text("""SELECT b.schedule_result FROM source_workbooks b
+                WHERE b.site_id=:site AND b.book_id=:book AND b.document_type='procurement_plan'
+                AND b.schedule_checked_version=:version AND b.schedule_result ? 'procurement'
+                AND :version=(SELECT max(w.version) FROM source_workbook_versions w
+                    WHERE w.site_id=b.site_id AND w.book_id=b.book_id)"""),
+                dict(site=v.principal.site_id, book=book_id, version=version))
+            if result is None:
+                raise _not_found()
+            return dict(state="source_only", issue_count=result["issue_count"], procurement=result["procurement"])
+        _read_guard(v)
+        book = read_version(v, book_id, version, include_content=True)
+        kind = document_type or book["document_type"]
+        result = check_schedule(v, book_id, bytes(book["content"]), kind, book["schedule_options"])
+        previous = v.session.execute(text("""SELECT schedule_checked_version,schedule_applied_version,schedule_result,
+            CASE WHEN schedule_result ? 'preparation' THEN EXISTS (
+                SELECT 1 FROM source_workbook_schedule_rows sr
+                JOIN work_orders o USING(site_id,work_order_id)
+                LEFT JOIN schedule_entries e USING(site_id,schedule_entry_id)
+                WHERE sr.site_id=b.site_id AND sr.book_id=b.book_id
+                  AND (o.revision<>sr.order_revision OR e.revision IS DISTINCT FROM sr.entry_revision)
+            ) ELSE false END AS preparation_stale
+            FROM source_workbooks b WHERE site_id=:site AND book_id=:book"""),
+            dict(site=v.principal.site_id, book=book_id)).mappings().first()
+        if previous is None:
+            raise _not_found()
+        saved_result = previous["schedule_result"] or {}
+        if (kind == book["document_type"] and previous["schedule_checked_version"] == version
+                and "preparation" in saved_result):
+            pending = saved_result["preparation"]["unselected"] or saved_result["preparation"].get("issues", 0)
+            stale = previous["preparation_stale"]
+            result.update({key: saved_result[key] for key in
+                           ("recognized", "added", "changed", "starts_on", "ends_on", "preparation")})
+            result["state"] = "requires_review" if pending or stale else "current"
+            issues = (saved_result["issues"] + result["issues"]) if pending else []
+            if stale:
+                issues.insert(0, dict(sheet="График ППР", row=None, column=None, offset=0,
+                                      message="Часть нарядов изменилась после публикации. Сверьте актуальное состояние."))
+            result.update(issues=issues[:100], issue_count=len(issues))
+            return result
+        if (kind == book["document_type"] and previous["schedule_checked_version"] == version
+                and saved_result.get("state") == "update_failed"):
+            result["state"] = "update_failed"
+            result["issues"] = (saved_result["issues"] + result["issues"])[:100]
+            result["issue_count"] += saved_result["issue_count"]
+        if (result["state"] == "ready" and result["pending"] == 0 and kind == book["document_type"] and
+                previous["schedule_applied_version"] == version):
+            result["state"] = "current"
+            if previous["schedule_checked_version"] == version and previous["schedule_result"]:
+                result.update({key: previous["schedule_result"][key] for key in ("added", "changed")})
+        return result
+
     @app.get(BASE, response_model=WorkbookPage)
     def list_workbooks(response: Response, offset: int = Query(0, ge=0, le=1_000_000), v=Depends(views)):
         _read_guard(v)
@@ -139,6 +301,7 @@ def register_routes(app, views):
         response.headers.update(CACHE)
         if not inserted:
             response.status_code = 200
+            response.headers["X-FixRate-Workbook-Duplicate"] = "1"
         return result
 
     @app.post(BASE + "/from-catalog/{catalog_id}", status_code=201, response_model=WorkbookVersion)
@@ -154,10 +317,6 @@ def register_routes(app, views):
         response.headers.update(CACHE)
         if not inserted:
             response.status_code = 200
-            latest = v.session.scalar(text("""
-                SELECT max(version) FROM source_workbook_versions WHERE site_id=:site AND book_id=:book
-            """), dict(site=v.principal.site_id, book=result["book_id"]))
-            return read_version(v, result["book_id"], latest)
         return result
 
     @app.post(BASE + "/from-registry", status_code=201, response_model=WorkbookVersion)
@@ -169,10 +328,6 @@ def register_routes(app, views):
         response.headers.update(CACHE)
         if not inserted:
             response.status_code = 200
-            latest = v.session.scalar(text("""
-                SELECT max(version) FROM source_workbook_versions WHERE site_id=:site AND book_id=:book
-            """), dict(site=v.principal.site_id, book=result["book_id"]))
-            return read_version(v, result["book_id"], latest)
         return result
 
     @app.get(BASE + "/{book_id}/versions", response_model=WorkbookPage)
@@ -189,7 +344,36 @@ def register_routes(app, views):
             SELECT {_FIELDS} FROM source_workbooks b JOIN source_workbook_versions w USING(site_id,book_id)
             WHERE b.site_id=:site AND b.book_id=:book_id ORDER BY w.version DESC LIMIT 25 OFFSET :offset
         """), params).mappings().all()
+        if not items and offset < total:
+            raise _not_found()
         return dict(items=[dict(row) for row in items], total=total)
+
+    @app.delete(BASE + "/{book_id}", status_code=204)
+    def delete_workbook(book_id: UUID, expected_version: int = Query(ge=1, le=2_147_483_647), v=Depends(views)):
+        require_editor(v)
+        scope = dict(site=v.principal.site_id, book=book_id)
+        with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
+            try:
+                current = lock_book(v, book_id)
+            except HTTPException as error:
+                if error.status_code != 404 or not v.session.scalar(text("""
+                    SELECT 1 FROM audit_events WHERE site_id=:site AND entity_type='source_workbooks'
+                      AND entity_id=:book AND action='delete' AND after_snapshot->>'version'=:version LIMIT 1
+                """), dict(scope, version=str(expected_version))):
+                    raise
+                return Response(status_code=204, headers=CACHE)
+            if current != expected_version:
+                raise HTTPException(409, "Книга изменилась. Обновите список и подтвердите удаление ещё раз.")
+            book = read_version(v, book_id, current)
+            catalog_ids = v.session.scalars(text("""
+                SELECT c.import_id FROM regulation_catalog_imports c
+                WHERE c.site_id=:site AND EXISTS (SELECT 1 FROM source_workbook_versions w
+                  WHERE w.site_id=:site AND w.book_id=:book AND w.sha256=c.source_sha256)
+            """), scope).all()
+            v.session.execute(text("DELETE FROM source_workbooks WHERE site_id=:site AND book_id=:book"), scope)
+            _audit(v, "source_workbooks", book_id, "delete", dict(version=current, filename=book["filename"],
+                   catalog_ids=list(map(str, catalog_ids))))
+        return Response(status_code=204, headers=CACHE)
 
     @app.patch(BASE + "/{book_id}/type", response_model=WorkbookVersion)
     def set_document_type(book_id: UUID, command: WorkbookTypeInput, response: Response, v=Depends(views)):
@@ -203,11 +387,7 @@ def register_routes(app, views):
                 return book
             if previous != command.expected_type:
                 raise HTTPException(409, "Тип документа уже был изменён.")
-            v.session.execute(text("""
-                UPDATE source_workbooks SET document_type=:kind WHERE site_id=:site AND book_id=:book
-            """), dict(kind=command.document_type, site=v.principal.site_id, book=book_id))
-            _audit(v, "source_workbooks", book_id, "change_document_type",
-                   dict(before=previous, document_type=command.document_type))
+            change_type(v, book, command.document_type)
             return read_version(v, book_id, current)
 
     @app.post(BASE + "/{book_id}/versions/from-file", status_code=201, response_model=WorkbookVersion)
@@ -232,7 +412,7 @@ def register_routes(app, views):
                 return read_version(v, book_id, event["version"])
             if current != expected_version:
                 raise HTTPException(409, "Версия книги уже изменилась. Проверьте последнюю версию.")
-            result = append_version(v, book_id, current, content, checksum)
+            result = append_version(v, book_id, current, content, checksum, sheet_count=len(sheets))
             if result["version"] != current:
                 from .workbook_grid import link_registry_rows
 
@@ -267,6 +447,7 @@ def register_routes(app, views):
         content = bytes(row["content"])
         data = inspect_catalog(content)
         with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
+            lock_book(v, book_id)
             result = persist_draft(v, row["filename"], content, data)
         response.headers.update(CACHE)
         if result["already_saved"]:

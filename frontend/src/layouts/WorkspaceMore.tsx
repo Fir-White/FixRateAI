@@ -8,15 +8,18 @@ const details: Record<string, string> = {
   "/calendar": "Назначенные работы и сроки",
   "/my-shifts": "Ваши смены и график работы",
   "/equipment": "Реестр и паспорта оборудования",
+  "/tasks": "Состояние нарядов и результаты выполнения",
   "/settings/equipment": "Операции и правила обслуживания",
   "/settings/workforce": "Сотрудники, бригады и графики",
   "/comparisons": "Загрузка и варианты планирования",
   "/reports": "Показатели, отчёты и выгрузки",
+  "/statistics": "Сроки, приёмка, оборудование и загрузка объекта",
+  "/procurement": "Планы закупок, позиции и суммы по месяцам",
   "/executor/reports": "Черновики, отправленные отчёты и решения",
   "/assistant": "Вопросы по заданиям и оборудованию",
   "/profile": "Учётная запись и вход",
 };
-const groupOrder = ["Моя работа", "Помощник", "График", "Подготовка", "Аналитика", "Аккаунт"];
+const groupOrder = ["Моя работа", "Работа", "Помощник", "График", "Подготовка", "Аналитика", "Аккаунт"];
 
 export function WorkspaceMore({ items, profile, initials, warm }: {
   items: readonly NavigationItem[]; profile: SessionProfile; initials: string; warm: (path: string) => void;

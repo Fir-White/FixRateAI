@@ -319,7 +319,8 @@ class Views:
                     actualRequired=bool(order.operation_snapshot.get('methodology_ref')))
 
     def calendar(self, year, month):
-        today = datetime.now(ZoneInfo(self.principal.timezone)).date()
+        tz = ZoneInfo(self.principal.timezone)
+        today = datetime.now(tz).date()
         items = []
         visible_orders = None
         if self.principal.role == "executor":
@@ -357,7 +358,11 @@ class Views:
                 kind = typ.name if catalog or typ.name in ("ТО1", "ТО2", "ТО3") else None
             done = bool(orders and orders[0].status == "completed")
             cancelled = entry.status != "planned" or bool(orders and orders[0].status == "cancelled")
+            order = orders[0] if orders else None
             items.append(dict(id=str(entry.schedule_entry_id), occurrenceDate=iso(entry.planned_date),sourceDate=iso(entry.source_date or entry.regulatory_deadline_on),
+                executionSlot=entry.execution_slot,
+                scheduledStartAt=iso(order.planned_start_at.astimezone(tz)) if order and order.planned_start_at else None,
+                scheduledEndAt=iso(order.planned_end_at.astimezone(tz)) if order and order.planned_end_at else None,
                 equipmentId=str(eq.equipment_id) if eq else None, equipmentName=eq.name if eq else "Не указано",
                 operationCode=operation_snapshot.get('code') or rule.operation.code,
                 operationTitle=operation_snapshot.get('title') or rule.operation.title, maintenanceType=kind,
@@ -365,7 +370,7 @@ class Views:
                 isOverdue=entry.regulatory_deadline_on < today and not done and not cancelled,
                 requiresInput=rule.publication_status != "published" or not binding,
                 taskId=str(orders[0].work_order_id) if orders else None))
-        return items
+        return sorted(items, key=lambda item: (item["occurrenceDate"], item["scheduledStartAt"] or "", item["id"]))
 
     def comparisons(self):
         # Only persisted runs with the integrated canonical payload can be shown.

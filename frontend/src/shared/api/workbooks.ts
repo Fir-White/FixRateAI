@@ -17,8 +17,101 @@ export interface WorkbookVersion {
   size_bytes: number;
   created_at: string;
   document_type: WorkbookType;
+  author_name?: string | null;
+  duplicate?: boolean;
 }
-export type WorkbookType = 'other' | 'registry' | 'maintenance_schedule' | 'parts';
+export type WorkbookType = 'other' | 'registry' | 'maintenance_schedule' | 'parts' | 'procurement_plan';
+export type SchedulePurpose = 'maintenance_schedule'|'procurement_plan'|'other';
+export interface SheetChoice {included?:boolean; purpose?:SchedulePurpose; system_id?:string}
+export interface ScheduleOptions {year?:number; sheets?:Record<string,SheetChoice>}
+export interface ReviewSheet {
+  sheet:string; hidden:boolean; included:boolean; explicit:boolean; purpose:WorkbookType; proposed:SchedulePurpose|null;
+  axis:'days'|'months'|'operations'|null; system_id:string|null;
+}
+export type ScheduleState = 'unchecked'|'source_only'|'needs_data'|'requires_review'|'update_failed'|'ready'|'updated'|'current';
+export interface ScheduleIssue {
+  message:string;sheet:string;row:number|null;offset:number;column:string|null;task_id?:string|null;task_title?:string|null;code?:string;
+}
+export interface ScheduleSource {
+  sheet:string; axis:'days'|'months'|'operations'; year?:number|null; rows:number; groups:number; operations:number; nested:number;
+  frequencies:number; calendar_columns:number; marks:number; day_night:number; details:number; resource:number;
+  formulas:number; formula_checks?:number; missing_duration:number;
+  sections?:{axis:'days'|'months'|'operations';year:number|null;header_row:number;operations:number}[];
+}
+export interface ScheduleCheck {
+  state:ScheduleState; recognized:number; added:number; changed:number; starts_on:string|null; ends_on:string|null;
+  issue_count:number; issues:ScheduleIssue[]; pending?:number; sources?:ScheduleSource[];
+  sheets?:ReviewSheet[]; options?:ScheduleOptions; systems?:{id:string;name:string}[];
+  procurement?:{month:string;items:number;rubles:string}[];
+}
+export interface PreparationMark {
+  column:string; period:number; value:string; kind:'regular'|'day'|'night'|'combined'|'unsupported';
+  formula?:boolean; formula_text?:string|null;
+}
+export interface PreparationSourceRow {
+  row:number; code:string; title:string; group:string; kind:string; frequency:string; source_hours:string;
+  column?:string; offset?:number; candidates?:PreparationCandidate[];
+  marks:PreparationMark[];
+}
+export type PreparationField = 'code'|'kind'|'frequency'|'site'|'system'|'system_code'|'equipment'|'equipment_code'|
+  'equipment_group'|'room'|'duration'|'norm'|'norm_unit'|'crew'|'part'|'part_quantity'|'resource'|'actual_runtime';
+export type PreparationCandidateField=PreparationField|'operation'|'group'|'usage_unclassified'|'plan_year'|'plan_month'|'period';
+export interface PreparationCandidate {
+  field:PreparationCandidateField; value:string; raw:string; sheet:string; row:number; column:string;
+  range?:string|null; formula_text?:string|null;
+  rule:string; confirmation:'unconfirmed'; formula:boolean;
+}
+export interface PreparationManualMapping {
+  header_row:number; title_column:string; first_data_row?:number|null; last_data_row?:number|null;
+  axis:'days'|'months'|'operations'; calendar_start_column?:string|null; calendar_end_column?:string|null;
+  period_row?:number|null; period_start?:number|null; month?:number|null; columns?:Partial<Record<PreparationField,string>>;
+}
+export interface PreparationSection {
+  header_row:number; title:string; axis:'days'|'months'|'operations'; month:number|null; rows:PreparationSourceRow[];
+  year?:number|null; subject?:'schedule'|'operations'|'equipment'|'parts'; manual?:boolean;
+}
+export interface PreparationSheet {name:string; sections:PreparationSection[]}
+export interface PreparationChoice {
+  asset_code:string; asset_name:string; operation_code:string; operation_name:string; system_name:string;
+}
+export type PreparationMarkOverride='regular'|'day'|'night'|'skip';
+export interface PreparationBinding {row:number; asset_code:string; operation_code:string; planned_hours?:string|null;
+  columns?:string[]|null; mark_overrides?:Record<string,PreparationMarkOverride>;}
+export interface PreparationQuantityRule {
+  header_row:number; scope:'month'|'year'; annual_column?:string|null;
+  weekdays?:number[]; excluded_dates?:string[]; use_cached_formula?:boolean;
+}
+export interface PreparationSettings {
+  sheet:string; year?:number|null; month?:number|null; day_start?:string|null; night_start?:string|null; default_start?:string|null;
+  regular_times?:string[]; day_times?:string[]; night_times?:string[]; night_after_midnight_times?:string[];
+  month_day?:number|null; combined_shift?:'day'|'night'|'both'|null; confirmed_marks:boolean; deadline_same_day:boolean;
+  deadline_days?:number|null; manual?:PreparationManualMapping|null;
+  quantity_rules?:PreparationQuantityRule[];
+  bindings:PreparationBinding[];
+}
+interface PreparationData {
+  sheets:PreparationSheet[]; source_sheets:string[]; choices:PreparationChoice[];
+  settings:PreparationSettings|null; settings_by_sheet:Record<string,PreparationSettings>;
+  suggestions:Record<string,PreparationSettings>; revision:number;
+}
+export interface PreparationPreview {
+  rows:{key:string;sheet:string;row:number;column:string;asset_code:string;operation_code:string;
+    start:string;end?:string;deadline:string;planned_hours:string|null;execution_slot?:number;source_day?:string;
+    status:'create'|'update'|'blocked'|'existing';
+    asset_name?:string;operation_name?:string;normative_hours?:string;normative_unit?:string}[];
+  total:number; pending:number; added:number; changed:number; issues:ScheduleIssue[]; issue_count:number;
+  unselected:number; confirmation_token:string|null;
+  readiness?:{confirmed_labor:number;total_occurrences:number};
+}
+export interface PreparationCommand {
+  settings:PreparationSettings; request_id:string; expected_revision:number; confirmation_token?:string|null;
+}
+interface PreparationResult {preview:PreparationPreview; applied:boolean; revision:number}
+export interface ScheduleFile {
+  book_id:string|null; catalog_id:string|null; filename:string; document_type:WorkbookType; version:number|null;
+  created_at:string; starts_on:string|null; ends_on:string|null; state:ScheduleState;
+  sheet_count?:number|null; systems?:string[];
+}
 interface WorkbookPage {items: WorkbookVersion[]; total: number}
 export interface WorkbookCellStyle {
   color?: string; fill?: string; bold?: boolean; italic?: boolean; underline?: boolean; align?: 'left'|'center'|'right';
@@ -49,8 +142,13 @@ export interface SaveWorkbookCells {
   added: Record<string, string>[];
   removed?:Record<number,string|null>;
   reason?:string;
+  sync_schedule?:boolean;
+  document_type?:WorkbookType;
+  expected_type?:WorkbookType;
+  schedule_options?:ScheduleOptions;
+  publish_schedule?:boolean;
 }
-export interface WorkbookCellsSaved {workbook: WorkbookVersion; registry_saved: number; last_row: number}
+export interface WorkbookCellsSaved {workbook: WorkbookVersion; registry_saved: number; last_row: number; schedule?:ScheduleCheck|null}
 
 type OrderChange = {
   action: 'update'|'reschedule'; task_id: string; title: string; equipment: string|null;
@@ -90,14 +188,34 @@ export interface WorkbookOperationPreview {
 interface OperationInput { reason: string; effective_from: string }
 
 export const workbooks = {
+  schedules: (offset:number,q:string,kind:WorkbookType|'')=>{
+    const params=new URLSearchParams({offset:String(offset),q});
+    if(kind)params.set('kind',kind);
+    return request<{items:ScheduleFile[];total:number;site:string}>(`${root}/schedules?${params}`);
+  },
+  scheduleTemplate: root+'/schedule-template',
+  scheduleCheck: (id:string,version:number,kind:WorkbookType)=>
+    request<ScheduleCheck>(`${ver(id,version)}/schedule-check?${new URLSearchParams({document_type:kind})}`),
+  preparation: (id:string,version:number,q?:string)=>request<PreparationData>(`${ver(id,version)}/preparation${q?'?'+new URLSearchParams({q}):''}`),
+  preparationSource: (id:string,version:number,sheet:string,manual:PreparationManualMapping)=>
+    request<{sheets:PreparationSheet[]}>(`${ver(id,version)}/preparation/source`,post({sheet,manual}),{readOnly:true}),
+  preparationPreview: (id:string,version:number,settings:PreparationSettings)=>
+    request<PreparationPreview>(`${ver(id,version)}/preparation/preview`,post(settings),{readOnly:true}),
+  preparationCommit: (id:string,version:number,command:PreparationCommand)=>
+    request<PreparationResult>(`${ver(id,version)}/preparation`,post(command)),
   list: (offset: number) => request<WorkbookPage>(`${root}?offset=${offset}`),
   details: (id: string, version: number) => request<WorkbookVersion>(ver(id,version)),
   versions: (id: string, offset: number, signal?:AbortSignal) => request<WorkbookPage>(`${versions(id)}?offset=${offset}`,{signal}),
   download: (id: string, version: number) => `${ver(id,version)}/xlsx`,
-  upload: (file: File, kind?:WorkbookType) => {
+  remove: (id:string, version:number) => request<void>(`${book(id)}?${new URLSearchParams({expected_version:String(version)})}`,{method:'DELETE'}),
+  upload: async (file: File, kind?:WorkbookType) => {
     const body = new FormData(); body.append('file',file);
     if (kind) body.append('document_type',kind);
-    return request<WorkbookVersion>(root,{method:'POST',body});
+    let duplicate=false;
+    const saved=await request<WorkbookVersion>(root,{method:'POST',body},{onResponse:response=>{
+      duplicate=response.headers.get('X-FixRate-Workbook-Duplicate')==='1';
+    }});
+    return {...saved,duplicate};
   },
   fromCatalog: (id: string, signal?:AbortSignal) =>
     request<WorkbookVersion>(`${root}/from-catalog/${encodeURIComponent(id)}`,{method:'POST',signal}),
@@ -133,3 +251,8 @@ export const workbooks = {
   operationApply: (id: string, version: number, body: OperationInput & {preview_digest: string; request_id: string}) =>
     request<ServiceConfiguration>(`${ver(id,version)}/operation-changes/apply`,post(body)),
 };
+
+export const procurementPlansQuery = (offset: number) => ({
+  key: `procurement:${offset}`,
+  load: () => workbooks.schedules(offset, '', 'procurement_plan'),
+});

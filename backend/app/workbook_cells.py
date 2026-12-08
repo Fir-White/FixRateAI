@@ -3,9 +3,9 @@
 import re
 from io import BytesIO
 from xml.dom.minidom import parseString
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from app.catalog_excel import NS, REL, column, read_workbook, xml
+from app.catalog_excel import MAX_FILE, NS, REL, column, read_workbook, xml
 
 
 CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
@@ -222,8 +222,12 @@ def _set_cell(document, cell, value, as_number):
     target.appendChild(document.createTextNode(value))
 
 
-def patch_sheet(content, title, sheet_rows, spans, updates, added, removed=()):
-    """Patch a single ordered sheet. Row additions append after its last physical row."""
+def patch_sheet(content, title, sheet_rows, spans, updates, added, removed=(), *, validate_result=True):
+    """Patch one ordered sheet, appending after its last physical row.
+
+    The save service validates the complete XLSX before storing a version and can
+    defer validation to that boundary.
+    """
     known = dict(sheet_rows)
     next_row = max(known, default=0) + 1
     if next_row + len(added) - 1 > 1048576:
@@ -286,8 +290,13 @@ def patch_sheet(content, title, sheet_rows, spans, updates, added, removed=()):
                     dimensions[0].setAttribute("ref", first if first == last else f"{first}:{last}")
             patched = document.toxml(encoding="utf-8")
         with ZipFile(result, "w", ZIP_DEFLATED) as target:
-            for entry in source.namelist():
-                target.writestr(entry, patched if entry == member else source.read(entry))
+            for entry in source.infolist():
+                # A repeat of the same patch must not change the checksum through ZIP timestamps.
+                info = ZipInfo(entry.filename, entry.date_time)
+                if info.is_dir():
+                    info.external_attr = (0o40775 << 16) | 0x10
+                target.writestr(info, patched if entry.filename == member else source.read(entry), compress_type=ZIP_DEFLATED)
     data = result.getvalue()
-    read_workbook(data)
+    if validate_result or not data or len(data) > MAX_FILE:
+        read_workbook(data)
     return data

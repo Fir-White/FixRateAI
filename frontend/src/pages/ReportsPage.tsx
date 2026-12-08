@@ -1,7 +1,8 @@
 import { readQueries } from "@/shared/api/readQueries";
 import { PerformanceOverview } from "@/features/analyst/AnalystPanels";
-import { Link } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
 import { useApiQuery } from "@/shared/lib/useApiQuery";
+import { useSession } from "@/shared/session/SessionContext";
 import type { MaintenanceTask } from "@/shared/types/domain";
 import { PageHeader } from "@/shared/ui/PageHeader";
 import { Button } from "@/shared/ui/Button";
@@ -12,6 +13,7 @@ import { TaskTable } from "@/entities/task/TaskTable";
 
 import { csvCell } from "@/shared/lib/exportCsv";
 import { downloadBlob } from "@/shared/lib/workspaceDownload";
+import { DirectorStatistics } from "@/features/analyst/DirectorStatistics";
 export { csvCell } from "@/shared/lib/exportCsv";
 
 function exportTasks(tasks: MaintenanceTask[]) {
@@ -25,6 +27,18 @@ function exportTasks(tasks: MaintenanceTask[]) {
 }
 
 export function ReportsPage() {
+  const {profile} = useSession();
+  const location = useLocation();
+  if (profile?.role === 'director') {
+    if (location.pathname.replace(/\/+$/, '') === '/reports') {
+      return <Navigate to={{pathname:'/statistics', search:location.search, hash:location.hash}} replace/>;
+    }
+    return <DirectorStatistics exportTasks={exportTasks}/>;
+  }
+  return <OperationalReports/>;
+}
+
+function OperationalReports() {
   const query = useApiQuery(readQueries.tasks.load, [], undefined, readQueries.tasks.key);
   const tasks = query.status === "success" ? query.data : [];
   const metrics = [
