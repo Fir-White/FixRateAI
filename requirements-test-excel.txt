@@ -1,0 +1,2 @@
+# Independent XLSX reader/writer for Excel acceptance tests; not needed by the backend.
+openpyxl==3.1.5

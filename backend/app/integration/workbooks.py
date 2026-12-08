@@ -57,6 +57,12 @@ def _checked(filename: str, content: bytes) -> tuple[str, dict]:
     return name, sheets
 
 
+def _require_populated_workbook(sheets: dict) -> None:
+    if not any(cell["value"] or cell["formula"] for rows in sheets.values()
+               for _, cells in rows for cell in cells.values()):
+        raise HTTPException(422, "В книге Excel нет заполненных ячеек. Добавьте данные и выберите файл снова.")
+
+
 def lock_book(v, book_id):
     where = dict(site=v.principal.site_id, book=book_id)
     if v.session.scalar(text("""
@@ -108,9 +114,7 @@ def append_version(v, book_id, current, content, checksum, schedule_options=None
 def store_original(v, filename: str, content: bytes, document_type: WorkbookType | None = None) -> tuple[dict, bool]:
     require_editor(v)
     name, sheets = _checked(filename, content)
-    if not any(cell["value"] or cell["formula"] for rows in sheets.values()
-               for _, cells in rows for cell in cells.values()):
-        raise HTTPException(422, "В книге Excel нет заполненных ячеек. Добавьте данные и выберите файл снова.")
+    _require_populated_workbook(sheets)
     if document_type is None:
         document_type = ("registry" if "Оборудование" in sheets else
                          "maintenance_schedule" if "Работы" in sheets else
@@ -412,6 +416,7 @@ def register_routes(app, views):
                 return read_version(v, book_id, event["version"])
             if current != expected_version:
                 raise HTTPException(409, "Версия книги уже изменилась. Проверьте последнюю версию.")
+            _require_populated_workbook(sheets)
             result = append_version(v, book_id, current, content, checksum, sheet_count=len(sheets))
             if result["version"] != current:
                 from .workbook_grid import link_registry_rows

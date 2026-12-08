@@ -363,7 +363,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     try {
       result=await workbooks.saveCells(book.book_id,book.version,attempt.command);
     } catch (reason) {
-      if (!(reason instanceof ApiError)||reason.status>=500) {
+      if (!(reason instanceof ApiError)||reason.status===408||reason.status>=500) {
         setUnconfirmedSave(attempt);
       } else if (reason.status===401) {
         if (sessionAtSave===sessionRevision.current) {
@@ -1028,7 +1028,8 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
             icon={issueCount?'alert':'check'} onClick={()=>setPanel('review')}>
             {reviewLabel}
           </WorkbookControl>}
-          {historical&&!conflict&&<WorkbookControl label="Открыть актуальную версию" onClick={()=>{leaving.current=true;onLatest(data.latest_version);}}>
+          {historical&&!conflict&&<WorkbookControl label="Открыть актуальную версию" disabled={editingPaused}
+            onClick={()=>{leaving.current=true;onLatest(data.latest_version);}}>
             Актуальная версия
           </WorkbookControl>}
           {quickAdd&&addRowControl}
@@ -1071,7 +1072,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     {error&&!conflict&&!unconfirmedSave&&!sessionExpired&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}
     {conflict&&!sessionExpired&&<div role="alert"><Callout tone="warning">
       <p>Книгу уже обновили. Откройте последнюю версию, чтобы продолжить редактирование.</p>
-      <Button variant="secondary" onClick={()=>{if (!changed||window.confirm('Открыть последнюю версию и отменить правки?')) {
+      <Button variant="secondary" disabled={editingPaused} onClick={()=>{if (!changed||window.confirm('Открыть последнюю версию и отменить правки?')) {
         leaving.current=true;onLatest(data.latest_version);
       }}}>Открыть последнюю версию</Button>
     </Callout></div>}

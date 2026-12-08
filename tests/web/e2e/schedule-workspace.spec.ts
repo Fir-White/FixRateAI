@@ -173,7 +173,7 @@ test('Графики · от ошибки в Excel до реального на�
   await sheetSummary.click();
   const issue=editor.getByRole('button',{name:/График ППР · C2/});
   await expect(issue).toBeVisible();
-  await expect(editor.getByText(/Блокируют обновление ППР/)).toBeVisible();
+  await expect(editor.getByRole('region',{name:'Результат проверки графика'})).toContainText('Требуется исправление данных');
   const gallery=resolve('../reports/schedules');
   mkdirSync(gallery,{recursive:true});
   await page.screenshot({path:resolve(gallery,'after-check.png'),animations:'disabled'});
@@ -187,7 +187,11 @@ test('Графики · от ошибки в Excel до реального на�
     })});
   });
   await editor.getByRole('button',{name:'Вставить',exact:true}).click();
-  const attempts:unknown[]=[];
+  const attempts:{request_id:string;edits:{row:number;values:Record<string,string>}[]}[]=[];
+  let markCommitted!:()=>void;
+  const committed=new Promise<void>(resolve=>{markCommitted=resolve;});
+  let sendReply!:()=>void;
+  const replyAllowed=new Promise<void>(resolve=>{sendReply=resolve;});
   await page.route(`**/api/v1/maintenance/workbooks/${book}/versions/1/cells`,async route=>{
     if(route.request().method()!=='POST') {
       await route.continue();
@@ -198,7 +202,9 @@ test('Графики · от ошибки в Excel до реального на�
       const response=await route.fetch();
       expect(response.status()).toBe(200);
       expect((await response.json()).workbook.version).toBe(2);
-      await route.abort('failed');
+      markCommitted();
+      await replyAllowed;
+      await route.fulfill({status:408,json:{detail:'Посредник не дождался квитанции о сохранении.'}});
     } else if(attempts.length===2) {
       await route.fulfill({status:500,json:{detail:'Ошибка ответа сервера.'}});
     } else if(attempts.length===3) {
@@ -208,12 +214,23 @@ test('Графики · от ошибки в Excel до реального на�
     }
   });
   await editor.getByRole('button',{name:'Сохранить график'}).click();
+  try {
+    await committed;
+    await page.clock.setFixedTime(new Date(Date.now()+11_000));
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await expect(editor.getByRole('button',{name:'Открыть последнюю версию',exact:true})).toBeDisabled();
+  } finally {sendReply();}
   await expect(editor.getByRole('alert')).toContainText('Ответ о сохранении не получен.');
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0].request_id).toMatch(/^[a-f\d-]{36}$/i);
+  expect(attempts[0].edits).toEqual(expect.arrayContaining([expect.objectContaining({row:2,values:{C:binding.code}})]));
+  expect(new URL(page.url()).searchParams.get('version')).toBe('1');
   await page.evaluate(()=>window.dispatchEvent(new Event('test-clipboard-ready')));
   await expect(editor.getByText('Вставка прервана. Повторите после сохранения.',{exact:true})).toBeAttached();
   expect((await (await page.request.get(api+`/workbooks/${book}/versions`)).json()).items[0].version).toBe(2);
   await expect(editor.getByLabel('Содержимое ячейки')).toHaveValue(binding.code);
-  await expect(editor.getByRole('button',{name:'Сохранить график'})).toBeDisabled();
+  await expect(editor.getByRole('button',{name:'Сохранить график',exact:true})).toHaveCount(0);
+  await expect(editor.getByRole('button',{name:'Открыть актуальную версию'})).toBeDisabled();
   await expect(editor.getByText('Доступна более новая версия')).toHaveCount(0);
   await page.screenshot({path:info.outputPath('unconfirmed-save.png'),animations:'disabled'});
   const retry=editor.getByRole('button',{name:'Повторить сохранение'});
@@ -223,6 +240,8 @@ test('Графики · от ошибки в Excel до реального на�
   await expect(retry).toBeEnabled();
   await retry.click();
   await expect(editor.getByRole('alert')).toContainText('Сохранение временно недоступно для вашей роли.');
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(editor.getByRole('button',{name:'Открыть актуальную версию'})).toBeDisabled();
   await retry.click();
   await expect(page).toHaveURL(/\/planning\?.*version=2/);
   expect(attempts).toHaveLength(4);

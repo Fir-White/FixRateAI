@@ -448,6 +448,39 @@ def test_original_is_immutable_and_scoped(workbook_site):
         assert upload(worker, content).status_code == 403
 
 
+def test_empty_replacement_is_rejected_without_recording_a_new_version(workbook_site):
+    engine, _, admin, _, ids = workbook_site
+    chief = admin.chief
+    source = write_workbook({"Январь": [["Реестр работ"]], "Сводка": [[1]]})
+    empty = write_workbook({"Январь": [[None, "  "]], "Сводка": [[]]})
+    book = upload(chief, source).json()["book_id"]
+    versions = f"{BASE}/{book}/versions"
+    fields = dict(expected_version=1, idempotency_key=str(uuid4()))
+    first_upload = upload(chief, empty)
+    rejected = chief.post(versions + "/from-file", data=fields, files={"file": ("Замена.xlsx", empty, MIME)})
+    assert first_upload.status_code == rejected.status_code == 422
+    assert rejected.json()["detail"] == first_upload.json()["detail"]
+    assert rejected.json()["error"]["code"] == first_upload.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert chief.get(versions + "/1/xlsx").content == source
+    with engine.connect() as conn:
+        scope = dict(site=ids["site"], book=book)
+        assert conn.scalars(text("""SELECT version FROM source_workbook_versions
+            WHERE site_id=:site AND book_id=:book"""), scope).all() == [1]
+        assert conn.scalar(text("""SELECT count(*) FROM audit_events WHERE site_id=:site AND entity_id=:book
+            AND action IN ('save_from_file','save_version')"""), scope) == 0
+
+    replacement = write_workbook({"Сводка": [["Следующая версия"]]})
+    files = {"file": ("Замена.xlsx", replacement, MIME)}
+    saved = chief.post(versions + "/from-file", data=fields, files=files)
+    assert saved.status_code == 201 and saved.json()["version"] == 2, saved.text
+    repeated = chief.post(versions + "/from-file", data=fields, files=files)
+    assert repeated.status_code == 200 and repeated.json() == saved.json()
+    stale = chief.post(versions + "/from-file", data=fields | {"idempotency_key": str(uuid4())},
+                      files={"file": ("Замена.xlsx", empty, MIME)})
+    assert stale.status_code == 409
+    assert [item["version"] for item in chief.get(versions).json()["items"]] == [2, 1]
+
+
 def test_delete_workbook_removes_all_versions_and_keeps_prepared_catalog(workbook_site):
     engine, app, admin, _, ids = workbook_site
     chief = admin.chief

@@ -377,8 +377,15 @@ for(const [index, file] of files.entries()) {
       await page.mouse.up();
       await expect.poll(async()=>(await editor.boundingBox())!.width).toBeLessThan(before-50);
       await editor.getByRole('button',{name:'Сбросить размеры окна'}).click();
+      await expect.poll(async()=>(await editor.boundingBox())!.width).toBeCloseTo(before,0);
+      await focal.scrollIntoViewIfNeeded();
+      await grid.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
       await focal.click({button:'right'});
-      await editor.getByRole('button',{name:'Подобрать высоту строки'}).click();
+      const menu=editor.getByRole('group',{name:'Действия с ячейкой'});
+      await expect(menu).toBeVisible();
+      await menu.getByRole('button',{name:'Подобрать высоту строки',exact:true}).click();
+      await expect(menu).toHaveCount(0);
+      await expect(editor.getByLabel('Адрес ячейки')).toHaveText(address);
       await expect(focal).toBeVisible();
     }
     await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(page.url()).origin});

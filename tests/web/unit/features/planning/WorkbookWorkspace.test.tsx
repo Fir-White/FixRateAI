@@ -21,6 +21,7 @@ vi.mock('react-data-grid/lib/styles.css',()=>({}));
 
 import { LegacyWorkbookPlanning, WorkbookOrderWorkspace, WorkbookWorkspace } from '@/features/planning/WorkbookWorkspace';
 import { PlanningPage } from '@/pages/PlanningPage';
+import { ApiError } from '@/shared/api/request';
 
 const book={book_id:'book',version:1,filename:'Два листа.xlsx',created_at:'2026-11-27T09:00:00Z',document_type:'registry'};
 const sheet={sheets:['Оборудование'],sheet:'Оборудование',latest_version:1,total:0,limit:100,
@@ -129,9 +130,10 @@ test('shows download when the sheet API fails',async()=>{
   expect(screen.getByRole('link',{name:'Скачать XLSX'})).toHaveAttribute('href','/test/original.xlsx');
 });
 
-test('waits for the server before showing the new version and retains the draft on failure',async()=>{
+test.each(['network', '408'] as const)('retains the draft and retries the same save after %s',async(failure)=>{
   let finish!: (value: unknown)=>void;
-  fakes.saveCells.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+  const error=failure==='network'?new TypeError('Failed to fetch'):new ApiError(408,'Ответ сервера не получен вовремя.');
+  fakes.saveCells.mockRejectedValueOnce(error)
     .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
   mount();
   await addDraft();
@@ -142,8 +144,9 @@ test('waits for the server before showing the new version and retains the draft 
   expect(screen.getByRole('button',{name:'Сохранить график'})).toBeDisabled();
   fireEvent.click(screen.getByRole('button',{name:'Повторить сохранение'}));
   await vi.waitFor(()=>expect(fakes.saveCells).toHaveBeenCalledTimes(2));
-  expect(fakes.saveCells.mock.calls[1][2].request_id).toBe(fakes.saveCells.mock.calls[0][2].request_id);
+  expect(fakes.saveCells.mock.calls[1]).toEqual(fakes.saveCells.mock.calls[0]);
   expect(fakes.saveCells.mock.calls[1][2].sync_schedule).toBe(false);
+  expect(select).not.toHaveBeenCalled();
   await act(async()=>finish({workbook:{...book,version:2},registry_saved:1,last_row:2}));
   expect(await screen.findByText('Файл сохранён',{exact:true})).toBeVisible();
   expect(select).toHaveBeenCalledWith('book',2,true,'Оборудование');
