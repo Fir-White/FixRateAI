@@ -57,6 +57,8 @@ def main():
     env.pop("FIXRATE_WORKBOOK_ISSUED_ORDER", None)
     env.pop("FIXRATE_COMMON_PLANNING_FIXTURE", None)
     env.pop("FIXRATE_TEST_PUBLISH", None)
+    env.pop("FIXRATE_COMMON_PLANNING_TEST_DB", None)
+    env.pop("FIXRATE_COMMON_PLANNING_TEST_PYTHON", None)
     env.pop("FIXRATE_DOCUMENTATION_CAPTURE", None)
     env.pop("FIXRATE_README_CAPTURE", None)
     if args.readme:
@@ -211,7 +213,9 @@ def main():
                     if args.workbook_order:
                         env["FIXRATE_WORKBOOK_ISSUED_ORDER"] = json.dumps(prepare_order(engine, base_url, password))
                     if args.common_planning:
-                        common_planning = prepare_common_planning(engine, base_url, password)
+                        common_planning = prepare_common_planning(
+                            engine, base_url, password, published=args.common_planning_publish,
+                        )
                         env["FIXRATE_COMMON_PLANNING_FIXTURE"] = json.dumps(common_planning)
                 finally:
                     engine.dispose()
@@ -222,15 +226,23 @@ def main():
                                FIXRATE_TEST_PASSWORD=password, FIXRATE_E2E_OUTPUT=str(output))
             if env.get("FIXRATE_CUSTOMER_XLSX_DIR"):
                 browser_env["FIXRATE_CUSTOMER_XLSX_TEST_DB"] = url
+            if args.common_planning_publish:
+                browser_env.update(FIXRATE_COMMON_PLANNING_TEST_DB=url, FIXRATE_COMMON_PLANNING_TEST_PYTHON=sys.executable)
             run("browser_e2e", command, browser_env, ROOT / "frontend")
             if common_planning:
                 from tests.fixtures.common_planning_e2e import read_common_planning_outcome
 
                 engine = make_engine(url)
                 try:
-                    outcome = read_common_planning_outcome(
-                        engine, common_planning["siteId"], published=args.common_planning_publish,
-                    )
+                    print("common_planning_postgres", flush=True)
+                    try:
+                        outcome = read_common_planning_outcome(
+                            engine, common_planning, published=args.common_planning_publish,
+                        )
+                    except Exception:
+                        results.append(dict(check="common_planning_postgres", exit_code=1))
+                        raise
+                    results.append(dict(check="common_planning_postgres", exit_code=0))
                     (output / "common-planning-postgres.json").write_text(json.dumps(outcome, indent=2) + "\n", encoding="utf-8")
                 finally:
                     engine.dispose()
