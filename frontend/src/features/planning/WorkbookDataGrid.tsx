@@ -70,10 +70,14 @@ const WorkbookPreparation=lazy(()=>import('./WorkbookPreparation').then(module=>
 
 export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, workspaceActions, scheduleIssues, issueCount=scheduleIssues.length, checkingSchedule,
   keepCalendarCurrent, scheduleUpdateFailed, scheduleOptions, reviewSettings, report, hasReport=false, finishReview, onDiscardSettings, onClose, onLatest, onSaved,
-  canPrepare, preparationYear, onPreparationApplied}: {
+  canPrepare, preparationYear, onPreparationApplied, workspaceDialogs, replacementLocked, replacementOpen=false}: {
   book: WorkbookVersion; initialSheet: string; mayEdit: boolean; onClose: () => void; onLatest: (version: number) => void;
   onSaved: (result: WorkbookCellsSaved, sheet: string) => void; kind:WorkbookType;
-  metadata:(busy:boolean)=>ReactNode; workspaceActions:(hasOrderChanges:boolean,prepare?:()=>void)=>ReactNode; scheduleIssues:ScheduleIssue[]; issueCount?:number; checkingSchedule:boolean;
+  metadata:(busy:boolean)=>ReactNode;
+  workspaceActions:(hasOrderChanges:boolean,prepare:(()=>void)|undefined,replaceAllowed:boolean)=>ReactNode;
+  workspaceDialogs?:(surface:HTMLElement,sessionExpired:boolean,requestLogin:()=>void)=>ReactNode;
+  replacementLocked?:{current:boolean};replacementOpen?:boolean;
+  scheduleIssues:ScheduleIssue[]; issueCount?:number; checkingSchedule:boolean;
   keepCalendarCurrent:boolean; scheduleUpdateFailed:boolean; scheduleOptions?:ScheduleOptions; reviewSettings?:(disabled:boolean,open?:boolean)=>ReactNode;
   report:(open:(issue:ScheduleIssue)=>void,hasOrderChanges:boolean,pending:boolean,prepare?:()=>void)=>ReactNode; onDiscardSettings:()=>void;
   hasReport?:boolean;
@@ -192,23 +196,29 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   const historical=data!=null&&data.latest_version!==book.version;
   const conflict=!unconfirmedSave&&historical&&(wasCurrent.current||saveConflict||hasUnsavedWork);
   const guard = useBlocker(({currentLocation,nextLocation,historyAction})=>{
+    if(replacementLocked?.current)return true;
     if(leaving.current||(!hasUnsavedWork&&!inFlight.current))return false;
-    if(historyAction!=='REPLACE'||currentLocation.pathname!==nextLocation.pathname||currentLocation.hash!==nextLocation.hash)return true;
+    if(currentLocation.pathname!==nextLocation.pathname||currentLocation.hash!==nextLocation.hash)return true;
     const before=new URLSearchParams(currentLocation.search),after=new URLSearchParams(nextLocation.search);
-    if(before.get('book')!==book.book_id||before.get('sheet')===after.get('sheet'))return true;
-    before.delete('sheet');
-    after.delete('sheet');
+    if(before.get('book')!==book.book_id)return true;
+    const key=before.get('compare')!==after.get('compare')?'compare':historyAction==='REPLACE'&&before.get('sheet')!==after.get('sheet')?'sheet':null;
+    if(!key)return true;
+    before.delete(key);
+    after.delete(key);
     return before.toString()!==after.toString();
   });
+  useEffect(()=>{
+    if(guard.state==='blocked'&&replacementLocked?.current)guard.reset();
+  },[guard,replacementLocked]);
   useBeforeUnload(useCallback(event => {
-    if (hasUnsavedWork || inFlight.current) {event.preventDefault();event.returnValue='';}
-  },[hasUnsavedWork]));
+    if (hasUnsavedWork || inFlight.current || replacementLocked?.current) {event.preventDefault();event.returnValue='';}
+  },[hasUnsavedWork,replacementLocked]));
 
   useEffect(()=>registerSessionRecovery(()=>{
     const focused=document.activeElement;
     const workbookInput=focused instanceof HTMLInputElement&&surface.current?.contains(focused);
     const inlineEdit=workbookInput&&focused.closest('.workbook-editor__grid');
-    if (!sessionExpired&&!hasUnsavedWork&&!inFlight.current&&!inlineEdit) return false;
+    if (!sessionExpired&&!hasUnsavedWork&&!inFlight.current&&!inlineEdit&&!replacementOpen&&!replacementLocked?.current) return false;
     // Finish the active edit while the grid still accepts its change event.
     if (workbookInput) focused.blur();
     saveSequence.current+=1;
@@ -216,7 +226,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     setSessionExpired(true);
     setSessionDialog(true);
     return true;
-  }),[registerSessionRecovery,sessionExpired,hasUnsavedWork]);
+  }),[registerSessionRecovery,sessionExpired,hasUnsavedWork,replacementOpen,replacementLocked]);
 
   useEffect(()=>{
     const element=surface.current;
@@ -239,7 +249,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   useEffect(()=>{
     if (!expanded) return;
     const handleKey=(event:KeyboardEvent)=>{
-      if(event.target instanceof HTMLElement&&event.target.closest('[aria-modal="true"]')) return;
+      if(surface.current?.querySelector('[aria-modal="true"]')) return;
       if(event.key==='Escape' && !event.defaultPrevented) {
         event.preventDefault();
         closeFullscreen();
@@ -994,7 +1004,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
       autofit(Number(column.getAttribute('aria-colindex'))-1);
     }}
     onKeyDown={event=>{
-      if(event.defaultPrevented||(event.target instanceof Element&&event.target.closest('[aria-modal="true"]')))return;
+       if(event.defaultPrevented||surface.current?.querySelector('[aria-modal="true"]'))return;
       if (event.key==='Escape'&&context) {event.stopPropagation();setContext(null);grid.current?.element?.focus();}
       if ((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='f'&&data) {
         event.preventDefault();
@@ -1018,7 +1028,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
       </div>
       <div className="workbook-editor__commands">{!expanded&&metadata(editingPaused||historical)}
         <div className="workbook-editor__actions">
-          {workspaceActions(orderChanges,openPreparation)}
+           {workspaceActions(orderChanges,openPreparation,editable&&!hasUnsavedWork&&online&&query.status==='success')}
           {canPrepare&&editable&&<WorkbookControl label="Подготовить ППР" className="workbook-editor__control--outline"
             disabled={changed||!online} aria-description={changed?'Сначала сохраните правки в книге.':undefined}
             onClick={openPreparation}>Подготовить ППР</WorkbookControl>}
@@ -1041,7 +1051,10 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
         </div>
       </div>
     </header>
-    {guard.state==='blocked'&&<Callout tone="warning">
+     {surface.current&&workspaceDialogs?.(surface.current,sessionExpired,()=>{
+       setSessionExpired(true);setSessionDialog(true);
+     })}
+     {guard.state==='blocked'&&!replacementLocked?.current&&<Callout tone="warning">
       <p>{unconfirmedSave?'Результат сохранения ещё не подтверждён.':'Правки ещё не сохранены.'}</p>
       <div className="mt-2 flex flex-wrap gap-2">
         <Button onClick={()=>guard.reset()}>Остаться в таблице</Button>

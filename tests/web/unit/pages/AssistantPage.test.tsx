@@ -13,6 +13,20 @@ const chat={conversation_id:'chat',title:'Мой диалог',agent:'assistant'
 const view:ChatView={conversation:chat,turns:[],total:0,actions:[]};
 beforeEach(()=>{mockSession.role='chief_engineer';vi.restoreAllMocks();vi.spyOn(api,'capabilities').mockResolvedValue(caps);vi.spyOn(api,'list').mockResolvedValue({items:[chat],total:1});vi.spyOn(api,'read').mockResolvedValue(view);vi.spyOn(api,'send').mockResolvedValue({turn_id:'new',status:'running'});});
 function show(path='/assistant?chat=chat'){return render(<WorkspaceStateScope.Provider value="TEST:TEST-SITE:chief_engineer"><MemoryRouter initialEntries={[path]}><AssistantPage/></MemoryRouter></WorkspaceStateScope.Provider>);}
+it('shows only a concrete local workbook link in the comparison result',async()=>{
+  const url='/planning?book=f7342bfe-a012-448e-98b0-7de884c4a192&version=2&compare=1';
+  vi.mocked(api.read).mockResolvedValue({...view,total:1,turns:[{
+    turn_id:'diff',content:'Сравни две сохранённые версии',answer:'Найдено одно отличие.',status:'completed',
+    error_code:null,created_at:'2026-11-14',model_ref:null,
+    trace:[
+      {tool:'compare_workbook_versions',status:'completed',resource:{url,title:'Сравнение версий Excel',mime:'text/html'}},
+      {tool:'compare_workbook_versions',status:'completed',resource:{url:`${url}&redirect=other`,title:'Ссылка с лишним полем',mime:'text/html'}},
+    ],
+  }]});
+  show();
+  expect(await screen.findByRole('link',{name:'Сравнение версий Excel'})).toHaveAttribute('href',url);
+  expect(screen.queryByRole('link',{name:'Ссылка с лишним полем'})).not.toBeInTheDocument();
+});
 it.each([true,false])('stages a dropped workbook without submitting (open chat: %s)',async(existing)=>{
   const user=userEvent.setup();
   const mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';

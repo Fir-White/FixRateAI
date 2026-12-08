@@ -7957,6 +7957,61 @@
       "operator": "unavailable"
     },
     {
+      "name": "workbook_version_diff",
+      "title": "Сравнить две сохранённые версии Excel. Только сводка и защищённая ссылка; без содержимого ячеек",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/diff",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.diff_versions",
+      "operation_id": "diff_versions_api_v1_maintenance_workbooks__book_id__versions__version__diff_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "base_version",
+          "limit",
+          "offset",
+          "summary_only"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookVersionDiff"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
       "name": "workbook_download",
       "title": "Скачать указанную версию книги Excel",
       "method": "GET",
@@ -8401,6 +8456,64 @@
         "201": {
           "application/json": {
             "$ref": "#/components/schemas/WorkbookVersion"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_replacement_preview",
+      "title": "Сравнить личное XLSX-вложение с актуальной версией. Только сводка; не сохраняет файл и не меняет календарь",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/from-file/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [
+        "file"
+      ],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.preview_file",
+      "operation_id": "preview_file_api_v1_maintenance_workbooks__book_id__versions_from_file_preview_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id"
+        ],
+        "query": [
+          "limit",
+          "offset",
+          "summary_only"
+        ],
+        "body": [
+          "expected_version",
+          "file"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookVersionDiff"
           }
         },
         "422": {

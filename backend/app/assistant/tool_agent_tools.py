@@ -62,6 +62,14 @@ class StoredWorkbookRow(StoredWorkbookVersion):
     reason: str = Field(min_length=1, max_length=1000)
 
 
+class CompareWorkbookVersions(StoredWorkbookVersion):
+    base_version: int = Field(ge=1, le=2_147_483_647)
+
+
+class PreviewWorkbookReplacement(StoredWorkbookVersion):
+    attachment_id: UUID
+
+
 class WorkbookLookup(Arguments):
     book_id: UUID | None = None
     offset: int = Field(default=0, ge=0, le=1_000_000)
@@ -533,6 +541,12 @@ class ToolSession:
                 'find_source_workbooks': (WorkbookLookup, 'Найти исходные XLSX или, с точным book_id, версии одной книги; только чтение.'),
                 'download_source_workbook': (StoredWorkbookVersion, 'Выдать защищённую ссылку на конкретную сохранённую версию XLSX.'),
             })
+        if 'workbook_version_diff' in self.registry:
+            self.definition['compare_workbook_versions'] = (CompareWorkbookVersions,
+                'Получить сводку и ссылку на сравнение двух сохранённых версий одной книги. Текст ячеек недоступен.')
+        if 'workbook_replacement_preview' in self.registry:
+            self.definition['preview_workbook_replacement'] = (PreviewWorkbookReplacement,
+                'Сверить XLSX текущего сообщения с актуальной версией книги. Только сводка без записи и без публикации.')
         if 'workbook_upload' in self.registry:
             self.definition.update({
                 'propose_workbook_write': (WorkbookWrite, 'Только по явной просьбе подготовить карточку. upload — новый оригинал; from_catalog — открыть оригинал сохранённого каталога; append_version — новая версия из указанного личного XLSX текущего сообщения, version — последняя сохранённая версия; prepare_catalog — черновик каталога из указанной версии. Не изменяет наряды.'),
@@ -711,6 +725,23 @@ class ToolSession:
         result = await self.backend('workbook_download', path=args.model_dump(mode='json'))
         return Observation(result, resources=(result['resource'],), final_answer='Указанная версия XLSX доступна по ссылке.')
 
+    async def compare_workbook_versions(self, args):
+        result = await self.backend('workbook_version_diff',
+            path={'book_id': str(args.book_id), 'version': args.version},
+            query={'base_version': args.base_version})
+        return Observation(result, resources=(result['resource'],))
+
+    def _xlsx_attachment(self, attachment_id):
+        file = self.files.get(attachment_id) or self.files.get(str(attachment_id))
+        if not file or file['mime_type'] != 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+            raise HTTPException(422, 'Приложите нужный файл XLSX к текущему сообщению.')
+        return {'file': str(attachment_id)}
+
+    async def preview_workbook_replacement(self, args):
+        result = await self.backend('workbook_replacement_preview', path={'book_id': str(args.book_id)},
+            body={**self._xlsx_attachment(args.attachment_id), 'expected_version': args.version})
+        return Observation(result, resources=(result['resource'],))
+
     async def _propose_change(self, name, arguments, note=''):
         if self.proposal:
             raise HTTPException(409, 'В этом ответе уже подготовлена карточка. Другие изменения запросите отдельно.')
@@ -725,10 +756,7 @@ class ToolSession:
         command = args.command
         path, body = {}, {}
         if isinstance(command, (WorkbookUpload, WorkbookVersionFromFile)):
-            file = self.files.get(command.attachment_id) or self.files.get(str(command.attachment_id))
-            if not file or file['mime_type'] != 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
-                raise HTTPException(422, 'Приложите нужный файл XLSX к текущему сообщению.')
-            body = dict(file=str(command.attachment_id))
+            body = self._xlsx_attachment(command.attachment_id)
         if isinstance(command, WorkbookUpload):
             tool = 'workbook_upload'
         elif isinstance(command, WorkbookOpenCatalog):

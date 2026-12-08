@@ -100,6 +100,57 @@ def upload(client,chat,content,name='TEST.xlsx',mime='application/vnd.openxmlfor
     assert response.status_code==201,response.text
     return response.json()
 
+@pytest.fixture
+def workbook_assistant_case(assistant_case):
+    engine, _, _, _, ids = assistant_case
+    try:
+        yield assistant_case
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text('DELETE FROM source_workbooks WHERE site_id=:site'), ids)
+
+
+def test_workbook_version_tools_return_only_metadata_to_assistant(workbook_assistant_case):
+    from app.catalog_excel import write_workbook
+
+    _, app, admin, _, _ = workbook_assistant_case
+    assert {'workbook_version_diff','workbook_replacement_preview'} <= available(app, 'chief_engineer').keys()
+    chief = admin.chief
+    chat = thread(chief)
+    sentinel = 'EXCEL-CELL-CONTENT-DO-NOT-SEND'
+    base = write_workbook({'Лист': [['Старая строка']]})
+    candidate = write_workbook({'Лист': [[sentinel]]})
+    book = chief.post(P + '/workbooks', files={'file': ('Base.xlsx', base)})
+    assert book.status_code == 201
+    book_id = book.json()['book_id']
+    versions = f'{P}/workbooks/{book_id}/versions'
+    assert 'workbook_version_diff' not in available(app, 'director')
+    assert 'workbook_replacement_preview' not in available(app, 'engineer')
+    file = upload(chief, chat, candidate)
+    arguments = dict(path=dict(book_id=book_id), query=dict(summary_only=False),
+                     body=dict(file=file['attachment_id'], expected_version=1))
+    result = rpc(chief, 'tools/call', dict(name='workbook_replacement_preview',
+                 arguments=dict(conversation_id=chat, **arguments))).json()['result']
+    assert not result['isError'], result
+    preview = json.loads(result['content'][0]['text'])
+    assert preview['total'] == 1 and preview['items'] == [] and sentinel not in json.dumps(preview)
+    assert chief.get(versions + '/2/xlsx').status_code == 404
+
+    args = dict(path=arguments['path'], body=arguments['body'] | {'idempotency_key': str(uuid4())})
+    action = proposal(chief, chat, 'workbook_version_from_file', args)
+    assert action['status'] == 'proposed'
+    assert chief.get(versions + '/2/xlsx').status_code == 404
+    assert confirm(chief, action).json()['status'] == 'succeeded'
+    assert chief.get(versions + '/2/xlsx').content == candidate
+    result = rpc(chief, 'tools/call', dict(name='workbook_version_diff', arguments={
+        'path': {'book_id': book_id, 'version': 2},
+        'query': {'base_version': 1, 'summary_only': False},
+    })).json()['result']
+    assert not result['isError'], result
+    diff = json.loads(result['content'][0]['text'])
+    assert diff['total'] == 1 and diff['items'] == [] and sentinel not in json.dumps(diff)
+    assert diff['resource']['url'] == f'/planning?book={book_id}&version=2&compare=1'
+
 def test_excel_preview_import_export_use_same_file_and_explicit_approval(assistant_case):
     from app.catalog_excel import write_workbook
     from tests.backend.test_registry_excel import book

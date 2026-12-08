@@ -187,6 +187,37 @@ export interface WorkbookOperationPreview {
 }
 interface OperationInput { reason: string; effective_from: string }
 
+type DiffText = {text:string;truncated:boolean};
+type DiffRevision = {version:number|null;sha256:string};
+export type WorkbookDiffCell = {
+  source_type:string;
+  text:DiffText|null;
+  raw:DiffText|null;
+  formula:{text:DiffText;type:string;ref:string|null;si:string|null;attributes:Record<string,string>}|null;
+  cache:{source_type:string;raw:DiffText;text:DiffText|null}|null;
+  number_format:{kind:'builtin'|'custom';value:DiffText}|null;
+};
+type DiffSheetState = 'visible'|'hidden'|'veryHidden';
+type DiffSheet = {position:number;state:DiffSheetState};
+type DiffField = 'type'|'value'|'formula'|'cache'|'number_format';
+export type WorkbookDiffItem =
+  | {kind:'date_system';before:string;after:string}
+  | {kind:'sheet';sheet:string;before:DiffSheet|null;after:DiffSheet|null}
+  | {kind:'cell';sheet:string;row:number;column:string;change:'added'|'removed'|'modified';fields:DiffField[];
+      sheet_state_before:DiffSheetState|null;sheet_state_after:DiffSheetState|null;
+      before:WorkbookDiffCell|null;after:WorkbookDiffCell|null};
+export type WorkbookDiff = {
+  book_id:string;base:DiffRevision;target:DiffRevision;same_bytes:boolean;
+  offset:number;limit:number;total:number;next_offset:number|null;items:WorkbookDiffItem[];
+};
+const diffPagination = (offset:number) => new URLSearchParams({offset:String(offset),limit:'25'});
+function replacementForm(base:number,file:File) {
+  const body=new FormData();
+  body.append('file',file);
+  body.append('expected_version',String(base));
+  return body;
+}
+
 export const workbooks = {
   schedules: (offset:number,q:string,kind:WorkbookType|'')=>{
     const params=new URLSearchParams({offset:String(offset),q});
@@ -206,6 +237,19 @@ export const workbooks = {
   list: (offset: number) => request<WorkbookPage>(`${root}?offset=${offset}`),
   details: (id: string, version: number) => request<WorkbookVersion>(ver(id,version)),
   versions: (id: string, offset: number, signal?:AbortSignal) => request<WorkbookPage>(`${versions(id)}?offset=${offset}`,{signal}),
+  diff: (id:string,version:number,base:number,offset:number,signal?:AbortSignal) => {
+    const query=diffPagination(offset);
+    query.set('base_version',String(base));
+    return request<WorkbookDiff>(`${ver(id,version)}/diff?${query}`,{signal});
+  },
+  previewReplacement: (id:string,base:number,file:File,offset:number,signal?:AbortSignal) =>
+    request<WorkbookDiff>(`${versions(id)}/from-file/preview?${diffPagination(offset)}`,
+      {method:'POST',body:replacementForm(base,file),signal},{readOnly:true}),
+  saveReplacement: (id:string,base:number,file:File,key:string) => {
+    const body=replacementForm(base,file);
+    body.append('idempotency_key',key);
+    return request<WorkbookVersion>(`${versions(id)}/from-file`,{method:'POST',body});
+  },
   download: (id: string, version: number) => `${ver(id,version)}/xlsx`,
   remove: (id:string, version:number) => request<void>(`${book(id)}?${new URLSearchParams({expected_version:String(version)})}`,{method:'DELETE'}),
   upload: async (file: File, kind?:WorkbookType) => {

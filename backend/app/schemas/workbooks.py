@@ -27,6 +27,92 @@ class WorkbookPage(BaseModel):
     total: int
 
 
+class WorkbookDiffRevision(BaseModel):
+    version: int | None
+    sha256: str
+
+
+class WorkbookDiffText(BaseModel):
+    text: str
+    truncated: bool
+
+
+class WorkbookDiffFormula(BaseModel):
+    text: WorkbookDiffText
+    type: str
+    ref: str | None
+    si: str | None
+    attributes: dict[str, str]
+
+
+class WorkbookDiffCache(BaseModel):
+    source_type: str
+    raw: WorkbookDiffText
+    text: WorkbookDiffText | None
+
+
+class WorkbookDiffNumberFormat(BaseModel):
+    kind: Literal["builtin", "custom"]
+    value: WorkbookDiffText
+
+
+class WorkbookDiffCell(BaseModel):
+    source_type: str
+    text: WorkbookDiffText | None
+    raw: WorkbookDiffText | None
+    formula: WorkbookDiffFormula | None
+    cache: WorkbookDiffCache | None
+    number_format: WorkbookDiffNumberFormat | None
+
+
+class WorkbookDiffSheet(BaseModel):
+    position: int
+    state: Literal["visible", "hidden", "veryHidden"]
+
+
+class WorkbookDiffDateSystemChange(BaseModel):
+    kind: Literal["date_system"]
+    before: Literal["1900", "1904"]
+    after: Literal["1900", "1904"]
+
+
+class WorkbookDiffSheetChange(BaseModel):
+    kind: Literal["sheet"]
+    sheet: str
+    before: WorkbookDiffSheet | None
+    after: WorkbookDiffSheet | None
+
+
+class WorkbookDiffCellChange(BaseModel):
+    kind: Literal["cell"]
+    sheet: str
+    row: int
+    column: str
+    sheet_state_before: Literal["visible", "hidden", "veryHidden"] | None
+    sheet_state_after: Literal["visible", "hidden", "veryHidden"] | None
+    change: Literal["added", "removed", "modified"]
+    fields: list[Literal["value", "type", "formula", "cache", "number_format"]]
+    before: WorkbookDiffCell | None
+    after: WorkbookDiffCell | None
+
+
+WorkbookDiffItem = Annotated[
+    WorkbookDiffDateSystemChange | WorkbookDiffSheetChange | WorkbookDiffCellChange, Field(discriminator="kind")
+]
+
+
+class WorkbookVersionDiff(BaseModel):
+    book_id: UUID
+    base: WorkbookDiffRevision
+    target: WorkbookDiffRevision
+    same_bytes: bool
+    offset: int
+    limit: int
+    total: int
+    items: list[WorkbookDiffItem]
+    next_offset: int | None
+
+
 class WorkbookTypeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     document_type: WorkbookType

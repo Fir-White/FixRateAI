@@ -1,11 +1,12 @@
 """Read and update ordinary XLSX cells without rebuilding the workbook."""
 
+import json
 import re
 from io import BytesIO
 from xml.dom.minidom import parseString
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from app.catalog_excel import MAX_FILE, NS, REL, column, read_workbook, xml
+from app.catalog_excel import MAX_FILE, NS, REL, STRING_CELL_TYPES, check_workbook_deadline, column, read_workbook, xml
 
 
 CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
@@ -17,6 +18,123 @@ def column_index(key):
     result = 0
     for char in key:
         result = result * 26 + ord(char) - 64
+    return result
+
+
+def _literal_value(cell):
+    return cell.text if cell.source_type in STRING_CELL_TYPES else cell.raw
+
+
+def _value_type(cell):
+    return "text" if cell.source_type in STRING_CELL_TYPES else cell.source_type
+
+
+def _cache_key(cache):
+    if cache is None:
+        return None
+    source_type, raw, text = cache
+    return source_type, text if source_type == "s" else raw
+
+
+def _changed_fields(before, after):
+    fields = []
+    if _literal_value(before) != _literal_value(after):
+        fields.append("value")
+    typed_by_cache = (before.formula is not None and after.formula is not None
+                      and (before.cache is not None or after.cache is not None))
+    if not typed_by_cache and _value_type(before) != _value_type(after):
+        fields.append("type")
+    if before.formula != after.formula:
+        fields.append("formula")
+    if _cache_key(before.cache) != _cache_key(after.cache):
+        fields.append("cache")
+    if before.number_format != after.number_format:
+        fields.append("number_format")
+    return fields
+
+
+def _diff_items(base, target, base_meta, target_meta, deadline):
+    if base_meta["date_system"] != target_meta["date_system"]:
+        yield dict(kind="date_system", before=base_meta["date_system"], after=target_meta["date_system"])
+    for sheet in sorted(base.keys() | target.keys()):
+        check_workbook_deadline(deadline)
+        old_sheet, new_sheet = base_meta["sheets"].get(sheet), target_meta["sheets"].get(sheet)
+        if old_sheet != new_sheet:
+            yield dict(kind="sheet", sheet=sheet, before=old_sheet, after=new_sheet)
+        old_rows, new_rows = dict(base.get(sheet, ())), dict(target.get(sheet, ()))
+        for row in sorted(old_rows.keys() | new_rows.keys()):
+            check_workbook_deadline(deadline)
+            old_cells, new_cells = old_rows.get(row, {}), new_rows.get(row, {})
+            for index, col in enumerate(sorted(old_cells.keys() | new_cells.keys(), key=lambda key: (len(key), key))):
+                if index % 1024 == 0:
+                    check_workbook_deadline(deadline)
+                old = old_cells[col]["comparison"] if col in old_cells else None
+                new = new_cells[col]["comparison"] if col in new_cells else None
+                if old == new:
+                    continue
+                fields = _changed_fields(old, new) if old is not None and new is not None else []
+                if old is not None and new is not None and not fields:
+                    continue
+                yield dict(kind="cell", sheet=sheet, row=row, column=col,
+                           sheet_state_before=old_sheet["state"] if old_sheet else None,
+                           sheet_state_after=new_sheet["state"] if new_sheet else None,
+                           change="added" if old is None else "removed" if new is None else "modified",
+                           fields=fields, before=old, after=new)
+
+
+def _diff_preview(value):
+    return None if value is None else dict(text=value[:256], truncated=len(value) > 256)
+
+
+def _diff_cell_payload(cell):
+    if cell is None:
+        return None
+    formula = cache = number_format = None
+    if cell.formula is not None:
+        text, kind, ref, index, attrs = cell.formula
+        formula = dict(text=_diff_preview(text), type=kind, ref=ref, si=index, attributes=dict(attrs))
+    if cell.cache is not None:
+        source_type, raw, text = cell.cache
+        cache = dict(source_type=source_type, raw=_diff_preview(raw), text=_diff_preview(text))
+    if cell.number_format is not None:
+        kind, value = cell.number_format
+        number_format = dict(kind=kind, value=_diff_preview(value))
+    return dict(source_type=cell.source_type, text=_diff_preview(cell.text), raw=_diff_preview(cell.raw),
+                formula=formula, cache=cache, number_format=number_format)
+
+
+def workbook_diff_page(base, target, *, same_bytes, offset, limit, summary_only, deadline, parsed_target=None):
+    check_workbook_deadline(deadline)
+    result = dict(offset=offset, limit=limit, total=0, items=[], next_offset=None)
+    if same_bytes:
+        return result
+    base_meta, target_meta = {}, {}
+    before = read_workbook(base, comparison=base_meta, deadline=deadline)
+    if parsed_target is not None:
+        after, target_meta = parsed_target
+    else:
+        after = read_workbook(target, comparison=target_meta, deadline=deadline)
+    # Reserve room for response metadata and JSON delimiters on top of the items.
+    remaining = 256 * 1024 - 1024
+    page_full = summary_only
+    for index, item in enumerate(_diff_items(before, after, base_meta, target_meta, deadline)):
+        result["total"] = index + 1
+        if page_full or index < offset:
+            continue
+        if item["kind"] == "cell":
+            item["before"] = _diff_cell_payload(item["before"])
+            item["after"] = _diff_cell_payload(item["after"])
+        size = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+        if size > remaining:
+            page_full = True
+            continue
+        result["items"].append(item)
+        remaining -= size
+        page_full = len(result["items"]) >= limit
+    check_workbook_deadline(deadline)
+    end = offset + len(result["items"])
+    if not summary_only and end < result["total"]:
+        result["next_offset"] = end
     return result
 
 

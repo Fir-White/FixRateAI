@@ -4,7 +4,7 @@ from xml.etree.ElementTree import ParseError
 from xml.etree.ElementTree import tostring
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
-from app.catalog_excel import MAX_FILE, REL, read_workbook, xml
+from app.catalog_excel import MAX_FILE, REL, check_workbook_deadline, read_workbook, xml
 
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -23,12 +23,12 @@ def workbook_filename(filename: str) -> str:
     return stem[:251] + ".xlsx"
 
 
-def validate_xlsx(content: bytes) -> dict:
+def validate_xlsx(content: bytes, *, comparison=None, deadline=None) -> dict:
     if not content or len(content) > MAX_FILE:
         raise ValueError("Размер книги должен быть от 1 байта до 5 МиБ.")
     if content.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
         raise ValueError("Сохраните незашифрованную копию книги в формате XLSX и загрузите её.")
-    sheets = read_workbook(content)
+    sheets = read_workbook(content, comparison=comparison, deadline=deadline)
     if not sheets:
         raise ValueError("В книге Excel нет листов.")
     try:
@@ -44,6 +44,8 @@ def validate_xlsx(content: bytes) -> dict:
                        element.get("Target") in ("xl/workbook.xml", "/xl/workbook.xml") for element in root):
                 raise ValueError("В архиве не найдена основная книга XLSX.")
             for member in package.namelist():
+                if deadline is not None:
+                    check_workbook_deadline(deadline)
                 lowered = member.lower()
                 if (lowered.startswith(("xl/externallinks/", "xl/querytables/", "xl/embeddings/", "xl/model/"))
                         or lowered == CONNECTIONS and member != CONNECTIONS):
@@ -61,6 +63,8 @@ def validate_xlsx(content: bytes) -> dict:
                             raise ValueError("Не удалось безопасно отключить подключения к данным.")
     except (BadZipFile, ParseError, KeyError, OSError, RuntimeError) as error:
         raise ValueError("Не удалось проверить структуру книги Excel.") from error
+    if deadline is not None:
+        check_workbook_deadline(deadline)
     return sheets
 
 

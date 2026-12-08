@@ -1,5 +1,5 @@
 import { lazy, Suspense, useDeferredValue, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError } from '@/shared/api/request';
 import { workbooks, type ScheduleCheck, type ScheduleFile, type ScheduleIssue, type ScheduleOptions, type SchedulePurpose, type SheetChoice, type ScheduleState, type WorkbookCellsSaved, type WorkbookType, type WorkbookVersion } from '@/shared/api/workbooks';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
@@ -11,6 +11,7 @@ import { Modal } from '@/shared/ui/Modal';
 import { EmptyState, ErrorState, LoadingState } from '@/shared/ui/States';
 import { formatDate, pluralize } from '@/shared/lib/format';
 import { WorkbookOrderChanges } from './WorkbookOrderChanges';
+import { WorkbookComparison, WorkbookReplacement } from './WorkbookVersionReview';
 import { ProcurementMonths } from './ProcurementMonths';
 import { WorkbookOrderTemplate } from './WorkbookOrderTemplate';
 import { WorkbookPlanningReview } from './WorkbookPlanningReview';
@@ -305,6 +306,17 @@ function OpenSchedule({book,initialSheet,timezone,siteName,mayEdit,reviewType,li
   reviewType?:WorkbookType; listPath:string; onSelect:Select; onSaved:(result:WorkbookCellsSaved,sheet:string)=>void; receipt:WorkbookCellsSaved|null;
 }) {
   const {book_id:id,version}=book;
+  const [params,setParams]=useSearchParams();
+  const location=useLocation();
+  const navigate=useNavigate();
+  const compareParam=params.get('compare')??'';
+  const candidate=/^[1-9]\d{0,9}$/.test(compareParam)?Number(compareParam):0;
+  const compare=candidate!==version&&candidate<=2_147_483_647?candidate:0;
+  const [replacing,setReplacing]=useState(false);
+  const replacementLocked=useRef(false);
+  useEffect(()=>{
+    if(compare&&replacing&&!replacementLocked.current)setReplacing(false);
+  },[compare,replacing]);
   const [kind,setKind]=useState(reviewType??book.document_type);
   const [offset,setOffset]=useState(0);
   const [draft,setDraft]=useState<ScheduleOptions>();
@@ -335,7 +347,23 @@ function OpenSchedule({book,initialSheet,timezone,siteName,mayEdit,reviewType,li
       {Array.from({length:100},(_,index)=>index+2000).map(year=><option key={year}>{year}</option>)}
     </select></label>:value?.starts_on&&value.ends_on?<span>Период · {period(value.starts_on,value.ends_on)}</span>:null}
   </div>;
-  const actions=(hasOrderChanges:boolean,prepare?:()=>void)=><>
+  function showComparison(base:number) {
+    const query=new URLSearchParams(params);
+    query.set('compare',String(base));
+    setParams(query,{preventScrollReset:true,state:{...location.state,workbookComparison:true}});
+  }
+  function closeComparison() {
+    if(location.state?.workbookComparison){navigate(-1);return;}
+    const query=new URLSearchParams(params);
+    query.delete('compare');
+    setParams(query,{replace:true,preventScrollReset:true,state:location.state});
+  }
+  function closeMenu(trigger:HTMLElement) {
+    const menu=trigger.closest('details');
+    menu?.querySelector('summary')?.focus({preventScroll:true});
+    menu?.removeAttribute('open');
+  }
+  const actions=(hasOrderChanges:boolean,prepare:undefined|(()=>void),replaceAllowed:boolean)=><>
     <Menu label={'Версия '+version} name={actionMenus} accessibleLabel={'Версия '+version+' · История версий'}>
       <strong className="schedule-more__heading">История версий</strong>
       {versions.status==='loading'&&<LoadingState/>}
@@ -344,13 +372,20 @@ function OpenSchedule({book,initialSheet,timezone,siteName,mayEdit,reviewType,li
         {versions.data.items.map(item=><li key={item.version}>
           <button type="button" disabled={item.version===version} aria-current={item.version===version?'true':undefined} onClick={()=>onSelect(id,item.version,true)}>
             {item.version===1?'Версия 1 · оригинал':'Версия '+item.version}{item.version===version?' · открыта':''}
-          </button>
+           </button>
+           {item.version!==version&&<button type="button" onClick={event=>{
+             closeMenu(event.currentTarget);showComparison(item.version);
+           }}>Сравнить с версией {item.version}</button>}
           <small><time dateTime={item.created_at}>{changedAt(item.created_at,timezone)}</time>{item.author_name?' · '+item.author_name:''}</small>
         </li>)}
       </ul><Pager offset={offset} total={versions.data.total} onChange={setOffset}/></>}
     </Menu>
-    <Menu label="Ещё" name={actionMenus}>
-      {prepare&&<button type="button" onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');prepare();}}>Подготовить ППР</button>}
+     <Menu label="Ещё" name={actionMenus}>
+       {prepare&&<button type="button" onClick={event=>{event.currentTarget.closest('details')?.removeAttribute('open');prepare();}}>Подготовить ППР</button>}
+       {mayEdit&&!reviewType&&<button type="button" disabled={!replaceAllowed} onClick={event=>{
+         if(!replaceAllowed)return;
+         closeMenu(event.currentTarget);setReplacing(true);
+       }}>Загрузить новую версию</button>}
       <a href={workbooks.download(id,version)}>Скачать XLSX</a>
       <a href={workbooks.scheduleTemplate}>Скачать шаблон ППР</a>
       {mayEdit&&value?.state==='needs_data'&&!value.recognized&&
@@ -369,7 +404,17 @@ function OpenSchedule({book,initialSheet,timezone,siteName,mayEdit,reviewType,li
   <Suspense fallback={<LoadingState/>}><WorkbookDataGrid book={book} initialSheet={initialSheet} mayEdit={mayEdit}
     canPrepare={kind==='maintenance_schedule'&&book.document_type===kind}
     preparationYear={settings.year} onPreparationApplied={()=>setPreparationRevision(value=>value+1)}
-    metadata={metadata} workspaceActions={actions} kind={kind} scheduleIssues={value?.issues??[]} issueCount={value?.issue_count}
+     metadata={metadata} workspaceActions={actions} replacementLocked={replacementLocked} replacementOpen={replacing&&!compare}
+     workspaceDialogs={(surface,sessionExpired,onSessionExpired)=>replacing&&!compare&&mayEdit&&!reviewType
+       ?<WorkbookReplacement book={book} portalTarget={surface} locked={replacementLocked} sessionExpired={sessionExpired}
+         onSessionExpired={onSessionExpired}
+         onClose={()=>setReplacing(false)} onSaved={next=>{
+           setReplacing(false);
+           if(next.version!==version)onSelect(id,next.version,true,undefined);
+         }}/>
+       :compare?<WorkbookComparison key={compare} book={book} base={compare} portalTarget={surface}
+         onClose={closeComparison}/>:null}
+     kind={kind} scheduleIssues={value?.issues??[]} issueCount={value?.issue_count}
     scheduleOptions={draft} reviewSettings={mayEdit&&value?.sheets?.length?(disabled,open)=><SheetReview check={value}
       settings={settings} kind={kind} disabled={disabled} initiallyOpen={open} choose={chooseSheet}/>:undefined}
     checkingSchedule={check.status==='loading'&&!value} scheduleUpdateFailed={value?.state==='update_failed'}

@@ -26,7 +26,11 @@ import {WorkflowStatus} from '@/features/assistant/WorkflowStatus';
 import {HistoryChatMenu} from '@/features/assistant/HistoryChatMenu';
 import '@/features/assistant/assistant.css';
 
-const safeResource=(url:string)=>/^\/api\/v1\/(maintenance\/|assistant\/attachments\/)/.test(url);
+const safeResource=(url:string)=>{
+  if(/^\/api\/v1\/(maintenance\/|assistant\/attachments\/)/.test(url))return true;
+  const workbook=/^\/planning\?book=[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}&version=([1-9]\d{0,9})(?:&compare=([1-9]\d{0,9}))?$/i.exec(url);
+  return !!workbook&&Number(workbook[1])<=2_147_483_647&&(!workbook[2]||Number(workbook[2])<=2_147_483_647);
+};
 const safePhoto=(url:string)=>/^\/api\/v1\/(?:maintenance\/photos\/[0-9a-f-]+(?:\/content)?|assistant\/attachments\/[0-9a-f-]+)$/i.test(url);
 const Timestamp=memo(function Timestamp({at,timezone}:{at:string;timezone:string}){
   const date=new Date(at);if(Number.isNaN(date.getTime()))return null;

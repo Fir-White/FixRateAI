@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 const fakes=vi.hoisted(()=>({
   details:vi.fn(),versions:vi.fn(),cells:vi.fn(),saveCells:vi.fn(),scheduleCheck:vi.fn(),schedules:vi.fn(),upload:vi.fn(),
   orderRows:vi.fn(),orderPreview:vi.fn(),orderApply:vi.fn(),fromCatalog:vi.fn(),catalogPreview:vi.fn(),catalog:vi.fn(),
+  diff:vi.fn(),previewReplacement:vi.fn(),saveReplacement:vi.fn(),
 }));
 vi.mock('@/shared/api/workbooks',()=>({workbooks:{...fakes,download:()=>'/test/original.xlsx'}}));
 vi.mock('@/shared/api/request',async importOriginal=>({
@@ -128,6 +129,111 @@ test('shows download when the sheet API fails',async()=>{
   expect(await screen.findByText('Лист временно недоступен.')).toBeVisible();
   fireEvent.click(screen.getByText('Ещё',{selector:'summary'}));
   expect(screen.getByRole('link',{name:'Скачать XLSX'})).toHaveAttribute('href','/test/original.xlsx');
+});
+
+const diffPage = {
+  base:{version:2,sha256:'base'},target:{version:1,sha256:'target'},same_bytes:false,total:1,next_offset:null,offset:0,limit:25,
+  items:[{kind:'cell',sheet:'Оборудование',row:2,column:'A',change:'modified',fields:['value'],
+    before:{text:{text:'Ранее',truncated:false}},after:{text:{text:'Теперь',truncated:false}}}],
+};
+
+test('opens a link to a comparison without discarding editor input on Back',async()=>{
+  fakes.versions.mockResolvedValue({items:[{...book,version:2},book],total:2});
+  fakes.diff.mockResolvedValue(diffPage);
+  const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>}],{
+    initialEntries:['/planning?book=book&version=1'],
+  });
+  render(<RouterProvider router={router}/>);
+  await addDraft();
+  fireEvent.click(screen.getByText('Ещё',{selector:'summary'}));
+  expect(screen.getByRole('button',{name:'Загрузить новую версию'})).toBeDisabled();
+  fireEvent.click(screen.getByText('Версия 1',{selector:'summary'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Сравнить с версией 2'}));
+  const dialog=await screen.findByRole('dialog',{name:'Сравнение версий Excel'});
+  expect(dialog).toHaveTextContent('Ранее');
+  expect(dialog).toHaveTextContent('Теперь');
+  expect(router.state.location.search).toContain('compare=2');
+  await act(()=>router.navigate(-1));
+  expect(screen.queryByRole('dialog',{name:'Сравнение версий Excel'})).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Название')).toHaveValue('Насос');
+  await act(()=>router.navigate(1));
+  expect(await screen.findByRole('dialog',{name:'Сравнение версий Excel'})).toBeVisible();
+  expect(fakes.saveCells).not.toHaveBeenCalled();
+});
+
+test('Forward opens the saved comparison instead of keeping a replacement preview',async()=>{
+  fakes.versions.mockResolvedValue({items:[book,{...book,version:2}],total:2});
+  fakes.diff.mockResolvedValue(diffPage);
+  const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>}],{
+    initialEntries:['/planning?book=book&version=1','/planning?book=book&version=1&compare=2'],initialIndex:0,
+  });
+  render(<RouterProvider router={router}/>);
+  fireEvent.click(await screen.findByText('Ещё',{selector:'summary'}));
+  const load=screen.getByRole('button',{name:'Загрузить новую версию'});
+  await vi.waitFor(()=>expect(load).toBeEnabled());
+  fireEvent.click(load);
+  expect(await screen.findByRole('dialog',{name:'Загрузить новую версию Excel'})).toBeVisible();
+  await act(()=>router.navigate(1));
+  expect(await screen.findByRole('dialog',{name:'Сравнение версий Excel'})).toBeVisible();
+  expect(screen.queryByRole('dialog',{name:'Загрузить новую версию Excel'})).not.toBeInTheDocument();
+  await act(()=>router.navigate(-1));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
+test('previews without a write and keeps the identical attempt after 408 followed by 422',async()=>{
+  const file=new File(['xlsx'],'Следующая версия.xlsx');
+  fakes.previewReplacement.mockResolvedValue({...diffPage,base:{version:1,sha256:'base'},target:{version:null,sha256:'target'}});
+  fakes.saveReplacement.mockRejectedValueOnce(new ApiError(408,'No receipt'))
+    .mockRejectedValueOnce(new ApiError(422,'Истёк бюджет проверки книги.'))
+    .mockResolvedValue({...book,version:2});
+  mount();
+  fireEvent.click(await screen.findByText('Ещё',{selector:'summary'}));
+  const load=screen.getByRole('button',{name:'Загрузить новую версию'});
+  await vi.waitFor(()=>expect(load).toBeEnabled());
+  fireEvent.click(load);
+  fireEvent.change(await screen.findByLabelText('Файл новой версии'),{target:{files:[file]}});
+  fireEvent.click(screen.getByRole('button',{name:'Проверить отличия'}));
+  await screen.findByText('Теперь',{exact:true});
+  expect(fakes.saveReplacement).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить новой версией без публикации'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent(/Ответ о сохранении не получен/);
+  expect(select).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Файл новой версии')).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'Повторить сохранение'}));
+  await vi.waitFor(()=>expect(screen.getByRole('button',{name:'Повторить сохранение'})).toBeEnabled());
+  expect(screen.getByLabelText('Файл новой версии')).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'Повторить сохранение'}));
+  await vi.waitFor(()=>expect(select).toHaveBeenCalledWith('book',2,true,undefined));
+  expect(fakes.saveReplacement.mock.calls).toHaveLength(3);
+  expect(fakes.saveReplacement.mock.calls[0]).toEqual(fakes.saveReplacement.mock.calls[1]);
+  expect(fakes.saveReplacement.mock.calls[0]).toEqual(fakes.saveReplacement.mock.calls[2]);
+  expect(fakes.saveReplacement.mock.calls[0].slice(0,3)).toEqual(['book',1,file]);
+});
+
+test('requires a new preview against an explicitly chosen base after a replacement conflict',async()=>{
+  const file=new File(['xlsx'],'Кандидат.xlsx');
+  fakes.previewReplacement.mockResolvedValueOnce({...diffPage,base:{version:1,sha256:'v1'}})
+    .mockResolvedValueOnce({...diffPage,base:{version:2,sha256:'v2'}});
+  fakes.saveReplacement.mockRejectedValueOnce(new ApiError(409,'Версия уже изменилась.'));
+  mount();
+  fireEvent.click(await screen.findByText('Ещё',{selector:'summary'}));
+  const open=screen.getByRole('button',{name:'Загрузить новую версию'});
+  await vi.waitFor(()=>expect(open).toBeEnabled());
+  fireEvent.click(open);
+  fireEvent.change(await screen.findByLabelText('Файл новой версии'),{target:{files:[file]}});
+  fireEvent.click(screen.getByRole('button',{name:'Проверить отличия'}));
+  const save='Сохранить новой версией без публикации';
+  fireEvent.click(await screen.findByRole('button',{name:save}));
+  const latest=await screen.findByRole('button',{name:'Выбрать актуальную версию'});
+  expect(screen.queryByRole('button',{name:save})).not.toBeInTheDocument();
+  fakes.versions.mockResolvedValue({items:[{...book,version:2},book],total:2});
+  fireEvent.click(latest);
+  fireEvent.click(await screen.findByRole('button',{name:'Проверить отличия'}));
+  expect(await screen.findByRole('button',{name:save})).toBeEnabled();
+  expect(fakes.previewReplacement.mock.calls.map(args=>args.slice(0,4))).toEqual([
+    ['book',1,file,0],['book',2,file,0],
+  ]);
+  expect(fakes.saveReplacement).toHaveBeenCalledTimes(1);
 });
 
 test.each(['network', '408'] as const)('retains the draft and retries the same save after %s',async(failure)=>{

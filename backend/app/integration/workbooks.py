@@ -1,4 +1,5 @@
 from hashlib import sha256
+from time import monotonic
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -8,8 +9,9 @@ from sqlalchemy import text
 
 from app.catalog_excel import MAX_FILE, write_workbook
 from app.schemas.catalog import CatalogPreview, CatalogSaved
-from app.schemas.workbooks import WorkbookPage, WorkbookType, WorkbookTypeInput, WorkbookVersion
+from app.schemas.workbooks import WorkbookPage, WorkbookType, WorkbookTypeInput, WorkbookVersion, WorkbookVersionDiff
 from app.security.permissions import permits
+from app.workbook_cells import workbook_diff_page
 from app.workbooks import XLSX_MIME, validate_xlsx, workbook_filename
 from .catalog_imports import inspect as inspect_catalog, persist_draft, preview_payload
 from .management import PREFIX, _audit, _edit, _guard
@@ -31,8 +33,8 @@ def _read_guard(v):
     _guard(v, "chief_engineer", "engineer", exact=True)
 
 
-def _not_found():
-    return HTTPException(404, "Исходная книга или версия не найдена.")
+def _not_found(*, headers=None):
+    return HTTPException(404, "Исходная книга или версия не найдена.", headers=headers)
 
 
 def read_version(v, book_id: UUID, version: int, *, include_content: bool = False) -> dict:
@@ -46,12 +48,12 @@ def read_version(v, book_id: UUID, version: int, *, include_content: bool = Fals
     return dict(found)
 
 
-def _checked(filename: str, content: bytes) -> tuple[str, dict]:
+def _checked(filename: str, content: bytes, *, comparison=None, deadline=None) -> tuple[str, dict]:
     if len(content) > MAX_FILE:
         raise HTTPException(413, "Размер книги превышает 5 МиБ.")
     try:
         name = workbook_filename(filename)
-        sheets = validate_xlsx(content)
+        sheets = validate_xlsx(content, comparison=comparison, deadline=deadline)
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
     return name, sheets
@@ -61,6 +63,20 @@ def _require_populated_workbook(sheets: dict) -> None:
     if not any(cell["value"] or cell["formula"] for rows in sheets.values()
                for _, cells in rows for cell in cells.values()):
         raise HTTPException(422, "В книге Excel нет заполненных ячеек. Добавьте данные и выберите файл снова.")
+
+
+def _version_diff(book_id, base, target, *, offset, limit, summary_only, deadline, parsed_target=None):
+    same_bytes = base["sha256"] == target["sha256"]
+    try:
+        page = workbook_diff_page(bytes(base["content"]), bytes(target["content"]), same_bytes=same_bytes,
+                                  offset=offset, limit=limit, summary_only=summary_only, deadline=deadline,
+                                  parsed_target=parsed_target)
+    except ValueError as error:
+        message = "Не удалось сравнить книги Excel." if summary_only else str(error)
+        raise HTTPException(422, message, headers=CACHE) from None
+    return dict(book_id=book_id, same_bytes=same_bytes, **page,
+                base=dict(version=base["version"], sha256=base["sha256"]),
+                target=dict(version=target["version"], sha256=target["sha256"]))
 
 
 def lock_book(v, book_id):
@@ -393,6 +409,53 @@ def register_routes(app, views):
                 raise HTTPException(409, "Тип документа уже был изменён.")
             change_type(v, book, command.document_type)
             return read_version(v, book_id, current)
+
+    @app.get(BASE + "/{book_id}/versions/{version}/diff", response_model=WorkbookVersionDiff)
+    def diff_versions(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
+                      base_version: int = Query(ge=1, le=2_147_483_647), offset: int = Query(0, ge=0, le=401_000),
+                      limit: int = Query(50, ge=1, le=100), summary_only: bool = Query(False), v=Depends(views)):
+        _read_guard(v)
+        rows = v.session.execute(text("""
+            SELECT version,sha256,content FROM source_workbook_versions
+            WHERE site_id=:site AND book_id=:book AND version IN (:base,:target)
+        """), dict(site=v.principal.site_id, book=book_id, base=base_version, target=version)).mappings()
+        versions = {row["version"]: row for row in rows}
+        if base_version not in versions or version not in versions:
+            raise _not_found(headers=CACHE)
+        response.headers.update(CACHE)
+        return _version_diff(book_id, versions[base_version], versions[version], offset=offset, limit=limit,
+                             summary_only=summary_only, deadline=monotonic() + 10)
+
+    @app.post(BASE + "/{book_id}/versions/from-file/preview", response_model=WorkbookVersionDiff)
+    def preview_file(book_id: UUID, response: Response, file: UploadFile = File(...),
+                     expected_version: int = Form(ge=1, le=2_147_483_647), offset: int = Query(0, ge=0, le=401_000),
+                     limit: int = Query(50, ge=1, le=100), summary_only: bool = Query(False), v=Depends(views)):
+        require_editor(v)
+        _guard(v, "chief_engineer", exact=True, permission="edit_source_workbook")
+        base = v.session.execute(text("""
+            SELECT latest.version AS latest_version, b.version,b.sha256,b.content
+            FROM (SELECT version FROM source_workbook_versions
+                  WHERE site_id=:site AND book_id=:book ORDER BY version DESC LIMIT 1) latest
+            LEFT JOIN source_workbook_versions b ON b.site_id=:site AND b.book_id=:book
+                AND b.version=:expected AND latest.version=:expected
+        """), dict(site=v.principal.site_id, book=book_id, expected=expected_version)).mappings().first()
+        if base is None:
+            raise _not_found(headers=CACHE)
+        if base["latest_version"] != expected_version:
+            raise HTTPException(409, "Версия книги уже изменилась. Проверьте последнюю версию.", headers=CACHE)
+        deadline = monotonic() + 10
+        content = file.file.read(MAX_FILE + 1)
+        target = dict(version=None, sha256=sha256(content).hexdigest(), content=content)
+        comparison = {} if target["sha256"] != base["sha256"] else None
+        try:
+            _, sheets = _checked(file.filename or "", content, comparison=comparison, deadline=deadline)
+            _require_populated_workbook(sheets)
+        except HTTPException as error:
+            message = "Не удалось проверить файл Excel." if summary_only and error.status_code == 422 else error.detail
+            raise HTTPException(error.status_code, message, headers=CACHE) from None
+        response.headers.update(CACHE)
+        return _version_diff(book_id, base, target, offset=offset, limit=limit, summary_only=summary_only, deadline=deadline,
+                             parsed_target=(sheets, comparison) if comparison is not None else None)
 
     @app.post(BASE + "/{book_id}/versions/from-file", status_code=201, response_model=WorkbookVersion)
     def append_file(book_id: UUID, response: Response, file: UploadFile = File(...),

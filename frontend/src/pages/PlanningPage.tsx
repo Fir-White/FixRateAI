@@ -54,7 +54,7 @@ export function PlanningPage() {
   const loadWorkbook=async(catalog:string)=>{
     const book=await workbooks.fromCatalog(catalog);
     if(openingScope.current===scope) update({mode:'workbooks',book:book.book_id,version:String(book.version),
-      catalog:null,draft:null,revision:null,stage:null,view:null,from_catalog:null,edit:null,sheet:null,upload_type:null});
+      catalog:null,draft:null,revision:null,stage:null,view:null,from_catalog:null,edit:null,sheet:null,upload_type:null,compare:null});
   };
   const openWorkbook=mayEditWorkbooks?async(catalog:string)=>{
     if(opening)return;
@@ -82,7 +82,7 @@ export function PlanningPage() {
   const editorOpen=activeMode==='workbooks'&&!!bookId;
   function advancedPath(next:'catalog'|'requirements'|'orders') {
     const query=new URLSearchParams(params);
-    for(const key of ['book','version','edit','sheet','upload_type'])query.delete(key);
+     for(const key of ['book','version','edit','sheet','upload_type','compare'])query.delete(key);
     query.set('mode',next);
     return '/planning?'+query;
   }
@@ -117,7 +117,7 @@ export function PlanningPage() {
             return;
           }
           update({mode:null,book,version:next?String(next):null,
-            from_catalog:null,edit:null,sheet:sheet||null,upload_type:uploadType??null});
+             from_catalog:null,edit:null,sheet:sheet||null,upload_type:uploadType??null,compare:null});
         }} onOpenCatalog={loadWorkbook}/>}
       {activeMode==='catalog'&&bookId&&mayEditWorkbooks&&<LegacyWorkbookPlanning id={bookId} version={version}
         onPrepared={catalog=>update({book:null,version:null,catalog,stage:'prepare',draft:null,revision:null,view:null})}/>}

@@ -360,6 +360,21 @@ def protected_result(tool_name,value):
         mime='application/json',protected=True),
         note='Код доступен только в защищённом просмотре с текущей проверкой прав; значение не передаётся модели и не сохраняется в диалоге.')
 
+WORKBOOK_DIFF_TOOLS = frozenset(('workbook_version_diff', 'workbook_replacement_preview'))
+
+
+def _workbook_diff_summary(payload, *, saved):
+    base = payload['base']
+    target = payload['target']
+    query = {'book': payload['book_id'], 'version': target['version'] if saved else base['version']}
+    if saved and target['version'] != base['version']:
+        query['compare'] = base['version']
+    return dict(base={'version': base['version']}, target={'version': target['version']},
+                total=payload['total'], same_bytes=payload['same_bytes'], items=[],
+                resource=dict(url='/planning?'+urlencode(query), mime='text/html', protected=True,
+                              title='Сравнение версий Excel' if 'compare' in query else 'Открыть сохранённую версию Excel'))
+
+
 async def invoke(app,tool,args,headers):
     # ASGI transport never opens a socket or forwards cookies to the model/provider.
     if tool.name in ('site_switch','session_logout') and COOKIE_EFFECTS.get() is None:raise HTTPException(403,'Изменение сессии требует подтверждения пользователя')
@@ -370,6 +385,8 @@ async def invoke(app,tool,args,headers):
         path=path.replace('{'+key+'}',encoded)
     if re.search(r'[{}]',path):raise HTTPException(422,'Не указан идентификатор')
     options=dict(params=args.get('query',{}),headers=headers)
+    if tool.name in WORKBOOK_DIFF_TOOLS:
+        options['params'] = dict(options['params'], summary_only=True, offset=0, limit=1)
     if multipart(app,tool):
         files={};data={}
         for key,value in args.get('body',{}).items():
@@ -394,6 +411,8 @@ async def invoke(app,tool,args,headers):
         raise HTTPException(response.status_code,detail if isinstance(detail,str) else 'Проверьте поля команды')
     # Filter secret output BEFORE any projection/text slicing or persistence.
     payload=protected_result(tool.name,payload)
+    if tool.name in WORKBOOK_DIFF_TOOLS:
+        payload = _workbook_diff_summary(payload, saved=tool.name == 'workbook_version_diff')
     if args.get('view'):
         view=args['view'];selected=payload
         for key in view['path']:
