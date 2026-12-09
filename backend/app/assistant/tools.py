@@ -91,7 +91,7 @@ TOOLS=(
  Tool('draft_read','Выбранная версия и сводка плана','GET',P+'/draft-plans/{identity}',(*PLAN,'director')),
  Tool('draft_occurrences','Страница работ выбранной версии','GET',P+'/draft-plans/{identity}/occurrences',(*PLAN,'director')),
  Tool('draft_policy','Параметры версии плана','GET',P+'/draft-plans/{identity}/policy',(*PLAN,'director')),
- Tool('draft_load','Проверить нагрузку одной версии','POST',P+'/draft-plans/{identity}/load-preview',PLAN),
+ Tool('draft_load','Проверить нагрузку одной версии','POST',P+'/draft-plans/{identity}/load-preview',(*PLAN,'director')),
  Tool('draft_policy_edit','Изменить параметры новой версией','POST',P+'/draft-plans/{identity}/policy',EDIT,'write',before='draft_read'),
  Tool('draft_place','Разместить или закрепить сегмент','POST',P+'/draft-plans/{identity}/placements',EDIT,'write',before='draft_read'),
  Tool('draft_undo_preview','Возможность отмены собственного изменения','GET',P+'/draft-plans/{identity}/undo',EDIT),

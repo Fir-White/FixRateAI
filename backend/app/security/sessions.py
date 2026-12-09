@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -31,6 +32,9 @@ def role_is_enabled(role: str) -> bool:
 
 
 COOKIE = "fixrate_session"
+_LOAD_PREVIEW_PATH = re.compile(
+    r"/api/v1/maintenance/draft-plans/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/load-preview"
+)
 
 
 def digest(value: str) -> str:
@@ -101,7 +105,10 @@ def authenticate(request: Request, session, *, lock: bool = False) -> Principal:
     chat_prefix='/api/v1/assistant/conversations/'
     private_chat_mutation=(request.method in ('PATCH','DELETE') and request.url.path.startswith(chat_prefix)
                            and bool(request.url.path[len(chat_prefix):]) and '/' not in request.url.path[len(chat_prefix):])
-    if SQL_ROLES[row["role"]] == "director" and not private_chat_mutation and request.method not in ("GET", "HEAD", "OPTIONS") and not (((request.method == "PATCH" and request.url.path == "/api/v1/maintenance/users/me/email") or (request.method == "POST" and request.url.path == "/api/v1/maintenance/users/me/password")) or request.url.path in ("/api/v1/auth/logout", "/api/v1/auth/site", "/api/v1/maintenance/notifications/read-all", "/api/v1/maintenance/notifications/clear") or (request.method == 'POST' and request.url.path.startswith('/api/v1/assistant/')) or (request.url.path.startswith("/api/v1/maintenance/notifications/") and request.url.path.endswith(("/read", "/delete")))):
+    # This existing POST computes a read-only projection. CSRF below and the
+    # handler's role/site/version checks remain mandatory; writes stay denied.
+    read_plan_projection=request.method=="POST" and _LOAD_PREVIEW_PATH.fullmatch(request.url.path) is not None
+    if SQL_ROLES[row["role"]] == "director" and not private_chat_mutation and not read_plan_projection and request.method not in ("GET", "HEAD", "OPTIONS") and not (((request.method == "PATCH" and request.url.path == "/api/v1/maintenance/users/me/email") or (request.method == "POST" and request.url.path == "/api/v1/maintenance/users/me/password")) or request.url.path in ("/api/v1/auth/logout", "/api/v1/auth/site", "/api/v1/maintenance/notifications/read-all", "/api/v1/maintenance/notifications/clear") or (request.method == 'POST' and request.url.path.startswith('/api/v1/assistant/')) or (request.url.path.startswith("/api/v1/maintenance/notifications/") and request.url.path.endswith(("/read", "/delete")))):
         raise HTTPException(403, "Руководитель имеет доступ только для чтения")
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         csrf = request.headers.get("x-csrf-token", "")

@@ -21,6 +21,12 @@
 | Excel End-to-End · G | `g-five-books`: 5/5 исторических копий. QA сверил оракулы и артефакты. Полный Vitest: 751 PASS/10 FAIL, девять совпадают с полным baseline, `director` прошёл диагностически с 12 с, но не с 5 с. Приёмка реального комплекта и общей импортированной редакции остаётся открытой. |
 | Excel End-to-End · G, маршрут ГИ | `g-chief-ui-dates`: полный UI-маршрут 1440×900 и SQL PASS. Два неизменных оригинала, три версии книг, две связи на одно обязательство. До выпуска ноль записей; после потери квитанции и повтора — один наряд, два назначения. Дата, срок и интервал наряда сверены. Смежный повтор без выпуска: 2 PASS (1440/390). Независимое ревью сняло замечания. |
 
+## Чтение нагрузки руководителем · синтетический срез
+
+Browser scout обнаружил прежний403: director включён в READ_ROLES обработчика `load-preview`, но общий POST-ban запрещал чтение раньше. Product analyst/reviewer подтвердили узкое исправление чтения без новых mutation grants/Q07. RED `spec11-director-load-red` — **6 FAIL/9,76 с**; после exact POST+canonicalUUID fullmatch и director только у read-инструмента `draft_load`, manifest256 синхронизирован. Lead `spec11-director-load-green` — **186 PASS/51,57 с**,7 модулей, все23 исполняемых checks exit0. Полные строки14 таблиц unchanged при повторных/параллельных HTTP и MCP, legacy/mvp × daily/shift; CSRF403, foreign404, executor403, запись403, revoked/disabled401. Статический повтор reviewer без новых блокеров; runtime-независимая приёмка пока ожидается. ERP natural-dialogue exposure `draft_load` остаётся прежним unavailable; MCP не доказывает этот путь.
+
+Независимый backend QA `ses_da560faeaffePFqLmqYtJzrSHV` завершён: **186 PASS/51,83 с**, весь wrapper72,97 с/exit0;25 итоговых записей,23 subprocess exit0. Lead прочитал первичный pytest/results/execution, сверил5 SHA с текущими. Для UI boundary lead создал доступные workspace-копии9 baseline-файлов и unified delta в `reports/excel-end-to-end/spec11-shift-ui-boundary`, все исходные SHA manifest совпали; рабочие файлы не перезаписывались.
+
 ## Точка возобновления
 
 1. Сверить ветку, diff и [решения](DECISIONS.md). Ведущий не редактировал появившийся извне diff `opencode.jsonc`, он не относится к Excel. Изолированное дерево `excel-e2e-baseline-check-20261208` на `513c148` сохранено для повторов. Сведения о чужих сессиях не получены.
