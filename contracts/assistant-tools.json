@@ -4384,6 +4384,168 @@
       "operator": "unavailable"
     },
     {
+      "name": "procurement_read",
+      "title": "Подтверждённая потребность одной точной версии плана; неизвестные цены не являются нулём",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/{draft_id}/versions/{plan_revision}",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.read_sheet",
+      "operation_id": "read_sheet_api_v1_maintenance_procurement__draft_id__versions__plan_revision__get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "draft_id",
+          "plan_revision"
+        ],
+        "query": [
+          "limit",
+          "month",
+          "offset",
+          "view"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "procurement_history",
+      "title": "История подтверждений одной уникальной позиции ведомости",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/{draft_id}/versions/{plan_revision}/history",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.history",
+      "operation_id": "history_api_v1_maintenance_procurement__draft_id__versions__plan_revision__history_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "draft_id",
+          "plan_revision"
+        ],
+        "query": [
+          "limit",
+          "offset",
+          "source_key"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "procurement_line_save",
+      "title": "Подтвердить абсолютное количество, ручную цену и срок одной позиции ведомости версии плана",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/procurement/{draft_id}/versions/{plan_revision}/lines",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.upsert_line",
+      "operation_id": "upsert_line_api_v1_maintenance_procurement__draft_id__versions__plan_revision__lines_put",
+      "argument_fields": {
+        "path": [
+          "draft_id",
+          "plan_revision"
+        ],
+        "query": [],
+        "body": [
+          "active",
+          "expected_sheet_revision",
+          "idempotency_key",
+          "item_code",
+          "lead_time_months",
+          "modification",
+          "name",
+          "needed_on",
+          "price_basis",
+          "price_on",
+          "purchase_day",
+          "quantity",
+          "quantity_basis",
+          "source",
+          "unit",
+          "unit_price"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
       "name": "source_xlsx_preview",
       "title": "Проверить согласованный исходный XLSX без записи",
       "method": "POST",

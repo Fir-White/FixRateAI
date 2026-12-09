@@ -15,11 +15,16 @@ GATES = {
     "prepare_catalog": ("chief_engineer", "admin"),
     "edit_source_workbook": ("chief_engineer",),
     "confirm_task_instructions": ("chief_engineer",),
+    "procurement_read": ("chief_engineer", "director"),
+    "confirm_procurement": ("chief_engineer",),
     "site_access": ("chief_engineer", "admin"),
     "approve_exception": ("chief_engineer",),
 }
 
 TOOL_PERMISSIONS = {
+    "procurement_read": "procurement_read",
+    "procurement_history": "procurement_read",
+    "procurement_line_save": "confirm_procurement",
     **dict.fromkeys(("order_table_read", "order_table_bindings", "order_table_preview",
                      "order_table_apply", "order_table_export"), "order_table"),
     "report_review": "review_report",
@@ -55,7 +60,7 @@ def permission_profile():
 
 def has_role(role, roles, *, exact=False, permission=None):
     """Keep compatibility by default; grant MVP extras only by explicit gate."""
-    if permission in ("edit_source_workbook", "confirm_task_instructions"):
+    if permission in ("edit_source_workbook", "confirm_task_instructions", "procurement_read", "confirm_procurement"):
         return role in GATES[permission]
     if permission_profile() == "mvp" and role in ENGINEERING_ROLES:
         if permission is not None:

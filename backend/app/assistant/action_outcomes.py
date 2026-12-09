@@ -18,7 +18,7 @@ from sqlalchemy import text
 
 EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
-SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'catalog_decision', 'instruction_generate',
+SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'procurement_line_save', 'catalog_decision', 'instruction_generate',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
                                   'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
                                   'workbook_row_links_save','workbook_norm_decide'}
@@ -312,6 +312,41 @@ def _component_postcondition(arguments, receipt, before, after):
     return result('confirmed' if all(checks) else 'failed','postcondition_verified' if all(checks) else 'postcondition_mismatch',checks)
 
 
+def _procurement_postcondition(arguments,receipt,before,after):
+    from app.schemas.procurement import ProcurementLineCommand
+    from app.integration.procurement_estimate import source_key
+    def result(status,reason,checks=()):
+        return _outcome(status,reason,before,receipt,after,checks)
+    try:
+        command=ProcurementLineCommand.model_validate(arguments['body'])
+    except (ValidationError,KeyError,TypeError):
+        return result('unverified','invalid_demand_command')
+    path=arguments.get('path',{})
+    sheet=after.get('sheet')
+    rows=after.get('items')
+    line=receipt.get('line')
+    if not isinstance(sheet,dict) or not isinstance(line,dict) or not isinstance(rows,list) or not rows or not isinstance(rows[0],dict):
+        return result('unverified','demand_readback_missing')
+    current=rows[0]
+    revision=command.expected_sheet_revision+1
+    identity=_uuid(receipt.get('sheet_id'))
+    if not identity or not _uuid(path.get('draft_id')) or any(row.get('draft_id')!=path['draft_id'] or
+        row.get('plan_revision')!=path.get('plan_revision') for row in (sheet,receipt)):
+        return result('unverified','demand_context_mismatch')
+    if receipt.get('sheet_revision')!=revision or sheet.get('revision')!=revision:
+        return result('unverified','demand_readback_revision_changed')
+    expected=command.model_dump(mode='json',exclude={'expected_sheet_revision','idempotency_key'})
+    expected.update(quantity=f'{command.quantity:.3f}',unit_price=f'{command.unit_price:.2f}' if command.unit_price is not None else None,
+        source_key=source_key(command),sheet_id=identity,sheet_revision=revision)
+    if after.get('source_key')!=expected['source_key'] or sheet.get('sheet_id')!=identity or after.get('offset')!=0:
+        return result('unverified','demand_selector_mismatch')
+    if any(not expected.keys()<=row.keys() for row in (line,current)):
+        return result('unverified','demand_readback_fields_missing')
+    checks=[all(row[key]==value for key,value in expected.items()) for row in (line,current)]
+    checks.extend((line==current,bool(_uuid(line.get('line_version_id'))),_revision(line.get('line_revision')) is not None))
+    return result('confirmed' if all(checks) else 'failed','postcondition_verified' if all(checks) else 'postcondition_mismatch',checks)
+
+
 def verify_postcondition(tool_name, arguments, receipt, before=None, after=None):
     """Verify known operation semantics from validated server data, never text.
 
@@ -332,6 +367,8 @@ def verify_postcondition(tool_name, arguments, receipt, before=None, after=None)
         return _staff_postcondition(arguments, receipt, before, after)
     if tool_name == 'component_edit':
         return _component_postcondition(arguments,receipt,before,after)
+    if tool_name == 'procurement_line_save':
+        return _procurement_postcondition(arguments,receipt,before,after)
     body = arguments['body']
     if tool_name in ('started_instruction_propose', 'started_instruction_confirm'):
         proposing = tool_name == 'started_instruction_propose'
@@ -501,6 +538,13 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
     # rechecks it. A tool descriptor does not confer authorization.
     from .tools import TOOLS
     try:
+        if tool.name == 'procurement_line_save':
+            value=_unwrap(receipt) or {}
+            read=next(item for item in TOOLS if item.name=='procurement_history')
+            after=await invoke(app,read,validate_arguments(app,read,{
+                'path':arguments['path'],'query':{'source_key':value['line']['source_key'],'offset':0,'limit':1},
+            }),headers)
+            return verify_postcondition(tool.name,arguments,receipt,before,after)
         if tool.name == 'workbook_norm_decide':
             value = _unwrap(receipt) or {}
             body = arguments['body']

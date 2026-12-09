@@ -7,6 +7,9 @@ def extra_tools(T,P,ALL,PLAN,EDIT,OPERATE):
     BOOK=P+'/workbooks';VERSIONS=BOOK+'/{book_id}/versions';VERSION=VERSIONS+'/{version}'
     INSTR=P+'/technical-instructions';INSTR_REVS=INSTR+'/{document_id}/revisions';INSTR_REV=INSTR_REVS+'/{revision}'
     return (
+      T('procurement_read','Подтверждённая потребность одной точной версии плана; неизвестные цены не являются нулём','GET',P+'/procurement/{draft_id}/versions/{plan_revision}',('chief_engineer','director')),
+      T('procurement_history','История подтверждений одной уникальной позиции ведомости','GET',P+'/procurement/{draft_id}/versions/{plan_revision}/history',('chief_engineer','director')),
+      T('procurement_line_save','Подтвердить абсолютное количество, ручную цену и срок одной позиции ведомости версии плана','PUT',P+'/procurement/{draft_id}/versions/{plan_revision}/lines',CHIEF,'write'),
       T('source_xlsx_preview','Проверить согласованный исходный XLSX без записи','POST',P+'/source/xlsx/preview',CAT),
       T('source_xlsx_import','Атомарно импортировать согласованный исходный XLSX','POST',P+'/source/xlsx/import',CHIEF,'write'),
       T('source_xlsx_export','Выгрузить сохранённый исходный XLSX','GET',P+'/source/xlsx/export',CAT),

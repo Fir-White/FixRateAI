@@ -12,13 +12,14 @@ BEGIN
         'assistant_graph_threads','work_consumptions','source_workbooks','source_workbook_versions','source_workbook_editor_sessions',
         'technical_instruction_documents','technical_instruction_revisions','technical_instruction_operations',
         'technical_instruction_search','source_workbook_equipment','source_workbook_schedule_rows','source_workbook_preparations',
-        'source_workbook_row_links','source_workbook_norm_reviews','component_resource_commands'
+        'source_workbook_row_links','source_workbook_norm_reviews','component_resource_commands',
+        'procurement_sheets','procurement_line_versions','procurement_command_receipts'
     ]) name WHERE NOT EXISTS (
         SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('public.'||name) AND c.contype='p');
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime table/primary key: %',missing; END IF;
     SELECT count(*) INTO amount FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
         WHERE n.nspname='public' AND c.contype='p' AND c.conrelid<>coalesce(to_regclass('public.fixrate_schema_migrations'),0::oid);
-    IF amount<>77 THEN RAISE EXCEPTION 'Expected 77 application primary keys, found %',amount; END IF;
+    IF amount<>80 THEN RAISE EXCEPTION 'Expected 80 application primary keys, found %',amount; END IF;
     SELECT string_agg(expected.rel||'.'||expected.col,', ') INTO missing FROM (VALUES
         ('schedule_entries','source_date'),('work_orders','overdue_since_at'),('work_reports','execution_context'),('work_readings','phase'),('evidence_files','verification_context'),('equipment','revision'),('work_orders','revision'),('work_orders','planned_end_at'),
         ('work_reports','checklist_snapshot'),('acceptance_reviews','decision_context'),
@@ -41,6 +42,8 @@ BEGIN
          ('source_workbook_norm_reviews','link_revision'),('source_workbook_norm_reviews','reviewed_candidate'),
          ('equipment_components','calendar_resource'),('component_resource_commands','request_sha256'),
          ('component_resource_commands','response_snapshot'),('component_resource_commands','actor_user_id'),
+         ('procurement_sheets','plan_revision'),('procurement_line_versions','source_key'),
+         ('procurement_line_versions','source_snapshot'),('procurement_command_receipts','request_sha256'),
         ('source_workbook_editor_sessions','snapshot_sha256'),
         ('technical_instruction_revisions','original_content'),('technical_instruction_revisions','approved_by'),
         ('technical_instruction_operations','operation_id'),('technical_instruction_search','search_vector')
@@ -67,6 +70,15 @@ BEGIN
         AND c.conname='component_calendar_resource_valid'
         AND c.conrelid=to_regclass('public.equipment_components'))
         THEN RAISE EXCEPTION 'Calendar resource policy constraint must validate existing rows'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND cardinality(c.conkey)=3
+        AND c.conrelid=to_regclass('public.procurement_sheets') AND c.confrelid=to_regclass('public.planning_draft_versions'))
+        THEN RAISE EXCEPTION 'Demand must refer to one exact site/plan/version'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='u' AND cardinality(c.conkey)=4
+        AND c.conrelid=to_regclass('public.procurement_line_versions'))
+        THEN RAISE EXCEPTION 'Demand source history must be unique within the sheet'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='p' AND cardinality(c.conkey)=4
+        AND c.conrelid=to_regclass('public.procurement_command_receipts'))
+        THEN RAISE EXCEPTION 'Demand receipt must be scoped to site/actor/sheet/key'; END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND c.confdeltype='c'
         AND c.conrelid=to_regclass('public.technical_instruction_search')

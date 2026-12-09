@@ -1102,6 +1102,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     from app.integration.management import register_routes
     register_routes(app,views,db)
     from app.integration.registry import register_routes as register_registry
+    from app.integration.procurement import register_routes as register_procurement
+    register_procurement(app,views)
     register_registry(app, views, storage, runtime_settings)
     from app.integration.registry_excel import register_routes as register_registry_excel
     register_registry_excel(app, views)
