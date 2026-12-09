@@ -58,6 +58,20 @@
 
 - [x] Внутреннее измерение: lead30 PASS и независимый QA30 PASS, по0,24 с; reviewer P1/P2 не нашёл. Публичная политика ещё не принимает сменный режим.
 
+Внутренний стык capture: `schemas/draft_resources.py` задаёт приватные `ActualShiftFact` и `DraftWorker`; `shifts.collect_actual_shifts(..., site_id, worker_id, employed_from, employed_until)` переиспользует прежнее разворачивание, сохраняет полные пересекающие горизонт смены, исключает чужие источники, объединяет только точные дубликаты, маркирует неоднозначность/эффективный clip как неполноту. `resources(..., capture_actual_shifts=False)` в default-ветви по-прежнему возвращает ровно `Worker`; только opt-in получает расширение и пакетный диапазон bookings по полным сменам с индивидуальным последующим фильтром. Slots/equipment и публичные API пока не меняются. RED PostgreSQL —5 FAIL из-за отсутствия opt-in; lead pure51 PASS, независимый PG **111 PASS/40,92 с**, SHA5 unchanged. Подтверждены независимый прежний JSON/digest, полный booking соседнего месяца, отсутствие иностранных сменных источников, неизвестность отдельно от нуля, SQL-снимки9 таблиц и постоянное число SELECT.
+
+#### 1а. Общий внутренний ledger · проект lead по профильной проверке
+
+Владение — lead; только новые `backend/app/scheduling/shift_ledger.py` и `tests/backend/test_shift_ledger.py`. Python/Decimal/UTC, без новых зависимостей. Это чистый расчёт, не публичный режим. Физическая доступность/квалификации/полнота бригады остаются у существующего валидатора; отсутствие источника — не доказанная невозможность.
+
+- [ ] RED `test_shift_ledger.py`: `build_shift_ledger(workers, *, site_id, accounted_minutes, planned_minutes, booking_charge_rule)` и `evaluate_shift_ledger(ledger, placements_by_worker)` ещё отсутствуют. Проверить явность параметров даже при пустом workers; дубликат worker ID — ошибка.
+- [ ] Build возвращает канонические записи `(worker, UTC-start, UTC-end)`, source IDs, исходное измерение без candidates, `floor(remaining)` либо `None`. Все измерения только через `measure_shift_budget`, приватные копии bookings/интервалов, без новых digest/API.
+- [ ] Проверки достоверности: legacy missing → needs_input; известный ноль →0 смен; incomplete/partial/overlap/source/booking/workload → неизвестный фонд всему работнику; другой объект/неактивность не получают расходуемый фонд. Точные дубликаты — один фонд с union источников. Неизвестная физическая доступность не искажает арифметику, но и не доказывает размещаемость.
+- [ ] Evaluate передаёт все интервалы работника kernel каждой смены. Смежные смены делят расход4ч+4ч без изменения ID. Геометрия отдельно выявляет непокрытый час; при неизвестности возвращает coverage_unknown. Не union candidates: одинаковые интервалы расходуются дважды. Бригада — один интервал каждому фактическому worker; недостающий worker ID диагностируется, состав повторно не изобретается.
+- [ ] Независимые литералы: 86400/79200/52800/26400; 840→50400/остаток2400, 900→54000/избыток1200; 879/880/881; предыдущий booking1800 +25200 →остаток25800; completed также расходует1800; union bookings10800, два одинаковых candidates7200. Невалидный фонд короткой смены неизвестен, не пропорция.
+- [ ] CP-стык: неизменная базовая capacity `floor` и `ceil` точной суммы частей одного выбора; existing0,25с/остаток59,75с →capacity59, candidate59,5с →coefficient60 и quantization_loss. Не выдавать infeasible точной задачи при потере точности.
+- [ ] GREEN pure `test_shift_ledger.py test_shift_budget.py test_actual_shift_facts.py test_shifts.py`, независимые QA/reviewer, сверка текущих SHA, адресный локальный коммит. Только потом атомарное включение public policy/checked/validator/Problem: `team_for`, `baseline.fits`, обычные и frozen CP-terms, знаменатели ratios. Новая ветвь не оставляет дневной фонд вторым жёстким ограничением.
+
 ### 2. Один месяц, состав и происхождение
 
 - [ ] Проверить DEMO-02/03/04/06 на независимых фикстурах, используя существующие `workbook_source_links`, `workbook_norm_review`, `requirements` и `portfolio_plans`.

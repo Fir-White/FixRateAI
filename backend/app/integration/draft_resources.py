@@ -6,11 +6,12 @@ contain only the current site's people, never foreign client/task metadata.
 from collections import defaultdict
 from datetime import datetime,time,timedelta,timezone
 from uuid import UUID
+from zoneinfo import ZoneInfo
 import json
 from fastapi import HTTPException
 from sqlalchemy import text
 from app.assignment.schemas import Worker
-from app.scheduling.shifts import expand_shift,employment_availability
+from app.scheduling.shifts import expand_shift,employment_availability,collect_actual_shifts
 
 
 def _job_interval(row,now):
@@ -28,7 +29,7 @@ def _job_interval(row,now):
     return start,end,not completed and row['assignment_status']!='finished',complete
 
 
-def resources(v,start,end,now,asset_ids=(),*,exclude_order_ids=()):
+def resources(v,start,end,now,asset_ids=(),*,exclude_order_ids=(),capture_actual_shifts=False):
     site=v.one('sites',site_id=v.principal.site_id)
     params=dict(site=site.site_id,exclude=list(exclude_order_ids))
     members=v.session.execute(text('''SELECT m.user_id,m.is_active AS membership_active,m.employed_from,m.employed_until,
@@ -48,6 +49,32 @@ def resources(v,start,end,now,asset_ids=(),*,exclude_order_ids=()):
             WHERE r.user_id=ANY(CAST(:ids AS uuid[])) AND r.is_active AND (r.site_id=:site OR r.status='unavailable') LIMIT 100001'''),params).mappings().all()
         skills=v.session.execute(text('''SELECT r.user_id,r.skill_id,r.verified_at,r.valid_until,s.validity_required
             FROM user_skills r JOIN skills s USING(skill_id) WHERE r.site_id=:site AND r.user_id=ANY(CAST(:ids AS uuid[]))'''),params).mappings().all()
+        booking_bounds={}
+        booking_params=params
+        if capture_actual_shifts:
+            if any(len(rows)>100000 for rows in (slots,shifts)):
+                raise HTTPException(422,'Слишком много интервалов ресурсов: сократите расчёт')
+            by_worker=defaultdict(list)
+            for row in shifts:
+                if row['site_id']==site.site_id:
+                    by_worker[row['user_id']].append(row)
+            begin,finish=start.astimezone(timezone.utc),end.astimezone(timezone.utc)
+            fact_count=0
+            for member in members:
+                identity=member['user_id']
+                facts,complete=collect_actual_shifts(
+                    by_worker[identity],start,end,site.timezone,site_id=site.site_id,worker_id=identity,
+                    employed_from=member['employed_from'],employed_until=member['employed_until'])
+                fact_count+=len(facts)
+                if fact_count>100000:
+                    raise HTTPException(422,'Слишком много фактических смен: сократите расчёт')
+                workers[identity]['actual_shifts']=[fact.model_dump(mode='json') for fact in facts]
+                workers[identity]['actual_shift_data_complete']=complete
+                booking_bounds[identity]=(
+                    min([begin,*[fact.start_at for fact in facts]]),
+                    max([finish,*[fact.end_at for fact in facts]]))
+            booking_params=dict(params,starts=min(left for left,_ in booking_bounds.values()),
+                                ends=max(right for _,right in booking_bounds.values()))
         bookings=v.session.execute(text('''SELECT a.user_id,a.status AS assignment_status,a.start_at,a.end_at,
             o.work_order_id,o.status AS order_status,o.started_at,o.completed_at,o.planned_start_at,o.operation_snapshot
             FROM work_assignments a JOIN work_orders o USING(work_order_id)
@@ -57,7 +84,7 @@ def resources(v,start,end,now,asset_ids=(),*,exclude_order_ids=()):
             AND ((o.status IN ('completed','in_review') AND o.started_at IS NOT NULL AND o.completed_at IS NOT NULL AND o.started_at<:ends AND o.completed_at>:starts)
               OR (NOT (o.status IN ('completed','in_review') AND o.started_at IS NOT NULL AND o.completed_at IS NOT NULL)
                 AND (o.status='in_progress' OR a.start_at IS NULL OR a.end_at IS NULL OR (a.start_at<:ends AND a.end_at>:starts))))
-            LIMIT 100001'''),params).mappings().all()
+            LIMIT 100001'''),booking_params).mappings().all()
         if any(len(rows)>100000 for rows in (slots,shifts,bookings)):
             raise HTTPException(422,'Слишком много интервалов ресурсов: сократите расчёт')
         for row in slots:
@@ -67,7 +94,14 @@ def resources(v,start,end,now,asset_ids=(),*,exclude_order_ids=()):
         for row in shifts:
             w=workers[row['user_id']]
             if row['site_id']==site.site_id: w['availability_data_complete']=True
-            intervals,diagnostics=expand_shift(dict(row),start.date(),end.date(),row['timezone'])
+            try:
+                shift_start=start.astimezone(ZoneInfo(row['timezone'])).date() if capture_actual_shifts else start.date()
+                shift_end=end.astimezone(ZoneInfo(row['timezone'])).date() if capture_actual_shifts else end.date()
+                intervals,diagnostics=expand_shift(dict(row),shift_start,shift_end,row['timezone'])
+            except (ValueError,KeyError,TypeError):
+                if not capture_actual_shifts:
+                    raise
+                intervals,diagnostics=[],[dict(code='SHIFT_RULE_UNRESOLVED')]
             if diagnostics: shift_problems.add(row['user_id'])
             w['availability'].extend(intervals)
         for identity in shift_problems: workers[identity]['availability_data_complete']=False
@@ -77,17 +111,22 @@ def resources(v,start,end,now,asset_ids=(),*,exclude_order_ids=()):
         for row in skills: workers[row['user_id']]['qualifications'].append({k:row[k] for k in ('skill_id','verified_at','valid_until','validity_required')})
         for row in bookings:
             w=workers[row['user_id']];left,right,blocks,complete=_job_interval(row,now)
+            booking_start,booking_end=booking_bounds[row['user_id']] if capture_actual_shifts else (start,end)
             if not complete:
-                if left is None or left<end:
+                if left is None or left<booking_end:
                     w['booking_data_complete' if blocks else 'workload_data_complete']=False
             if left and right:
                 if right<=left: w['workload_data_complete']=False
-                elif right>start and left<end:
+                elif right>booking_start and left<booking_end:
                     w['bookings'].append(dict(task_id=row['work_order_id'],start_at=left,end_at=right,blocks_time=blocks))
-    if sum(len(w['availability'])+len(w['bookings']) for w in workers.values())>100000:
+    if sum(len(w['availability'])+len(w['bookings'])+len(w.get('actual_shifts',[])) for w in workers.values())>100000:
         raise HTTPException(422,'Слишком много развёрнутых смен: сократите расчёт')
     equipment,unknown=equipment_reservations(v,start,end,now,asset_ids,exclude_order_ids=exclude_order_ids)
-    parsed=[Worker.model_validate_json(json.dumps(w,default=str)) for w in workers.values()]
+    worker_type=Worker
+    if capture_actual_shifts:
+        from app.schemas.draft_resources import DraftWorker
+        worker_type=DraftWorker
+    parsed=[worker_type.model_validate_json(json.dumps(w,default=str)) for w in workers.values()]
     return parsed,equipment,unknown
 
 

@@ -60,3 +60,73 @@ def employment_availability(intervals, employed_from, employed_until, timezone_n
         if right>left:
             result.append(dict(row,start_at=left,end_at=right))
     return result
+
+
+def collect_actual_shifts(rules, start_at, end_at, timezone_name, *, site_id, worker_id, employed_from=None, employed_until=None):
+    """Collect full, attributed shift facts; availability slots prove no shift.
+
+    This is opt-in private metadata, not a budget or a replacement for the
+    existing availability expansion. Partial/ambiguous facts remain incomplete.
+    """
+    from uuid import UUID
+    from app.schemas.draft_resources import ActualShiftFact
+
+    if start_at.utcoffset() is None or end_at.utcoffset() is None:
+        raise ValueError("Actual shift horizon requires aware timestamps")
+    start, end = start_at.astimezone(timezone.utc), end_at.astimezone(timezone.utc)
+    if end <= start:
+        raise ValueError("Actual shift horizon must have positive duration")
+    tz = ZoneInfo(timezone_name)
+    selected = [dict(rule) for rule in rules if rule.get("is_active") and rule.get("status") == "available"
+                and str(rule.get("site_id")) == str(site_id) and str(rule.get("user_id")) == str(worker_id)]
+    complete = bool(selected)
+    spans = {}
+    for rule in selected:
+        try:
+            source = UUID(str(rule["shift_rule_id"]))
+            intervals, issues = expand_shift(
+                rule, start.astimezone(tz).date(), end.astimezone(tz).date(), timezone_name)
+        except (ValueError, KeyError, TypeError):
+            complete = False
+            continue
+        if issues:
+            complete = False
+        for row in intervals:
+            if row["status"] != "available":
+                continue
+            left, right = row["start_at"].astimezone(timezone.utc), row["end_at"].astimezone(timezone.utc)
+            if right <= start or left >= end:
+                continue
+            day = left.astimezone(tz).date()
+            finish_day = day + timedelta(days=rule["ends_local"] <= rule["starts_local"])
+            full_end = _local(datetime.combine(finish_day, rule["ends_local"]), tz).astimezone(timezone.utc)
+            employed = employment_availability([row], employed_from, employed_until, timezone_name)
+            whole = right == full_end and len(employed) == 1 and (
+                employed[0]["start_at"].astimezone(timezone.utc) == left and
+                employed[0]["end_at"].astimezone(timezone.utc) == right)
+            if not employed:
+                continue
+            left = employed[0]["start_at"].astimezone(timezone.utc)
+            right = employed[0]["end_at"].astimezone(timezone.utc)
+            if right <= start or left >= end:
+                continue
+            complete = complete and whole
+            key = left, right
+            if key in spans:
+                spans[key][0].add(source)
+                spans[key][1] = spans[key][1] and whole
+            else:
+                spans[key] = [{source}, whole]
+    facts = []
+    furthest = None
+    for (left, right), (sources, whole) in sorted(spans.items()):
+        fact = ActualShiftFact(
+            start_at=left, end_at=right, source_rule_ids=sorted(sources, key=str), complete=whole)
+        if furthest is not None and left < furthest.end_at:
+            complete = False
+            furthest.complete = False
+            fact.complete = False
+        if furthest is None or right > furthest.end_at:
+            furthest = fact
+        facts.append(fact)
+    return facts, complete
