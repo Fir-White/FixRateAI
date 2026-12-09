@@ -6,6 +6,7 @@ This focused runner checks the built SPA without changing the working database.
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,16 @@ def verification_app():
     return create_app(frontend_dist=Path(os.environ["FIXRATE_VERIFY_WEB_DIST"]))
 
 
+def shift_source_state():
+    scope=["backend","frontend","database","scripts","tests"]
+    tracked=subprocess.check_output(["git","diff","HEAD","--no-ext-diff","--binary","--",*scope],cwd=ROOT)
+    untracked=subprocess.check_output(["git","ls-files","--others","--exclude-standard","--",*scope],cwd=ROOT,
+                                      encoding="utf-8").splitlines()
+    return dict(head=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,encoding="utf-8").strip(),
+                tracked_diff_sha256=sha256(tracked).hexdigest(),
+                untracked_sha256={path:sha256((ROOT/path).read_bytes()).hexdigest() for path in untracked})
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
@@ -36,6 +47,7 @@ def main():
     parser.add_argument("--pg-bin", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--grep", help="Optional Playwright test name filter")
+    parser.add_argument("--shift-budget-ui",action="store_true",help="Read synthetic whole-shift versions without business writes")
     parser.add_argument("--order-table", action="store_true", help="Enable the synthetic one-time order fixture and worksheet E2E")
     parser.add_argument("--workbook-order", action="store_true", help="Publish a disposable order for the Excel review flow")
     parser.add_argument("--common-planning", action="store_true",
@@ -48,7 +60,15 @@ def main():
                         help="Also capture grounded v4 replies using an already pinned local Ollama model")
     parser.add_argument("--documentation-video", action="store_true", help="Also record the two main role journeys")
     args = parser.parse_args()
+    if args.shift_budget_ui and any(getattr(args,name,False) for name in (
+        "grep","order_table","workbook_order","common_planning","common_planning_publish",
+        "monthly_check","monthly_assembly","catalog_source_months","annual_release","mixed_year",
+        "documentation","readme","documentation_local_ai","documentation_video")):
+        parser.error("Shift-budget UI uses its own isolated read-only fixture and fixed test selection")
     output, logs = prepare_run(args.output)
+    shift_source=shift_source_state() if args.shift_budget_ui else None
+    if shift_source is not None:
+        (output/"source-state.json").write_text(json.dumps(shift_source,indent=2)+"\n",encoding="utf-8")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "backend"), str(ROOT)]), PYTHONUTF8="1")
     for key in ("DATABASE_URL", "TEST_DATABASE_URL", "INTEGRATION_DATABASE_URL", "VITE_DEMO_MODE"):
         env.pop(key, None)
@@ -56,6 +76,7 @@ def main():
     env.pop("FIXRATE_ORDER_TABLE_E2E", None)
     env.pop("FIXRATE_WORKBOOK_ISSUED_ORDER", None)
     env.pop("FIXRATE_COMMON_PLANNING_FIXTURE", None)
+    env.pop("FIXRATE_SHIFT_BUDGET_FIXTURE", None)
     env.pop("FIXRATE_TEST_PUBLISH", None)
     env.pop("FIXRATE_COMMON_PLANNING_TEST_DB", None)
     env.pop("FIXRATE_COMMON_PLANNING_TEST_PYTHON", None)
@@ -103,6 +124,13 @@ def main():
         env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor", FIXRATE_PERMISSION_PROFILE="legacy",
                    FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_AGENT_LIVE="0", MAINTENANCE_SCHEDULER="false",
                    OPTIMIZATION_WORKER="true")
+    if args.shift_budget_ui:
+        args.grep="shift budget read"
+        for key in ("FIXRATE_UNDO_LOAD_E2E","FIXRATE_CUSTOMER_XLSX_DIR","FIXRATE_CUSTOMER_XLSX_TEST_DB"):
+            env.pop(key,None)
+        env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor,director",FIXRATE_PERMISSION_PROFILE="legacy",
+                   FIXRATE_LLM_LOCAL_ONLY="1",FIXRATE_AGENT_LIVE="0",AITUNNEL_API_KEY="",AI_TUNNEL_API_KEY="",
+                   MAINTENANCE_SCHEDULER="false",OPTIMIZATION_WORKER="false",COOKIE_SECURE="false",FORECAST_PROVIDER="rf")
     scratch = Path(tempfile.mkdtemp(prefix="fixrate-web-"))
     cluster = scratch / "postgres"
     dist = scratch / "dist"
@@ -114,6 +142,7 @@ def main():
         startup.wShowWindow = subprocess.SW_HIDE
         postgres_hidden = dict(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup, stdin=subprocess.DEVNULL)
     api = postgres = None
+    shift_budget = None
     results = []
 
     def executable(name):
@@ -203,6 +232,15 @@ def main():
             else:
                 raise RuntimeError("API readiness timeout")
             base_url = f"http://127.0.0.1:{api_port}"
+            if args.shift_budget_ui:
+                from tests.fixtures.shift_budget_e2e import prepare_shift_budget
+
+                engine=make_engine(url)
+                try:
+                    shift_budget=prepare_shift_budget(engine,base_url,password)
+                    env["FIXRATE_SHIFT_BUDGET_FIXTURE"]=json.dumps({key:value for key,value in shift_budget.items() if key!="baseline"})
+                finally:
+                    engine.dispose()
             common_planning = None
             if args.workbook_order or args.common_planning:
                 from tests.fixtures.workbook_order_e2e import prepare_order
@@ -228,7 +266,31 @@ def main():
                 browser_env["FIXRATE_CUSTOMER_XLSX_TEST_DB"] = url
             if args.common_planning_publish:
                 browser_env.update(FIXRATE_COMMON_PLANNING_TEST_DB=url, FIXRATE_COMMON_PLANNING_TEST_PYTHON=sys.executable)
-            run("browser_e2e", command, browser_env, ROOT / "frontend")
+            try:
+                run("browser_e2e", command, browser_env, ROOT / "frontend")
+            finally:
+                if shift_budget is not None:
+                    from tests.fixtures.shift_budget_e2e import check_shift_budget
+
+                    engine=make_engine(url)
+                    try:
+                        outcome=check_shift_budget(engine,shift_budget)
+                        (output/"shift-budget-postgres.json").write_text(json.dumps(outcome,indent=2)+"\n",encoding="utf-8")
+                        results.append(dict(check="shift_budget_postgres",exit_code=0))
+                    except Exception as exc:
+                        (output/"shift-budget-postgres.json").write_text(json.dumps(
+                            dict(unchanged=False,error_code=type(exc).__name__),indent=2)+"\n",encoding="utf-8")
+                        results.append(dict(check="shift_budget_postgres",exit_code=1))
+                        raise
+                    finally:
+                        engine.dispose()
+                        after_source=shift_source_state()
+                        same_source=after_source==shift_source
+                        (output/"source-state-after.json").write_text(json.dumps(
+                            dict(unchanged=same_source,state=after_source),indent=2)+"\n",encoding="utf-8")
+                        results.append(dict(check="shift_budget_source_unchanged",exit_code=int(not same_source)))
+                        if not same_source:
+                            raise RuntimeError("Shift-budget browser sources changed during verification")
             if common_planning:
                 from tests.fixtures.common_planning_e2e import read_common_planning_outcome
 

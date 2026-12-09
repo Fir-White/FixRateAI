@@ -35,6 +35,8 @@ Browser scout обнаружил прежний403: director включён в R
 
 UX повтор `ses_da55b7d65ffeCQnJZk1gqtXL7q` просмотрел16 новых production-кадров: chiefv1/directorv1v2 на4 ширинах и selectedwhole/unknown320/1440. **P2 и «1 работ» закрыты**, новых видимыхP1/P2 нет; lead отдельно просмотрел5 новых кадров. Принят только визуальный read/preservation, не editor/DEMO/livePenpot/physicaltouch.
 
+**Независимый index-runner подтверждён:** `spec11-shift-runner-index-independent-web` —8 PASS/35,7с,0skip,6checks0; SQL14 полных таблиц unchanged,3 версии/0calendar/0orders, PG001–046. QA сверил экспорт сindex (`git diff --exit-code`0), runnerblob `963f5180…`, index tree `f0c8d388…`, HEAD иsource unchanged; все59 скопированных reports/logsSHA совпали. Lead прочиталprimarylogs/results/sourceguard и сверилblob/tree. Прежний пробел clean-tracked воспроизводимости `--shift-budget-ui` закрыт для этого окружения/зависимостей; не объявлять это index-only786 или приёмкой старогоB–G/047.
+
 ## Точка возобновления
 
 1. Сверить ветку, diff и [решения](DECISIONS.md). Ведущий не редактировал появившийся извне diff `opencode.jsonc`, он не относится к Excel. Изолированное дерево `excel-e2e-baseline-check-20261208` на `513c148` сохранено для повторов. Сведения о чужих сессиях не получены.
