@@ -87,9 +87,18 @@ def checked(v,snapshot,occurrences,segments,*,stale=False,previous=(),unlock=Fal
     tz=ZoneInfo(snapshot['source']['timezone']);now=datetime.now(timezone.utc)
     start=datetime.combine(request.starts_on,time.min,tz)
     end=datetime.combine(request.ends_on+timedelta(days=2),time.min,tz)
-    people,equipment,unknown=resources(v,start,end,now,{i for o in occurrences for i in o.equipment_ids},exclude_order_ids=exclude_order_ids)
+    shift_mode=getattr(request.policy,'shift_budget',None) is not None
+    if shift_mode:
+        core_end=datetime.combine(request.ends_on+timedelta(days=1),time.min,tz).astimezone(timezone.utc)
+        hard_end=end.astimezone(timezone.utc)
+        night_ends=[min(w.end_at.astimezone(timezone.utc),hard_end)
+            for o in occurrences if o.source_slot=='night' for w in o.allowed_intervals
+            if w.start_at.astimezone(timezone.utc)<hard_end and w.end_at.astimezone(timezone.utc)>start.astimezone(timezone.utc)]
+        end=max([core_end,*night_ends]).astimezone(tz)
+    people,equipment,unknown=resources(v,start,end,now,{i for o in occurrences for i in o.equipment_ids},
+        exclude_order_ids=exclude_order_ids,capture_actual_shifts=shift_mode)
     report=validate(occurrences,segments,people,request.policy,request.starts_on,request.ends_on,str(tz),now,
-        source_stale=stale,equipment_bookings=equipment,equipment_unknown=unknown,previous_segments=previous,unlock=unlock)
+        source_stale=stale,equipment_bookings=equipment,equipment_unknown=unknown,previous_segments=previous,unlock=unlock,site_id=v.principal.site_id)
     facts=dict(as_of=now.isoformat(),workers=[w.model_dump(mode='json') for w in people],
         equipment_bookings={str(k):[(a.isoformat(),b.isoformat()) for a,b in values] for k,values in equipment.items()},equipment_unknown=sorted(map(str,unknown)))
     return (report,facts) if capture else report

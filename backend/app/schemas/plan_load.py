@@ -3,7 +3,7 @@ from datetime import date,datetime
 from decimal import Decimal
 from typing import Literal
 from pydantic import Field
-from app.schemas.draft_plans import Model,DraftRecord,PlanIssue
+from app.schemas.draft_plans import Model,DraftRecord,PlanIssue,ShiftBudgetSummary
 
 class PlanLoadDay(Model):
     date: date
@@ -50,5 +50,6 @@ class PlanLoadPreview(Model):
     totals: PlanLoadTotals
     months: list[PlanLoadMonth] = Field(max_length=14)
     days: list[PlanLoadDay] = Field(max_length=367)
+    shift_budget_summary: ShiftBudgetSummary | None = Field(default=None,exclude_if=lambda value:value is None)
 
 PLAN_LOAD_CONTRACTS=(PlanLoadPreview,)

@@ -331,6 +331,17 @@
           "maxItems": 28,
           "title": "Service Windows",
           "type": "array"
+        },
+        "shift_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShiftBudgetPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "DraftPolicy",
@@ -976,6 +987,17 @@
           "title": "Days",
           "type": "array"
         },
+        "shift_budget_summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShiftBudgetSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "ready_for_real_plan": {
           "const": false,
           "default": false,
@@ -1192,6 +1214,150 @@
         "end_minute"
       ],
       "title": "ServiceWindow",
+      "type": "object"
+    },
+    "ShiftBudgetPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "const": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "accounted_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Accounted Minutes",
+          "type": "integer"
+        },
+        "planned_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Planned Minutes",
+          "type": "integer"
+        },
+        "booking_charge_rule": {
+          "const": "all_known_intervals",
+          "title": "Booking Charge Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format_version",
+        "accounted_minutes",
+        "planned_minutes",
+        "booking_charge_rule"
+      ],
+      "title": "ShiftBudgetPolicy",
+      "type": "object"
+    },
+    "ShiftBudgetSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "scope": {
+          "const": "whole_intersecting_shifts",
+          "default": "whole_intersecting_shifts",
+          "title": "Scope",
+          "type": "string"
+        },
+        "capacity_confirmed": {
+          "title": "Capacity Confirmed",
+          "type": "boolean"
+        },
+        "accounted_minutes_per_shift": {
+          "title": "Accounted Minutes Per Shift",
+          "type": "integer"
+        },
+        "planned_minutes_per_shift": {
+          "title": "Planned Minutes Per Shift",
+          "type": "integer"
+        },
+        "reserve_minutes_per_shift": {
+          "title": "Reserve Minutes Per Shift",
+          "type": "integer"
+        },
+        "shift_count": {
+          "title": "Shift Count",
+          "type": "integer"
+        },
+        "unknown_workers": {
+          "title": "Unknown Workers",
+          "type": "integer"
+        },
+        "available_budget_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Available Budget Seconds"
+        },
+        "assigned_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Assigned Seconds"
+        },
+        "remaining_budget_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Remaining Budget Seconds"
+        },
+        "excess_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Excess Seconds"
+        }
+      },
+      "required": [
+        "capacity_confirmed",
+        "accounted_minutes_per_shift",
+        "planned_minutes_per_shift",
+        "reserve_minutes_per_shift",
+        "shift_count",
+        "unknown_workers",
+        "available_budget_seconds",
+        "assigned_seconds",
+        "remaining_budget_seconds",
+        "excess_seconds"
+      ],
+      "title": "ShiftBudgetSummary",
       "type": "object"
     },
     "UndoDraft": {

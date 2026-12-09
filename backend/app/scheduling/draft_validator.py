@@ -12,10 +12,13 @@ from zoneinfo import ZoneInfo
 from app.assignment.selection import _merge, _subtract
 from app.schemas.draft_plans import PlanValidation
 from app.scheduling.planning_policy import access_intervals,intersect
+from app.scheduling.draft_shift_budget import SHIFT_INCOMPLETE,draft_shift_ledger,segment_placements,shift_budget_summary
+from app.scheduling.shift_ledger import evaluate_shift_ledger
 
 ZERO=Decimal(0)
 UTC=timezone.utc
 INCOMPLETE={'UNPLACED','CAPACITY_UNCONFIRMED','QUALIFICATIONS_UNCONFIRMED','RESOURCE_DATA_INCOMPLETE','SOURCE_STALE','QUALIFICATION_EXPIRY_UNKNOWN','EQUIPMENT_BOOKING_UNKNOWN','DEPENDENCY_UNPLACED','ACCESS_UNCONFIRMED','ACCESS_TIME_UNRESOLVED'}
+INCOMPLETE |= SHIFT_INCOMPLETE
 
 
 def digest(value):
@@ -40,8 +43,9 @@ def _contains(intervals,starts,left,right):
     return index>=0 and intervals[index][1]>=right
 
 
-def validate(occurrences,segments,workers,policy,starts_on,ends_on,timezone_name,now,*,source_stale=False,equipment_bookings=None,equipment_unknown=(),previous_segments=(),unlock=False,allow_legacy_policy=False):
+def validate(occurrences,segments,workers,policy,starts_on,ends_on,timezone_name,now,*,source_stale=False,equipment_bookings=None,equipment_unknown=(),previous_segments=(),unlock=False,allow_legacy_policy=False,site_id=None):
     tz=ZoneInfo(timezone_name);issues=[];counts=Counter()
+    shift_mode=getattr(policy,'shift_budget',None) is not None
     def add(code,message,root=None,segment=None,day=None):
         counts[code]+=1
         if len(issues)<25:
@@ -102,11 +106,11 @@ def validate(occurrences,segments,workers,policy,starts_on,ends_on,timezone_name
             for day,left,right in _parts(start,end,tz):access_capacity[identity,day]+=_hours(left,right)
         for start,end in available[identity]:
             for day,left,right in _parts(start,end,tz):
-                if starts_on<=day<=ends_on+timedelta(days=1) and policy.capacity_hours_per_24h is not None:
+                if not shift_mode and starts_on<=day<=ends_on+timedelta(days=1) and policy.capacity_hours_per_24h is not None:
                     capacity[identity,day]+=_hours(left,right)*policy.capacity_hours_per_24h/24
         for start,end in booked[identity]:
             for day,left,right in _parts(start,end,tz):
-                if starts_on<=day<=ends_on+timedelta(days=1): existing_load[identity,day]+=_hours(left,right)
+                if not shift_mode and starts_on<=day<=ends_on+timedelta(days=1): existing_load[identity,day]+=_hours(left,right)
     worker_intervals=defaultdict(list);asset_intervals=defaultdict(list);reserved=defaultdict(Decimal);planned=defaultdict(Decimal)
     assigned_hours=defaultdict(Decimal);unplaced=0;placed=ZERO
     equipment_bookings=equipment_bookings or {}
@@ -185,8 +189,18 @@ def validate(occurrences,segments,workers,policy,starts_on,ends_on,timezone_name
             for left,right,root,segment in sorted(values,key=lambda x:(x[0],x[1])):
                 if furthest and left<furthest: add(code,message,root,segment)
                 furthest=max(furthest,right) if furthest else right
+    shift_summary=None
+    if shift_mode:
+        base=draft_shift_ledger(workers,policy,site_id)
+        evaluated=evaluate_shift_ledger(base,segment_placements(segments))
+        shift_summary=shift_budget_summary(base,evaluated,policy)
+        for diagnostic in evaluated.diagnostics:
+            message='Недостаточно подтверждённых данных сменного фонда' if diagnostic.code in SHIFT_INCOMPLETE else (
+                'Превышен плановый фонд смены' if diagnostic.code=='SHIFT_BUDGET_EXCEEDED' else
+                'Размещение не обеспечено подтверждённой сменой сотрудника')
+            add(diagnostic.code,message,day=diagnostic.start_at.astimezone(tz).date() if diagnostic.start_at else None)
     for (identity,day),hours in assigned_hours.items():
-        if policy.capacity_confirmed and policy.capacity_hours_per_24h is not None and identity not in unknown and hours+existing_load[identity,day]>capacity[identity,day]:
+        if not shift_mode and policy.capacity_confirmed and policy.capacity_hours_per_24h is not None and identity not in unknown and hours+existing_load[identity,day]>capacity[identity,day]:
             add('CAPACITY_EXCEEDED',f'Превышена полезная ёмкость сотрудника: {people[identity].name}',day=day)
     available_by_day=defaultdict(Decimal)
     for (identity,day),hours in capacity.items():
@@ -196,14 +210,16 @@ def validate(occurrences,segments,workers,policy,starts_on,ends_on,timezone_name
     for number in range((ends_on-starts_on).days+1+int(any(d>ends_on for d in planned))):
         day=starts_on+timedelta(days=number)
         free_capacity=None if unknown else available_by_day[day]
-        if not policy.capacity_confirmed or access is None: free_capacity=None
+        if shift_mode or not policy.capacity_confirmed or access is None: free_capacity=None
         days.append(dict(date=day,planned_person_hours=planned[day],reserved_person_hours=reserved[day],
             available_person_hours=free_capacity,deficit_person_hours=None if free_capacity is None else max(ZERO,reserved[day]-free_capacity)))
     facts=[w.model_dump(mode='json') for w in sorted(workers,key=lambda w:str(w.worker_id))]
     for w in facts:
-        for name in ('availability','bookings','qualifications'): w[name].sort(key=lambda r:json.dumps(r,sort_keys=True))
+        for name in ('availability','bookings','qualifications','actual_shifts'):
+            if name in w and w[name] is not None:w[name].sort(key=lambda r:json.dumps(r,sort_keys=True))
     resource_sha=digest(dict(workers=facts,equipment_bookings={str(k):sorted(v,key=lambda pair:(_utc(pair[0]),_utc(pair[1]))) for k,v in sorted(equipment_bookings.items(),key=lambda p:str(p[0]))},equipment_unknown=sorted(map(str,equipment_unknown))))
     snapshot=dict(occurrences=[r.model_dump(mode='json') for r in occurrences],segments=[s.model_dump(mode='json') for s in segments],policy=policy.model_dump(mode='json'),resources=resource_sha,stale=source_stale)
-    return PlanValidation(status='invalid' if set(counts)-INCOMPLETE else 'incomplete' if counts else 'valid',checked_at=now,
+    return PlanValidation(validator_version='draft-validator-shift-v1' if shift_mode else 'draft-validator-v2',
+        shift_budget_summary=shift_summary,status='invalid' if set(counts)-INCOMPLETE else 'incomplete' if counts else 'valid',checked_at=now,
         input_sha256=digest(snapshot),resource_sha256=resource_sha,total_issues=sum(counts.values()),issue_counts=dict(counts),issues=issues,
         total_person_hours=sum((r.total_person_hours for r in occurrences),ZERO),placed_person_hours=placed,unplaced_segments=unplaced,days=days)

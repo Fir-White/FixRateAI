@@ -21,6 +21,19 @@ class ServiceWindow(Model):
             raise ValueError('Окно должно длиться от одной минуты до 24 часов; ночное окончание относится к следующим суткам')
         return self
 
+class ShiftBudgetPolicy(Model):
+    format_version: Literal[1]
+    accounted_minutes: int = Field(strict=True,gt=0)
+    planned_minutes: int = Field(strict=True,gt=0)
+    booking_charge_rule: Literal['all_known_intervals']
+
+    @model_validator(mode='after')
+    def coherent(self):
+        if self.planned_minutes>self.accounted_minutes:
+            raise ValueError('Плановый фонд не может превышать учётный фонд смены')
+        return self
+
+
 class DraftPolicy(Model):
     format_version: Literal[1,2] = 1
     capacity_hours_per_24h: Decimal | None = Field(default=None,gt=0,le=24,decimal_places=3,allow_inf_nan=False)
@@ -33,6 +46,7 @@ class DraftPolicy(Model):
     access_mode: Literal['unrestricted','weekly'] | None = None
     access_ref: str = Field(default='',max_length=2000)
     service_windows: list[ServiceWindow] = Field(default_factory=list,max_length=28)
+    shift_budget: ShiftBudgetPolicy | None = Field(default=None,exclude_if=lambda value:value is None)
 
     @model_serializer(mode='wrap')
     def stable_legacy_snapshot(self,handler):
@@ -46,13 +60,15 @@ class DraftPolicy(Model):
 
     @model_validator(mode='after')
     def coherent(self):
+        if self.shift_budget is not None and (self.format_version!=2 or self.capacity_hours_per_24h is not None):
+            raise ValueError('Сменный фонд требует версии 2 и не совмещается с дневной ёмкостью')
         if self.format_version==1:
             if self.capacity_status is not None or self.access_status!='unknown' or self.access_mode is not None or self.access_ref or self.service_windows:
                 raise ValueError('Для статусов и окон доступа используйте версию параметров 2')
         else:
             if self.capacity_status is None or self.capacity_confirmed!=(self.capacity_status=='confirmed'):
                 raise ValueError('Статус ёмкости должен соответствовать её подтверждению')
-            if self.capacity_status!='unknown' and self.capacity_hours_per_24h is None:
+            if self.capacity_status!='unknown' and self.capacity_hours_per_24h is None and self.shift_budget is None:
                 raise ValueError('Для предварительной или подтверждённой ёмкости укажите значение')
             if self.access_status=='confirmed' and (not self.access_ref or self.access_mode is None):
                 raise ValueError('Укажите режим доступа и основание подтверждения окон')
@@ -73,7 +89,7 @@ class DraftPolicy(Model):
             raise ValueError('Задайте обе границы дневного и ночного события')
         if self.day_start_minute is not None and self.day_start_minute>=self.night_start_minute:
             raise ValueError('Начало ночного события должно следовать после начала дневного')
-        if self.capacity_confirmed and (not self.capacity_ref or self.capacity_hours_per_24h is None):
+        if self.capacity_confirmed and (not self.capacity_ref or self.capacity_hours_per_24h is None and self.shift_budget is None):
             raise ValueError('Укажите источник полезной ёмкости')
         return self
 
@@ -250,6 +266,20 @@ class DailyPlanLoad(Model):
     available_person_hours: Decimal | None
     deficit_person_hours: Decimal | None
 
+class ShiftBudgetSummary(Model):
+    format_version: Literal[1] = 1
+    scope: Literal['whole_intersecting_shifts'] = 'whole_intersecting_shifts'
+    capacity_confirmed: bool
+    accounted_minutes_per_shift: int
+    planned_minutes_per_shift: int
+    reserve_minutes_per_shift: int
+    shift_count: int
+    unknown_workers: int
+    available_budget_seconds: Decimal | None
+    assigned_seconds: Decimal | None
+    remaining_budget_seconds: Decimal | None
+    excess_seconds: Decimal | None
+
 class PlanValidation(Model):
     validator_version: str = 'draft-validator-v2'
     status: Literal['valid','incomplete','invalid']
@@ -263,6 +293,7 @@ class PlanValidation(Model):
     placed_person_hours: Decimal
     unplaced_segments: int
     days: list[DailyPlanLoad]
+    shift_budget_summary: ShiftBudgetSummary | None = Field(default=None,exclude_if=lambda value:value is None)
     ready_for_real_plan: Literal[False] = False
 
 class DraftRecord(Model):

@@ -4,7 +4,7 @@ Only placement changes. Norms, assets, segment identities and locks stay frozen.
 All returned variants are checked by the same validator used by manual edits.
 """
 from collections import Counter,defaultdict
-from dataclasses import dataclass,field
+from dataclasses import dataclass,field,replace
 from datetime import datetime,time,timedelta,timezone
 from decimal import Decimal,ROUND_CEILING,ROUND_FLOOR
 from math import ceil,floor
@@ -20,6 +20,10 @@ from app.schemas.draft_plans import WorkOccurrence,WorkSegment,GenerationInput
 from app.schemas.optimization import OptimizationOptions
 from app.scheduling.draft_validator import validate,_parts,_hours,_contains,digest
 from app.scheduling.planning_policy import access_intervals,intersect
+from app.assignment.schemas import TimeInterval
+from app.schemas.draft_resources import parse_draft_workers
+from app.scheduling.draft_shift_budget import SHIFT_INCOMPLETE,draft_shift_ledger
+from app.scheduling.shift_ledger import evaluate_shift_ledger
 
 MODEL_VERSION='placement-candidates-v3'
 OBJECTIVE_VERSION='coverage-then-segments-then-weighted-balance-v1'
@@ -68,7 +72,9 @@ class Problem:
         self.cutoff=self.now+timedelta(minutes=self.options.start_buffer_minutes)
         self.roots=[WorkOccurrence.model_validate(o) for o in payload['occurrences']]
         self.original=[WorkSegment.model_validate(s) for s in payload['segments']]
-        self.people=[Worker.model_validate_json(json.dumps(w)) for w in payload['resources']['workers']]
+        self.shift_mode=getattr(self.request.policy,'shift_budget',None) is not None
+        self.site_id=self.roots[0].site_id if self.roots else None
+        self.people=parse_draft_workers(payload['resources']['workers'],capture_actual_shifts=self.shift_mode)
         self.people.sort(key=lambda w:str(w.worker_id));self.workers={w.worker_id:w for w in self.people}
         self.assets={UUID(k):[(datetime.fromisoformat(a).astimezone(UTC),datetime.fromisoformat(b).astimezone(UTC)) for a,b in v] for k,v in payload['resources']['equipment_bookings'].items()}
         self.unknown_assets=set(map(UUID,payload['resources']['equipment_unknown']))
@@ -77,6 +83,20 @@ class Problem:
         self.diagnostics=[];self.counts=Counter();self.complete=all(_known(w) for w in self.people if w.active and w.membership_active and w.can_execute)
         if self.unknown_assets&{a for r in self.roots for a in r.equipment_ids}: self.complete=False
         self.reason='finished';self.candidate_count=0;self.variable_count=0
+        self.shift_base=None;self.shift_ledgers={};self.shift_cap={}
+        if self.shift_mode:
+            self.shift_base=draft_shift_ledger(self.people,self.request.policy,self.site_id)
+            if self.shift_base.needs_input or self.shift_base.cp_quantization_loss:self.complete=False
+            for worker in self.people:
+                identity=worker.worker_id
+                self.shift_ledgers[identity]=replace(self.shift_base,
+                    entries=tuple(e for e in self.shift_base.entries if e.key.worker_id==identity),
+                    diagnostics=tuple(d for d in self.shift_base.diagnostics if d.worker_id==identity),
+                    worker_ids=(identity,),coverage_known_ids=tuple(i for i in self.shift_base.coverage_known_ids if i==identity))
+            for entry in self.shift_base.entries:
+                if entry.capacity_seconds is not None:
+                    self.shift_cap[entry.key]=entry.capacity_seconds
+                    self.worker_capacity[entry.key.worker_id]+=entry.capacity_seconds
         try:self.access=access_intervals(self.request.policy,self.request.starts_on,self.request.ends_on,self.tz)
         except ValueError:
             self.access=None;self.issue('ACCESS_TIME_UNRESOLVED','Уточните границы доступа в часовом поясе объекта')
@@ -94,6 +114,13 @@ class Problem:
             access_seconds=defaultdict(Decimal)
             for a,b in free:
                 for day,left,right in _parts(a,b,self.tz):access_seconds[day]+=_hours(left,right)*3600
+            if self.shift_mode:
+                for day,seconds in access_seconds.items():
+                    if self.request.starts_on<=day<=self.request.ends_on+timedelta(days=1):
+                        physical=int(seconds.to_integral_value(rounding=ROUND_CEILING))
+                        if physical!=seconds:self.complete=False
+                        self.by_day[day]+=physical
+                continue
             for a,b in available:
                 for day,left,right in _parts(a,b,self.tz):
                     if self.request.starts_on<=day<=self.request.ends_on+timedelta(days=1):
@@ -136,7 +163,17 @@ class Problem:
         # A continuous group uses one crew through every adjacent part.
         result=defaultdict(int)
         for a,b in candidate.parts:
-            for day,left,right in _parts(a,b,self.tz): result[day]+=_seconds(left,right)
+            for day,left,right in _parts(a,b,self.tz):
+                # Technical day balancing is not a second shift budget. Round
+                # its numerator down and physical denominator up; actual labor
+                # coefficients come only from the shift ledger.
+                result[day]+=floor((right-left).total_seconds()) if self.shift_mode else _seconds(left,right)
+        return result
+
+    def shift_load(self,worker,parts):
+        result=evaluate_shift_ledger(self.shift_ledgers[worker],
+            {worker:[TimeInterval(start_at=a,end_at=b) for a,b in parts]})
+        if result.cp_quantization_loss:self.complete=False
         return result
 
     def team_for(self,group,parts,forced=()):
@@ -153,7 +190,10 @@ class Problem:
             if worker.site_id!=root.site_id or forced and worker.worker_id not in forced: continue
             intervals,starts=self.free[worker.worker_id]
             if not _contains(intervals,starts,left,right): continue
-            if any(self.cap[worker.worker_id,day]<seconds for day,seconds in daily.items()): continue
+            if self.shift_mode:
+                load=self.shift_load(worker.worker_id,parts)
+                if load.needs_input or load.has_conflicts:continue
+            elif any(self.cap[worker.worker_id,day]<seconds for day,seconds in daily.items()): continue
             quals={q.skill_id:q for q in worker.qualifications}
             if any(skill not in quals or not quals[skill].verified_at or quals[skill].verified_at.astimezone(UTC)>left or
                 (quals[skill].valid_until is not None and quals[skill].valid_until<end_day) or
@@ -221,7 +261,7 @@ class Problem:
 
     def report(self,segments):
         return validate(self.roots,segments,self.people,self.request.policy,self.request.starts_on,self.request.ends_on,str(self.tz),self.now,
-            equipment_bookings=self.assets,equipment_unknown=self.unknown_assets,previous_segments=self.original)
+            equipment_bookings=self.assets,equipment_unknown=self.unknown_assets,previous_segments=self.original,site_id=self.site_id)
 
     def initial(self):
         return {s.segment_id:s if self.frozen(s) or not s.start_at else s.model_copy(update={'start_at':None,'end_at':None,'worker_ids':[]}) for s in self.original}
@@ -245,9 +285,13 @@ class Problem:
             group=self.groups[i];own={s.segment_id for s in group.segments};others=[s for k,s in working.items() if k not in own and s.start_at]
             daily=self.parts_load(candidate)
             for worker in team:
-                for day,seconds in daily.items():
-                    used=sum(_seconds(a,b) for s in others if worker in s.worker_ids for d,a,b in _parts(s.start_at,s.end_at,self.tz) if d==day)
-                    if used+seconds>self.cap[worker,day]: return False
+                if self.shift_mode:
+                    load=self.shift_load(worker,[(s.start_at,s.end_at) for s in others if worker in s.worker_ids]+candidate.parts)
+                    if load.needs_input or load.has_conflicts:return False
+                else:
+                    for day,seconds in daily.items():
+                        used=sum(_seconds(a,b) for s in others if worker in s.worker_ids for d,a,b in _parts(s.start_at,s.end_at,self.tz) if d==day)
+                        if used+seconds>self.cap[worker,day]: return False
                 if any(worker in s.worker_ids and s.start_at<candidate.end and candidate.start<s.end_at for s in others): return False
             for segment,(a,b) in zip(group.segments,candidate.parts):
                 if any(set(segment.equipment_ids)&set(s.equipment_ids) and a<s.end_at and s.start_at<b for s in others): return False
@@ -294,8 +338,8 @@ class Problem:
         return dict(total_occurrences=len(self.roots),covered_occurrences=covered,mandatory_work_coverage=Decimal(covered)/len(self.roots) if self.roots else Decimal(1),
             total_person_hours=report.total_person_hours,placed_person_hours=report.placed_person_hours,unplaced_segments=report.unplaced_segments,
             peak_daily_person_hours=max((d.planned_person_hours for d in report.days),default=ZERO),
-            peak_daily_utilization=max(ratios,default=ZERO) if self.complete else None,
-            daily_load_balance=sum(((v-mean)**2 for v in ratios),ZERO)/len(ratios) if ratios and self.complete else None,
+            peak_daily_utilization=max(ratios,default=ZERO) if self.complete and not self.shift_mode else None,
+            daily_load_balance=sum(((v-mean)**2 for v in ratios),ZERO)/len(ratios) if ratios and self.complete and not self.shift_mode else None,
             staff_utilization=sum(worker_load.values(),ZERO)/capacity if capacity and self.complete else None,
             fairness_spread=max(spread,default=ZERO)-min(spread,default=ZERO) if self.complete else None,
             changed_assignments=sum(bool(originals[s.segment_id].start_at) and _span_key(originals[s.segment_id])!=_span_key(s) for s in segments),
@@ -304,7 +348,8 @@ class Problem:
     def variant(self,kind,segments,status,seconds,objective=None,bound=None):
         report=self.report(segments);metrics=self.metrics(segments,report)
         fully=metrics['covered_occurrences']==len(self.roots) and report.status=='valid'
-        return dict(kind=kind,method_version=MODEL_VERSION if kind=='optimized' else 'earliest-due-first-v1',solver_status=status,
+        method=('placement-shift-ledger-v1' if kind=='optimized' else 'earliest-due-first-shift-v1') if self.shift_mode else (MODEL_VERSION if kind=='optimized' else 'earliest-due-first-v1')
+        return dict(kind=kind,method_version=method,solver_status=status,
             coverage_status='FEASIBLE' if fully else 'INFEASIBLE' if kind=='optimized' and status=='OPTIMAL' and self.complete else 'UNKNOWN',
             optimality_proven=kind=='optimized' and status=='OPTIMAL' and self.complete,model_complete=self.complete,
             duration_seconds=seconds,objective_value=objective,objective_bound=bound,metrics=metrics,validation=report.model_dump(mode='json'),
@@ -315,8 +360,12 @@ class Problem:
         model=cp_model.CpModel();xs={};ys={};presences={};part_start={};part_end={};worker_intervals=defaultdict(list);asset_intervals=defaultdict(list)
         loads=defaultdict(list);day_load=defaultdict(list);worker_load=defaultdict(list);changes=[];lateness=[]
         origin=datetime.combine(self.request.starts_on,time.min,self.tz).astimezone(UTC)
-        def stamp(value): return floor((value-origin).total_seconds())
-        def finish(value): return ceil((value-origin).total_seconds())
+        def coordinate(value,rounding):
+            delta=value-origin
+            if self.shift_mode and delta.microseconds:self.complete=False
+            return rounding(delta.total_seconds())
+        def stamp(value): return coordinate(value,floor)
+        def finish(value): return coordinate(value,ceil)
         for i,group in enumerate(self.groups):
             self.tick();p=model.new_bool_var(f'g{i}');presences[i]=p
             choices=[]
@@ -328,8 +377,14 @@ class Problem:
                 for worker in c.eligible:
                     y=model.new_bool_var(f'y{i}_{j}_{worker}');ys[i,j,worker]=y;model.add(y<=x);crew.append(y)
                     worker_intervals[worker].append(model.new_optional_fixed_size_interval_var(start,duration,y,f'wi{i}_{j}_{worker}'))
-                    for day,seconds in daily.items(): loads[worker,day].append(seconds*y)
-                    worker_load[worker].append(sum(daily.values())*y)
+                    if self.shift_mode:
+                        shift_load=self.shift_load(worker,c.parts)
+                        for entry in shift_load.entries:
+                            if entry.candidate_seconds_cp:loads[entry.key].append(entry.candidate_seconds_cp*y)
+                        worker_load[worker].append(sum(entry.candidate_seconds_cp or 0 for entry in shift_load.entries)*y)
+                    else:
+                        for day,seconds in daily.items(): loads[worker,day].append(seconds*y)
+                        worker_load[worker].append(sum(daily.values())*y)
                 model.add(sum(crew)==group.root.crew_size*x)
                 for part_index,(segment,(a,b)) in enumerate(zip(group.segments,c.parts)):
                     for asset in segment.equipment_ids:
@@ -350,15 +405,28 @@ class Problem:
             model.add(sum(choices)==p)
             if group.fixed and group.choices: model.add(p==1)
             if group.fixed and not group.choices:
+                if self.shift_mode:
+                    fixed=defaultdict(list)
+                    for s in group.segments:
+                        if self.frozen(s):
+                            for worker in s.worker_ids:fixed[worker].append((s.start_at,s.end_at))
+                    for worker,parts in fixed.items():
+                        if worker in self.shift_ledgers:
+                            shift_load=self.shift_load(worker,parts)
+                            for entry in shift_load.entries:
+                                if entry.candidate_seconds_cp:loads[entry.key].append(entry.candidate_seconds_cp)
+                            worker_load[worker].append(sum(entry.candidate_seconds_cp or 0 for entry in shift_load.entries))
                 for s in group.segments:
                     if not self.frozen(s): continue
                     a,b=stamp(s.start_at),finish(s.end_at)
                     for worker in s.worker_ids:
                         worker_intervals[worker].append(model.new_fixed_size_interval_var(a,b-a,f'fixedw{s.segment_id}_{worker}'))
-                        for day,left,right in _parts(s.start_at,s.end_at,self.tz): loads[worker,day].append(_seconds(left,right))
-                        worker_load[worker].append(b-a)
+                        if not self.shift_mode:
+                            for day,left,right in _parts(s.start_at,s.end_at,self.tz): loads[worker,day].append(_seconds(left,right))
+                            worker_load[worker].append(b-a)
                     for asset in s.equipment_ids: asset_intervals[asset].append(model.new_fixed_size_interval_var(a,b-a,f'fixeda{s.segment_id}_{asset}'))
-                    for day,left,right in _parts(s.start_at,s.end_at,self.tz): day_load[day].append(_seconds(left,right)*len(s.worker_ids))
+                    fixed_daily=self.parts_load(Candidate([(s.start_at,s.end_at)],()))
+                    for day,seconds in fixed_daily.items():day_load[day].append(seconds*len(s.worker_ids))
             for k,s in enumerate(group.segments):
                 part_start[s.segment_id]=sum(stamp(c.parts[k][0])*xs[i,j] for j,c in enumerate(group.choices))
                 part_end[s.segment_id]=sum(finish(c.parts[k][1])*xs[i,j] for j,c in enumerate(group.choices))
@@ -366,7 +434,7 @@ class Problem:
                     part_start[s.segment_id]=stamp(s.start_at);part_end[s.segment_id]=finish(s.end_at)
         for intervals in worker_intervals.values(): model.add_no_overlap(intervals)
         for intervals in asset_intervals.values(): model.add_no_overlap(intervals)
-        for key,terms in loads.items(): model.add(sum(terms)<=self.cap[key])
+        for key,terms in loads.items(): model.add(sum(terms)<=(self.shift_cap[key] if self.shift_mode else self.cap[key]))
         owner={s.segment_id:i for i,g in enumerate(self.groups) for s in g.segments}
         segment_presence={s.segment_id:(1 if g.fixed and not g.choices and self.frozen(s) else presences[i]) for i,g in enumerate(self.groups) for s in g.segments}
         for s in self.original:
@@ -424,6 +492,7 @@ def calculate(payload,cancel=None):
     p=Problem(payload,cancel);baseline=None;optimized=None;baseline_segments=None;optimized_segments=None
     report=p.report(p.original)
     input_codes={'HOURS_NOT_CONSERVED','DUPLICATE_SEGMENT','UNKNOWN_OCCURRENCE','DEPENDENCY_CYCLE','DEPENDENCY_MISSING','CAPACITY_UNCONFIRMED','QUALIFICATIONS_UNCONFIRMED','SEGMENTATION_FORBIDDEN','ASSET_COVERAGE','BATCH_HOURS_NOT_CONSERVED','BATCH_UNIT_REQUIRED','FOREIGN_ASSET','SEGMENT_TOO_SMALL','ACCESS_UNCONFIRMED','ACCESS_TIME_UNRESOLVED'}
+    if p.shift_mode:input_codes |= SHIFT_INCOMPLETE
     if set(report.issue_counts)&input_codes or len(p.original)>MAX_SEGMENTS:
         p.complete=False;p.reason='needs_input'
         for issue in report.issues:

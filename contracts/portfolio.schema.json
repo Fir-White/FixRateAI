@@ -145,6 +145,17 @@
           "maxItems": 28,
           "title": "Service Windows",
           "type": "array"
+        },
+        "shift_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShiftBudgetPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "DraftPolicy",
@@ -572,6 +583,39 @@
         "end_minute"
       ],
       "title": "ServiceWindow",
+      "type": "object"
+    },
+    "ShiftBudgetPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "const": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "accounted_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Accounted Minutes",
+          "type": "integer"
+        },
+        "planned_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Planned Minutes",
+          "type": "integer"
+        },
+        "booking_charge_rule": {
+          "const": "all_known_intervals",
+          "title": "Booking Charge Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format_version",
+        "accounted_minutes",
+        "planned_minutes",
+        "booking_charge_rule"
+      ],
+      "title": "ShiftBudgetPolicy",
       "type": "object"
     },
     "WorkOccurrence": {

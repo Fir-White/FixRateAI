@@ -1,5 +1,6 @@
 """Optional private shift provenance without changing legacy worker snapshots."""
 from uuid import UUID
+import json
 
 from pydantic import Field, model_validator
 
@@ -31,3 +32,8 @@ class DraftWorker(Worker):
         if self.actual_shift_data_complete and any(not fact.complete for fact in self.actual_shifts):
             raise ValueError("Incomplete shift facts cannot prove a complete shift snapshot")
         return self
+
+
+def parse_draft_workers(values, *, capture_actual_shifts):
+    worker_type=DraftWorker if capture_actual_shifts else Worker
+    return [worker_type.model_validate_json(json.dumps(value)) for value in values]

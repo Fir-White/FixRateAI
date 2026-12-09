@@ -40,6 +40,14 @@
 
 Lead и независимый QA: **по84 PASS/0,41 с, exit0**, 33 новых +51 предыдущих pure. Первичные `spec11-shift-ledger-green.log` / `spec11-shift-ledger-independent.log` прочитаны lead; SHA новых файлов `5e6a4f05…` / `2dce02e7…` совпали с QA, у него все6 файлов неизменны. Reviewer принял узкий модуль без P1/P2; дополнительно57 PASS и edge-пробы. Это не PostgreSQL/API/solver/Playwright-приёмка: модуль пока нигде не включён. Физические окна, состав, server grants, живой digest/CAS и целочисленные коэффициенты разных CP-choices требуют последующего атомарного подключения.
 
+### Атомарный сменный backend · bounded acceptance, FR-1301/1302/1001
+
+Явная nested policy1/outer2, совместимые missing/null, общий ledger в validator/baseline/CP-SAT, полные enriched snapshots/queue/load/start, CAS при изменённой смене и сохранность policy-ревизии/locked placements проверены. Дневной фонд не применяется вторым ограничением: старые day capacity/deficit null, отдельная whole-shift сводка, public daily utilization/balance null.
+
+Reviewer нашёл и lead воспроизвёл P1 (RED2 FAIL: exact4сек на полуночи превратились в5 worker-load), P2night (лишний фонд) и P2start (unassigned unknown блокировал A; общий PG RED4 FAIL/2 PASS). Все исправлены и независимо перепроверены. **265 PASS/134,96 с** в `spec11-shift-review-pg-green`, **52 PASS/37,87 с** в `spec11-shift-review-independent`, оба23 subprocess checks exit0;19/21 SHA до/после предыдущего/финального QA сохранены, текущие21 совпали у lead,047 неизменён. Reviewer лично прочитал финальные primary logs/results, закрыл3 findings и принял только assigned backend diff, не весь B–G.
+
+12 новых review cases: полночь/tight availability, crew2 при1, frozen adjacency/gap, partial frozen60+pending60 при фонде90 и другой работе30→5400с один раз,4 night-tail boundaries,2 real publish/start cases. Полные смены/соседние bookings и конфигурация1320/880/440 — синтетические параметры, не подтверждённый норматив. Отдельный shift-specific403 не проверен; native CP-геометрия целосекундная консервативная, model_complete/proof отключаются при потере точности. UI просмотра/редактирования, production Playwright и DEMO-05/07/реальная книга этим срезом не приняты.
+
 **Граница:** только внутренний чистый расчёт одной уже установленной полной смены; это не доказательство полноты ресурсов/размещаемости, не новый API-режим, не PostgreSQL/CP-SAT/браузерная приёмка DEMO-05/07. Прежние публичные политики и digest пока не менялись.
 
 | Категория | Состояние |
