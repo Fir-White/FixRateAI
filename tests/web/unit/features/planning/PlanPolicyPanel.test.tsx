@@ -3,7 +3,8 @@ import { beforeEach,expect,it,vi } from 'vitest';
 import { fireEvent,render,screen,waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import PlanPolicyPanel from '@/features/planning/PlanPolicyPanel';
-import { PolicyFields,newPolicy } from '@/features/planning/PolicyFields';
+import { PolicyFields,newPolicy,reviewedPolicy } from '@/features/planning/PolicyFields';
+import {shiftPolicy} from './shiftBudgetFixture';
 import { draftPlansApi as api,type DraftRecord,type DraftPolicy } from '@/shared/api/draftPlans';
 
 const record={draft_id:'draft',revision:3} as DraftRecord;
@@ -52,4 +53,49 @@ it('keeps unsaved values when collapsed and exposes historical versions without 
   rerender(<PlanPolicyPanel record={record} mayEdit={false} timezone="UTC" onSaved={vi.fn()}/>);
   expect(screen.queryByRole('button',{name:'Изменить условия расчёта'})).not.toBeInTheDocument();
   expect(screen.queryByRole('button',{name:'Сохранить условия новой версией'})).not.toBeInTheDocument();expect(api.changePolicy).not.toHaveBeenCalled();
+});
+
+it('shows an explicit shift fund without exposing the incompatible daily editor',async()=>{
+  vi.mocked(api.policy).mockResolvedValue({record,policy:shiftPolicy});
+  render(<PlanPolicyPanel record={record} mayEdit timezone="UTC" onSaved={vi.fn()}/>);
+  const summary=await screen.findByLabelText('Условия расчёта версии');
+  expect(summary).toHaveTextContent('Фонд по сменам');
+  expect(summary.textContent?.replace(/\s/g,' ')).toContain('учётный — 1 320 мин');
+  expect(summary).toHaveTextContent('плановый — 880 мин');
+  expect(summary).toHaveTextContent('резерв — 440 мин');
+  expect(summary).toHaveTextContent('TEST ONLY explicit shift fund');
+  expect(summary).toHaveTextContent('Учитываются все известные интервалы занятости');
+  expect(screen.queryByRole('button',{name:'Изменить условия расчёта'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('spinbutton',{name:'Полезная ёмкость сотрудника за 24 часа присутствия'})).not.toBeInTheDocument();
+  expect(screen.getByText(/Эта форма изменяет только суточную ёмкость/)).toBeVisible();
+  expect(api.changePolicy).not.toHaveBeenCalled();
+});
+
+it('preserves the nested shift fund when reviewing a policy and keeps legacy missing/null distinct',()=>{
+  expect(reviewedPolicy(shiftPolicy).shift_budget).toEqual(shiftPolicy.shift_budget);
+  expect(reviewedPolicy(newPolicy())).not.toHaveProperty('shift_budget');
+  expect(reviewedPolicy({...newPolicy(),shift_budget:null}).shift_budget).toBeNull();
+});
+
+it('reads an unconfirmed shift policy without offering mutations to a reader',async()=>{
+  vi.mocked(api.policy).mockResolvedValue({record,policy:{...shiftPolicy,capacity_confirmed:false,capacity_status:'provisional'}});
+  render(<PlanPolicyPanel record={record} mayEdit={false} timezone="UTC" onSaved={vi.fn()}/>);
+  expect(await screen.findByLabelText('Условия расчёта версии')).toHaveTextContent('Фонд по сменам · Предварительно');
+  expect(screen.getByText(/Неизвестные значения блокируют утверждение/)).toBeVisible();
+  expect(screen.queryByRole('button',{name:'Изменить условия расчёта'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  expect(api.changePolicy).not.toHaveBeenCalled();
+});
+
+it('removes the open daily editor when a refreshed revision uses a shift fund',async()=>{
+  const user=userEvent.setup(),{rerender}=render(<PlanPolicyPanel record={record} mayEdit timezone="UTC" onSaved={vi.fn()}/>);
+  await user.click(await screen.findByRole('button',{name:'Изменить условия расчёта'}));
+  await user.type(screen.getByLabelText('Причина изменения условий'),'TEST ONLY unsaved daily policy');
+  const next={...record,revision:4};
+  vi.mocked(api.policy).mockResolvedValue({record:next,policy:shiftPolicy});
+  rerender(<PlanPolicyPanel record={next} mayEdit timezone="UTC" onSaved={vi.fn()}/>);
+  expect(await screen.findByText(/Эта форма изменяет только суточную ёмкость/)).toBeVisible();
+  expect(screen.queryByRole('button',{name:'Сохранить условия новой версией'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('spinbutton',{name:'Полезная ёмкость сотрудника за 24 часа присутствия'})).not.toBeInTheDocument();
+  expect(api.changePolicy).not.toHaveBeenCalled();
 });

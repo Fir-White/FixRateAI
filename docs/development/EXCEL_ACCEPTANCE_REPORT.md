@@ -48,7 +48,17 @@ Reviewer нашёл и lead воспроизвёл P1 (RED2 FAIL: exact4сек �
 
 12 новых review cases: полночь/tight availability, crew2 при1, frozen adjacency/gap, partial frozen60+pending60 при фонде90 и другой работе30→5400с один раз,4 night-tail boundaries,2 real publish/start cases. Полные смены/соседние bookings и конфигурация1320/880/440 — синтетические параметры, не подтверждённый норматив. Отдельный shift-specific403 не проверен; native CP-геометрия целосекундная консервативная, model_complete/proof отключаются при потере точности. UI просмотра/редактирования, production Playwright и DEMO-05/07/реальная книга этим срезом не приняты.
 
-**Граница:** только внутренний чистый расчёт одной уже установленной полной смены; это не доказательство полноты ресурсов/размещаемости, не новый API-режим, не PostgreSQL/CP-SAT/браузерная приёмка DEMO-05/07. Прежние публичные политики и digest пока не менялись.
+### Сменный UI: чтение и сохранность · промежуточная проверка
+
+`PolicySummary`, whole-version summary в validation/load и запрет несовместимого суточного editor реализованы без создания UI сменной политики. Независимый первый полный Vitest781 PASS, затем784; **после окончательного UX-исправления786 PASS/86 файлов,155,71 с**, typecheck exit0/21,36 с,388 SHA unchanged и совпали с текущими у lead. B–G в9 baseline-файлах независимо сверены по manifest и применению delta в памяти; это не проверка всего репозитория.
+
+Отдельно восстановлено уже разрешённое чтение нагрузки руководителем: точное POST+UUID исключение не пропускает CSRF/role/site проверки, capability `draft_load` доступен той же роли без изменения PLAN/EDIT. RED6 FAIL; lead/независимый QA **186 PASS/51,57 с и186 PASS/51,83 с**,7 модулей,23 subprocess checks каждого exit0. Полные строки14 таблиц не меняются после повторных/параллельных HTTP и MCP; deny-write/CSRF/foreign/revocation проверены.
+
+Production `spec11-shift-ui-web2` — **6 PASS/26,8 с**,1440/390/320 × ГИ/Р, реальная временная PG001–047, все6 checks exit0. Whole-shift880/840/40/0мин, локальный month filter без API-повтора, reload/history1→2/Back/Forward, editor guard, unknown отдельно от0; SQL14 полных таблиц/source state unchanged. Предыдущий web1 —6 FAIL только из-за ошибочного нового E2E-ожидания0 для неподтверждённого агрегата: backend намеренно возвращает null всем4 агрегатам. Исправлен тест, не продукт; reviewer подтвердил корректность и дополнительный отдельный известный0чел.-ч.
+
+UX нашёл P2 неоднозначной причины режима просмотра руководителя; RED2 FAIL/7 PASS, после display-only `mayEditLatest`3callers и нейтрального «Работ: N» —25 целевыхPASS, затем полный786 выше. Реальные mutation gates не менялись. Финальный независимый `spec11-shift-ui-reason-independent-web`: **8 PASS/35,1 с**,1440/768/390/320 ×ГИ/Р, все6 runner checks exit0; SQL14/source unchanged,0calendar/0orders. Lead просмотрел5 финальных кадров, UX —16; **P2 закрыт**, новых видимыхP1/P2 нет. Это bounded visual acceptance чтения, не всего продукта.
+
+8metricsJSON/32PNG сохранены. CPU×1 local: cold-ready547–1116мс, filter27–52мс, wheel-window framep95 8,1–8,5мс,5load-preview наслучай. Это одиночные замеры без comparison/SLO; rAF окно начинается до wheel, не доказывает физический scrollFPS. Live Penpot, физический touch, ERP natural-dialogue `draft_load`, UI настройки и DEMO-05/07/09/14 полностью не приняты.
 
 | Категория | Состояние |
 | --- | --- |

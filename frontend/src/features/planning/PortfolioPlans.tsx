@@ -35,7 +35,7 @@ function LinkedPortfolio({workspace,timezone,mayEdit,mayApprove=false,maySources
   const record=query.data.record;
   return <div key={`${record.draft_id}:${record.revision}`} className="space-y-4">
     {maySources&&<SavedEvidence id={record.draft_id} revision={record.revision}/>}
-    <SavedPlan record={record} timezone={timezone} mayEdit={mayEdit&&record.revision===query.data.head} mayApprove={mayApprove}
+    <SavedPlan record={record} timezone={timezone} mayEditLatest={mayEdit} mayEdit={mayEdit&&record.revision===query.data.head} mayApprove={mayApprove}
       onSaved={workspace.selectDraft} onPickVersion={workspace.selectDraft} workspace={workspace}/>
   </div>;
 }

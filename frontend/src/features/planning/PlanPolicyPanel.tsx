@@ -13,8 +13,9 @@ export default function PlanPolicyPanel({record,mayEdit,timezone,onSaved}:{recor
   return <section className="space-y-3 rounded-xl border border-line p-4" aria-label="Параметры расчёта и доступ объекта"><h3 className="font-semibold">Параметры расчёта и доступ объекта</h3>
     {query.status==='loading'&&<LoadingState/>}{query.status==='error'&&<><ErrorState description={query.error}/><Button variant="secondary" onClick={()=>setRetry(n=>n+1)}>Повторить загрузку параметров</Button></>}
     {query.status==='success'&&<><PolicySummary value={query.data.policy} timezone={timezone}/>{(query.data.policy.format_version!==2||query.data.policy.access_status!=='confirmed'||!query.data.policy.capacity_confirmed)&&<Callout>Уточните и подтвердите условия перед расчётом и выпуском. Неизвестные значения блокируют утверждение.</Callout>}
-      {mayEdit&&<Button variant="secondary" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{open?'Свернуть параметры':'Изменить условия расчёта'}</Button>}
-      {mayEdit&&<div hidden={!open} inert={!open}><Editor record={record} policy={query.data.policy} timezone={timezone} onSaved={onSaved}/></div>}
+      {mayEdit&&query.data.policy.shift_budget&&<Callout>Для этой версии настроен сменный фонд. Эта форма изменяет только суточную ёмкость, поэтому редактирование здесь недоступно. Сохранённые параметры не изменены.</Callout>}
+      {mayEdit&&!query.data.policy.shift_budget&&<Button variant="secondary" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{open?'Свернуть параметры':'Изменить условия расчёта'}</Button>}
+      {mayEdit&&!query.data.policy.shift_budget&&<div hidden={!open} inert={!open}><Editor record={record} policy={query.data.policy} timezone={timezone} onSaved={onSaved}/></div>}
     </>}
   </section>;
 }

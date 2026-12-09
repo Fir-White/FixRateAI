@@ -27,6 +27,14 @@ Browser scout обнаружил прежний403: director включён в R
 
 Независимый backend QA `ses_da560faeaffePFqLmqYtJzrSHV` завершён: **186 PASS/51,83 с**, весь wrapper72,97 с/exit0;25 итоговых записей,23 subprocess exit0. Lead прочитал первичный pytest/results/execution, сверил5 SHA с текущими. Для UI boundary lead создал доступные workspace-копии9 baseline-файлов и unified delta в `reports/excel-end-to-end/spec11-shift-ui-boundary`, все исходные SHA manifest совпали; рабочие файлы не перезаписывались.
 
+## Сменный фонд · чтение сохранённых версий
+
+**Сменный UI read/preservation независимо принят:** lead изменил7 существующих frontend-файлов, добавил `ShiftBudgetSummary.tsx`;3 unit-файла и shared `shiftBudgetFixture.ts`. `PolicySummary` различает фонд смены и суточную ёмкость; daily Editor недоступен для сохранённой shift-политики (runtime spread уже сохранял nested поле). Whole-version summary не меняет scope от month filter; null дня объяснён сменным учётом, настоящий null агрегата неизвестен; BigInt formatter показывает точные минуты/секунды без Number. История/роли/гейты B–G сохранены. Это не создание/редактирование сменной политики.
+
+Финальный QA после UX `spec11-shift-ui-reason-independent`: **786 PASS/86 файлов,155,71 с**, typecheck0/21,36 с; production `...-web` **8 PASS/35,1 с**, runner78,93 с, все6 checks exit0. Lead прочитал primarylogs/execution/SQL и сверил388 текущих SHA с QA — совпали. SQL14 полных таблиц unchanged,3 версии/0calendar/0orders;8metricsJSON и32PNG сохранены. Cold-ready547–1116мс, month filter27–52мс, wheel-windowp95 8,1–8,5мс, по5load-preview. Это разовыеCPU×1 локальные измерения, не SLO или before/after. 047 SHA прежний.
+
+UX повтор `ses_da55b7d65ffeCQnJZk1gqtXL7q` просмотрел16 новых production-кадров: chiefv1/directorv1v2 на4 ширинах и selectedwhole/unknown320/1440. **P2 и «1 работ» закрыты**, новых видимыхP1/P2 нет; lead отдельно просмотрел5 новых кадров. Принят только визуальный read/preservation, не editor/DEMO/livePenpot/physicaltouch.
+
 ## Точка возобновления
 
 1. Сверить ветку, diff и [решения](DECISIONS.md). Ведущий не редактировал появившийся извне diff `opencode.jsonc`, он не относится к Excel. Изолированное дерево `excel-e2e-baseline-check-20261208` на `513c148` сохранено для повторов. Сведения о чужих сессиях не получены.

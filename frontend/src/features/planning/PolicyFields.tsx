@@ -1,6 +1,7 @@
 import type { ConfirmationStatus,DraftPolicy,ServiceWindow } from '@/shared/api/draftPlans';
 import { Button } from '@/shared/ui/Button';
 import { FieldCaption,Input,Select,Textarea } from '@/shared/ui/Form';
+import {formatPersonHours} from '@/shared/lib/format';
 
 const statuses={unknown:'Не известно',provisional:'Предварительно',confirmed:'Подтверждено'};
 export const weekdays=['Понедельник','Вторник','Среда','Четверг','Пятница','Суббота','Воскресенье'];
@@ -39,7 +40,8 @@ export function PolicyFields({value:p,onChange,timezone}:{value:DraftPolicy;onCh
 }
 
 export function PolicySummary({value:p,timezone}:{value:DraftPolicy;timezone:string}) {
-  return <div className="space-y-2 text-sm" aria-label="Условия расчёта версии"><p>Полезная ёмкость: {p.capacity_hours_per_24h??'не указана'} ч / 24 ч присутствия · {statuses[p.capacity_status??(p.capacity_confirmed?'confirmed':'unknown')]}</p>{p.capacity_ref&&<p className="whitespace-pre-wrap break-words text-muted">Основание ёмкости: {p.capacity_ref}</p>}
+  const shift=p.shift_budget;
+  return <div className="space-y-2 text-sm" aria-label="Условия расчёта версии">{shift?<><p>Фонд по сменам · {statuses[p.capacity_status??(p.capacity_confirmed?'confirmed':'unknown')]}</p><p>На смену: учётный — {formatPersonHours(String(shift.accounted_minutes))} мин; плановый — {formatPersonHours(String(shift.planned_minutes))} мин; резерв — {formatPersonHours(String(shift.accounted_minutes-shift.planned_minutes))} мин.</p><p className="text-muted">Учитываются все известные интервалы занятости, включая завершённые. Смены и физическая доступность проверяются отдельно.</p></>:<p>Полезная ёмкость: {p.capacity_hours_per_24h??'не указана'} ч / 24 ч присутствия · {statuses[p.capacity_status??(p.capacity_confirmed?'confirmed':'unknown')]}</p>}{p.capacity_ref&&<p className="whitespace-pre-wrap break-words text-muted">Основание ёмкости: {p.capacity_ref}</p>}
     <p>Доступ: {p.format_version!==2?'требует проверки для нового выпуска':p.access_mode==='unrestricted'?'без дополнительных ограничений':p.access_mode==='weekly'?'по недельным окнам':'не определён'} · {statuses[p.access_status??'unknown']} · {timezone}</p>
     {!!p.service_windows?.length&&<ul>{p.service_windows.map((w,i)=><li key={i}>{weekdays[w.weekday-1]}: {clock(w.start_minute)}–{clock(w.end_minute)}{w.end_minute>=1440?' следующего дня':''}</li>)}</ul>}{p.access_ref&&<p className="whitespace-pre-wrap break-words text-muted">Основание доступа: {p.access_ref}</p>}
   </div>;

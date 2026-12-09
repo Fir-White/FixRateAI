@@ -16,6 +16,7 @@ import { JourneySteps } from '@/shared/ui/JourneySteps';
 import type { CatalogWorkspace } from '@/features/equipment/CatalogImports';
 import { PolicyFields,newPolicy } from './PolicyFields';
 import PlanPolicyPanel from './PlanPolicyPanel';
+import {ShiftBudgetSummaryView} from './ShiftBudgetSummary';
 const OptimizationPanel=lazy(()=>import('./OptimizationPanel'));
 const PublicationPanel=lazy(()=>import('./PublicationPanel'));
 const UndoPlanPanel=lazy(()=>import('./UndoPlanPanel'));
@@ -36,7 +37,7 @@ export function CatalogPlans({id,mayEdit,mayApprove=false,timezone,workspace}:{i
     {create&&<CreateDraft id={id} timezone={timezone} onSaved={record=>{setCreate(false);setOffset(0);setRefresh(n=>n+1);pick(record);}}/>}
     {query.status==='loading'&&<LoadingState/>}{query.status==='error'&&<ErrorState description={query.error}/>}
     {query.status==='success'&&<><ul className="space-y-2">{query.data.items.map(record=><li key={record.draft_id}><Button variant={selected?.draft_id===record.draft_id?'primary':'secondary'} onClick={()=>pick(record)}>{record.title} · версия {record.revision} · {formatPersonHours(record.total_person_hours)} чел.-ч</Button></li>)}</ul>{!query.data.total&&<p>Сохранённых вариантов пока нет.</p>}<PlanningPages offset={offset} total={query.data.total} onPage={setOffset}/></>}
-    {selected&&!workspace&&<SavedPlan key={`${selected.draft_id}:${selected.revision}`} record={selected} timezone={timezone} mayApprove={mayApprove} mayEdit={mayEdit&&selected.revision===head} onPickVersion={setSelected} onSaved={record=>{setRefresh(n=>n+1);pick(record);}}/>}
+    {selected&&!workspace&&<SavedPlan key={`${selected.draft_id}:${selected.revision}`} record={selected} timezone={timezone} mayApprove={mayApprove} mayEditLatest={mayEdit} mayEdit={mayEdit&&selected.revision===head} onPickVersion={setSelected} onSaved={record=>{setRefresh(n=>n+1);pick(record);}}/>}
   </section>;
 }
 
@@ -50,7 +51,7 @@ function LinkedPlan({id,workspace,timezone,mayEdit,mayApprove}:{id:string;worksp
   },[id,workspace.draftId,workspace.draftRevision],undefined,`linked-plan:${id}:${workspace.draftId}:${workspace.draftRevision}`);
   if(query.status==='loading')return <LoadingState label="Открытие сохранённого плана"/>;
   if(query.status==='error')return <ErrorState description={query.error}/>;
-  return <SavedPlan key={`${query.data.record.draft_id}:${query.data.record.revision}`} record={query.data.record} timezone={timezone} mayApprove={mayApprove} mayEdit={mayEdit&&query.data.record.revision===query.data.head} onPickVersion={workspace.selectDraft} onSaved={workspace.selectDraft} workspace={workspace}/>;
+  return <SavedPlan key={`${query.data.record.draft_id}:${query.data.record.revision}`} record={query.data.record} timezone={timezone} mayApprove={mayApprove} mayEditLatest={mayEdit} mayEdit={mayEdit&&query.data.record.revision===query.data.head} onPickVersion={workspace.selectDraft} onSaved={workspace.selectDraft} workspace={workspace}/>;
 }
 
 function CreateDraft({id,timezone,onSaved}:{id:string;timezone:string;onSaved:(r:DraftRecord)=>void}) {
@@ -85,7 +86,7 @@ function CreateDraft({id,timezone,onSaved}:{id:string;timezone:string;onSaved:(r
   </section>;
 }
 
-export function SavedPlan({record,timezone,mayEdit,mayApprove,onPickVersion,onSaved,workspace}:{record:DraftRecord;timezone:string;mayEdit:boolean;mayApprove:boolean;onPickVersion:(r:DraftRecord)=>void;onSaved:(r:DraftRecord)=>void;workspace?:CatalogWorkspace}) {
+export function SavedPlan({record,timezone,mayEdit,mayEditLatest,mayApprove,onPickVersion,onSaved,workspace}:{record:DraftRecord;timezone:string;mayEdit:boolean;mayEditLatest?:boolean;mayApprove:boolean;onPickVersion:(r:DraftRecord)=>void;onSaved:(r:DraftRecord)=>void;workspace?:CatalogWorkspace}) {
   const [undoOpen,setUndoOpen]=useState(false),[undoVisited,setUndoVisited]=useState(false),[loadVisited,setLoadVisited]=useState(false);
   const [period,setPeriod]=useState(''),[search,setSearch]=useState(''),[offset,setOffset]=useState(0),[root,setRoot]=useState<string|null>(null),[history,setHistory]=useState(false);
   const [axis,setAxis]=useState<DraftMonthAxis>('window');
@@ -124,8 +125,8 @@ export function SavedPlan({record,timezone,mayEdit,mayApprove,onPickVersion,onSa
     </details>
     <div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('schedule')}>← Даты и бригады</Button><Button onClick={()=>workspace.selectPlanView('publish')}>К утверждению и выпуску →</Button></div>
   </>}</Suspense>;
-  return <section className="space-y-5" aria-label="Сохранённая версия плана"><header className="journey-panel-heading"><h3 className="font-semibold">{record.title} · версия {record.revision}</h3><p className="text-sm">{formatDate(record.starts_on)} — {formatDate(record.ends_on)} · {record.author_name} · {record.occurrence_count} работ · {formatPersonHours(record.total_person_hours)} чел.-ч</p></header>
-    {!mayEdit&&<p className="text-sm text-muted">Открыта версия для просмотра. Изменять можно последнюю версию при наличии прав.</p>}
+  return <section className="space-y-5" aria-label="Сохранённая версия плана"><header className="journey-panel-heading"><h3 className="font-semibold">{record.title} · версия {record.revision}</h3><p className="text-sm">{formatDate(record.starts_on)} — {formatDate(record.ends_on)} · {record.author_name} · Работ: {record.occurrence_count} · {formatPersonHours(record.total_person_hours)} чел.-ч</p></header>
+    {!mayEdit&&<p className="text-sm text-muted">Открыта версия для просмотра. {mayEditLatest===false?'У вас нет права изменять планы.':mayEditLatest===true?'Это историческая версия. Чтобы внести изменения, откройте последнюю версию плана.':'Изменять можно последнюю версию при наличии прав.'}</p>}
     {workspace?<JourneySteps label="Этапы работы с планом" value={workspace.planView} onChange={workspace.selectPlanView} steps={[
       {id:'work',title:'Состав работ',content:()=>work},
       {id:'schedule',title:'Даты и бригады',description:'Рассчитайте варианты, проверьте назначения и примените выбранный вариант в новую версию.',content:()=>optimization},
@@ -142,7 +143,8 @@ export function SavedPlan({record,timezone,mayEdit,mayApprove,onPickVersion,onSa
 function ValidationReport({value}:{value:PlanValidation}) {
   const [days,setDays]=useState(false),[offset,setOffset]=useState(0);
   return <section className="space-y-3 rounded-xl border border-line p-4" aria-label="Результат проверки плана"><h4 className="font-semibold">{titleForStatus[value.status]}</h4><p>Размещено {formatPersonHours(value.placed_person_hours)} из {formatPersonHours(value.total_person_hours)} чел.-ч. Неразмещённых сегментов: {value.unplaced_segments}.</p><p className="text-xs text-muted">Снимок проверки: {value.checked_at}. Публикация не выполнялась.</p><ul className="space-y-2 text-sm">{value.issues.map((issue,index)=><li key={index}>{issue.row_number&&`Строка ${issue.row_number}: `}{issue.message}</li>)}</ul>{value.total_issues>value.issues.length&&<p className="text-sm">Показаны первые {value.issues.length} из {value.total_issues} замечаний. После исправлений повторите проверку.</p>}
-    <Button variant="ghost" aria-expanded={days} onClick={()=>setDays(v=>!v)}>Подневная нагрузка</Button>{days&&<><ul className="space-y-2 text-sm">{value.days.slice(offset,offset+25).map(day=><li key={day.date}>{formatDate(day.date)}: размещено {formatPersonHours(day.planned_person_hours)} чел.-ч · зарезервировано в черновике {formatPersonHours(day.reserved_person_hours)} ч присутствия · свободная полезная ёмкость {day.available_person_hours===null?'неизвестна':formatPersonHours(day.available_person_hours)}{day.deficit_person_hours!==null&&` · дефицит ${formatPersonHours(day.deficit_person_hours)}`}</li>)}</ul><PlanningPages offset={offset} total={value.days.length} onPage={setOffset}/></>}
+    {value.shift_budget_summary&&<ShiftBudgetSummaryView value={value.shift_budget_summary}/>}
+    <Button variant="ghost" aria-expanded={days} onClick={()=>setDays(v=>!v)}>Подневная нагрузка</Button>{days&&<><ul className="space-y-2 text-sm">{value.days.slice(offset,offset+25).map(day=><li key={day.date}>{formatDate(day.date)}: размещено {formatPersonHours(day.planned_person_hours)} чел.-ч · зарезервировано в черновике {formatPersonHours(day.reserved_person_hours)} ч присутствия · {value.shift_budget_summary?'Фонд учитывается по сменам':`свободная полезная ёмкость ${day.available_person_hours===null?'неизвестна':formatPersonHours(day.available_person_hours)}${day.deficit_person_hours!==null?` · дефицит ${formatPersonHours(day.deficit_person_hours)}`:''}`}</li>)}</ul><PlanningPages offset={offset} total={value.days.length} onPage={setOffset}/></>}
   </section>;
 }
 

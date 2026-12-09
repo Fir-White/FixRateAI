@@ -9,6 +9,7 @@ import { formatPersonHours } from '@/shared/lib/format';
 import { optimizationApi } from '@/shared/api/optimization';
 import { publicationApi } from '@/shared/api/publication';
 import { newPolicy } from '@/features/planning/PolicyFields';
+import {shiftSummary} from './shiftBudgetFixture';
 
 const record=(revision=1):DraftRecord=>({draft_id:'draft',revision,parent_revision:revision>1?revision-1:null,import_id:'source',title:'План СВиК',starts_on:'2027-01-01',ends_on:'2027-12-31',created_at:'2026-11-13T12:00:00Z',created_by:'chief',author_name:'Главный инженер',reason:'Проверенный источник',input_sha256:'a'.repeat(64),occurrence_count:1,segment_count:revision===1?1:3,total_person_hours:'3.000',status:'draft',ready_for_real_plan:false});
 const root:WorkOccurrence={occurrence_id:'root',site_id:'site',import_id:'source',source_sha256:'a'.repeat(64),parser_version:'test',source_row:8,decision_revision:1,source_cells:['B8','H8'],source_date:'2027-01-10',source_slot:'whole_day',title:'Обслуживание фильтра',operation_code:'1.4',maintenance_type:'ТО2',interpretation:'ALLOWED_WINDOW',equipment_ids:['asset'],earliest_date:'2027-01-01',latest_date:'2027-01-10',allowed_intervals:[{start_at:'2027-01-01T00:00:00+05:00',end_at:'2027-01-11T00:00:00+05:00'}],total_person_hours:'3.000',crew_size:1,splittable:true,min_segment_minutes:60,qualification_ids:[],qualifications_confirmed:true,included_rows:[],norm_ref:'Проверенная методика',norm_scope:'per_asset',policy_note:'Делимость разрешена'};
@@ -106,4 +107,42 @@ it('shows decimal labor hours with Russian separators without losing precision',
   expect(formatPersonHours('3.000')).toBe('3');
   expect(formatPersonHours('0.125')).toBe('0,125');
   expect(formatPersonHours('9999999999999.999').replace(/\s/g,' ')).toBe('9 999 999 999 999,999');
+});
+
+it('renders the shift summary in saved validation without inventing a daily fund',async()=>{
+  const report={...validation,shift_budget_summary:shiftSummary,days:[{
+    date:'2027-01-01',planned_person_hours:'3',reserved_person_hours:'3',
+    available_person_hours:null,deficit_person_hours:null}]};
+  vi.mocked(api.overview).mockResolvedValue({record:record(),months:[],validation:report});
+  vi.mocked(api.validate).mockResolvedValue(report);
+  const user=userEvent.setup();render(<CatalogPlans id="source" mayEdit timezone="UTC"/>);
+  await user.click(await screen.findByRole('button',{name:'План СВиК · версия 1 · 3 чел.-ч'}));
+  const result=await screen.findByRole('region',{name:'Результат проверки плана'});
+  expect(within(result).getByRole('group',{name:'Сменный фонд всей версии'})).toHaveTextContent('880 мин');
+  await user.click(within(result).getByRole('button',{name:'Подневная нагрузка'}));
+  expect(result).toHaveTextContent('Фонд учитывается по сменам');
+  expect(result).not.toHaveTextContent('полезная ёмкость неизвестна');
+});
+
+it('explains a reader permission restriction without suggesting a newer version will allow editing',async()=>{
+  const user=userEvent.setup();render(<CatalogPlans id="source" mayEdit={false} timezone="UTC"/>);
+  await user.click(await screen.findByRole('button',{name:'План СВиК · версия 1 · 3 чел.-ч'}));
+  const saved=await screen.findByRole('region',{name:'Сохранённая версия плана'});
+  expect(saved).toHaveTextContent('У вас нет права изменять планы.');
+  expect(saved).not.toHaveTextContent('Изменять можно последнюю версию при наличии прав');
+  expect(saved).toHaveTextContent('Работ: 1');
+  expect(within(saved).queryByRole('button',{name:'Изменить условия расчёта'})).not.toBeInTheDocument();
+});
+
+it('explains the historical restriction separately for an engineer who can edit the latest version',async()=>{
+  vi.mocked(api.list).mockResolvedValue({items:[record(2)],total:1});
+  const user=userEvent.setup();render(<CatalogPlans id="source" mayEdit timezone="UTC"/>);
+  await user.click(await screen.findByRole('button',{name:'План СВиК · версия 2 · 3 чел.-ч'}));
+  await user.click(await screen.findByRole('button',{name:'История версий плана'}));
+  await user.click(await screen.findByRole('button',{name:/Версия 1 ·/}));
+  const saved=await screen.findByRole('region',{name:'Сохранённая версия плана'});
+  expect(saved).toHaveTextContent('Это историческая версия.');
+  expect(saved).toHaveTextContent('Чтобы внести изменения, откройте последнюю версию плана.');
+  expect(saved).not.toHaveTextContent('У вас нет права изменять планы.');
+  expect(within(saved).queryByRole('button',{name:'Изменить условия расчёта'})).not.toBeInTheDocument();
 });
