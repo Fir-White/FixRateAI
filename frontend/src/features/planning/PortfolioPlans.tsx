@@ -1,5 +1,5 @@
-import { useRef,useState } from 'react';
-import { draftPlansApi,type DraftRecord,type DraftPolicy } from '@/shared/api/draftPlans';
+import { useEffect,useRef,useState } from 'react';
+import { draftPlansApi,type DraftRecord } from '@/shared/api/draftPlans';
 import { portfolioPlansApi as api,type PortfolioPreview } from '@/shared/api/portfolioPlans';
 import type { Requirement, RequirementsRequest } from '@/shared/api/requirements';
 import type { CatalogWorkspace } from '@/features/equipment/CatalogImports';
@@ -12,6 +12,9 @@ import { Callout } from '@/shared/ui/Callout';
 import { PlanningPages } from './PlanningChoices';
 import { SavedPlan } from './CatalogPlans';
 import { newPolicy,PolicyFields } from './PolicyFields';
+import {policyForm,serializePolicyForm} from './policyForm';
+import {usePlanningSave} from './usePlanningSave';
+import {useRetainedPlanningRead} from './useRetainedPlanningRead';
 import {EvidenceEditor,EvidenceFacts,SavedEvidence,type EvidenceSelection} from './PortfolioWorkbookEvidence';
 
 export function PortfolioPlans({workspace,timezone,mayEdit,mayApprove=false,maySources=false}:{workspace:CatalogWorkspace;timezone:string;
@@ -30,34 +33,38 @@ function LinkedPortfolio({workspace,timezone,mayEdit,mayApprove=false,maySources
     const record=workspace.draftRevision&&workspace.draftRevision!==head.revision?(await draftPlansApi.overview(workspace.draftId,workspace.draftRevision)).record:head;
     return {record,head:head.revision};
   },[workspace.draftId,workspace.draftRevision],undefined,`linked-portfolio:${workspace.draftId}:${workspace.draftRevision}`);
-  if(query.status==='loading')return <LoadingState label="Открытие общего плана"/>;
-  if(query.status==='error')return <ErrorState description={query.error}/>;
-  const record=query.data.record;
+  const retained=useRetainedPlanningRead(query,JSON.stringify([workspace.draftId,workspace.draftRevision]));
+  if(!retained)return query.status==='error'?<ErrorState description={query.error}/>:<LoadingState label="Открытие общего плана"/>;
+  const record=retained.record;
   return <div key={`${record.draft_id}:${record.revision}`} className="space-y-4">
+    {query.status==='error'&&<ErrorState description={query.error}/>}
     {maySources&&<SavedEvidence id={record.draft_id} revision={record.revision}/>}
-    <SavedPlan record={record} timezone={timezone} mayEditLatest={mayEdit} mayEdit={mayEdit&&record.revision===query.data.head} mayApprove={mayApprove}
+    <SavedPlan record={record} timezone={timezone} mayEditLatest={mayEdit} readAvailable={query.status==='success'} mayEdit={mayEdit&&record.revision===retained.head} mayApprove={mayApprove}
       onSaved={workspace.selectDraft} onPickVersion={workspace.selectDraft} workspace={workspace}/>
   </div>;
 }
 
-export function SavePortfolio({requirements,timezone,onSaved,maySources=false,evidenceTarget=null}:{requirements:RequirementsRequest;
-  timezone:string;onSaved:(r:DraftRecord)=>void;maySources?:boolean;evidenceTarget?:Requirement|null}) {
-  const [policy,setPolicy]=useState<DraftPolicy>(()=>({...newPolicy(),day_start_minute:requirements.catalog?.policy.day_start_minute??null,night_start_minute:requirements.catalog?.policy.night_start_minute??null}));
+export function SavePortfolio({requirements,timezone,onSaved,maySources=false,evidenceTarget=null,onPendingChange}:{requirements:RequirementsRequest;
+  timezone:string;onSaved:(r:DraftRecord)=>void;maySources?:boolean;evidenceTarget?:Requirement|null;onPendingChange?:(pending:boolean)=>void}) {
+  const [policy,setPolicy]=useState(()=>policyForm({...newPolicy(),day_start_minute:requirements.catalog?.policy.day_start_minute??null,night_start_minute:requirements.catalog?.policy.night_start_minute??null}));
   const [title,setTitle]=useState('Общий план ТО'),[reason,setReason]=useState(''),[preview,setPreview]=useState<PortfolioPreview|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [evidence,setEvidence]=useState<EvidenceSelection>([]),[checkingEvidence,setCheckingEvidence]=useState(false);
+  const writer=usePlanningSave(api.create,onSaved),parsed=serializePolicyForm(policy),locked=busy||writer.busy||writer.pending;
+  useEffect(()=>{onPendingChange?.(writer.busy||writer.pending);},[onPendingChange,writer.busy,writer.pending]);
+  useEffect(()=>()=>onPendingChange?.(false),[onPendingChange]);
   const key=useRef(crypto.randomUUID());
-  const input={kind:'portfolio' as const,requirements,policy,...(maySources&&evidence.length?{workbook_evidence:evidence.map(row=>row.claim)}:{})};
+  const input=parsed.policy?{kind:'portfolio' as const,requirements,policy:parsed.policy,...(maySources&&evidence.length?{workbook_evidence:evidence.map(row=>row.claim)}:{})}:null;
   return <section className="space-y-3 rounded-xl border border-line p-4" aria-label="Сохранение общего состава"><h3 className="font-semibold">Сохранить общий состав в план</h3><p className="text-sm text-muted">В новую версию войдут только новые работы всего выбранного состава. Поиск и страница списка не ограничивают план. Выданные и принятые задания сохраняются в сведениях об источнике.</p>
-    <fieldset disabled={busy} className="min-w-0 space-y-4"><details><summary>Условия расчёта: полезное время и доступ</summary><div className="mt-3"><PolicyFields value={policy} timezone={timezone} onChange={p=>{setPolicy(p);setPreview(null);key.current=crypto.randomUUID();}}/></div></details><p className="text-sm">Неизвестные условия можно уточнить в сохранённом плане. Размещение требует подтверждённых условий и реальных смен сотрудников.</p>
+    <fieldset disabled={locked} className="min-w-0 space-y-4"><details><summary>Условия расчёта: полезное время и доступ</summary><div className="mt-3"><PolicyFields value={policy} timezone={timezone} onChange={p=>{setPolicy(p);setPreview(null);setError('');writer.clearError();key.current=crypto.randomUUID();}}/></div></details><p className="text-sm">Неизвестные условия можно уточнить в сохранённом плане. Размещение требует подтверждённых условий и реальных смен сотрудников.</p>
       {maySources&&<EvidenceEditor item={evidenceTarget} selected={evidence} onPending={setCheckingEvidence} onChange={value=>{
         setEvidence(value);setPreview(null);key.current=crypto.randomUUID();
       }}/>}
-      <Button variant="secondary" disabled={checkingEvidence} onClick={async()=>{setBusy(true);setError('');setPreview(null);try{setPreview(await api.preview(input));key.current=crypto.randomUUID();}catch(e){setError(e instanceof Error?e.message:'Не удалось проверить общий план');}finally{setBusy(false);}}}>Проверить общий черновик</Button>
+      <Button variant="secondary" disabled={checkingEvidence||!input} onClick={async()=>{if(locked||checkingEvidence||!input)return;setBusy(true);setError('');writer.clearError();setPreview(null);try{setPreview(await api.preview(input));key.current=crypto.randomUUID();}catch(e){setError(e instanceof Error?e.message:'Не удалось проверить общий план');}finally{setBusy(false);}}}>Проверить общий черновик</Button>
       {preview&&<div className="space-y-3"><p>{preview.total_occurrences} новых работ · {formatPersonHours(preview.total_person_hours)} чел.-ч. Уже выдано или принято: {preview.excluded_occurrences}.</p><ul className="space-y-2 text-sm">{preview.issues.map((x,i)=><li key={i}>{x.message}</li>)}</ul>{preview.total_issues>preview.issues.length&&<p>Показаны первые {preview.issues.length} из {preview.total_issues} замечаний. Полный состав замечаний доступен выше.</p>}
         {!!preview.workbook_evidence?.length&&<EvidenceFacts items={preview.workbook_evidence}/>}
         <label className="block"><FieldCaption>Название общего плана</FieldCaption><Input aria-label="Название общего плана" maxLength={256} value={title} onChange={e=>{setTitle(e.target.value);key.current=crypto.randomUUID();}}/></label><label className="block"><FieldCaption>Основание общего плана</FieldCaption><Textarea aria-label="Основание общего плана" maxLength={2000} value={reason} onChange={e=>{setReason(e.target.value);key.current=crypto.randomUUID();}}/></label>
-        <Button disabled={checkingEvidence||!preview.can_save||!title.trim()||!reason.trim()} onClick={async()=>{setBusy(true);setError('');try{onSaved(await api.create(input,preview.input_sha256,key.current,title,reason));}catch(e){setError(e instanceof Error?e.message:'Не удалось сохранить общий план');}finally{setBusy(false);}}}>Сохранить общий план</Button>
+        <Button disabled={checkingEvidence||!input||!preview.can_save||!title.trim()||!reason.trim()} onClick={async()=>{if(locked||checkingEvidence||!input||!preview.can_save||!title.trim()||!reason.trim())return;setError('');await writer.save(input,preview.input_sha256,key.current,title,reason);}}>Сохранить общий план</Button>
       </div>}
-    </fieldset>{error&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}
+    </fieldset>{writer.pending&&<><Callout>Результат сохранения неизвестен. Поля сохранены и заблокированы; повторяется только исходная команда с прежним ключом.</Callout><Button variant="secondary" disabled={writer.busy} onClick={()=>void writer.retry()}>Повторить ту же попытку сохранения</Button></>}{(error||writer.error)&&<div role="alert"><Callout tone="danger">{error||writer.error}</Callout></div>}
   </section>;
 }

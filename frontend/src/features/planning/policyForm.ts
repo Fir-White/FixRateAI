@@ -43,6 +43,12 @@ function positiveMinutes(raw:string):number|null {
   return value>0n&&value<=BigInt(Number.MAX_SAFE_INTEGER)?Number(value):null;
 }
 
+export function shiftReserveMinutes(form:PolicyFormState):number|null {
+  if(form.mode!=='shift')return null;
+  const accounted=positiveMinutes(form.accountedMinutes),planned=positiveMinutes(form.plannedMinutes);
+  return accounted!==null&&planned!==null&&planned<=accounted?accounted-planned:null;
+}
+
 // Preserve the existing Decimal contract, including scientific notation, without
 // rounding an invalid fraction into a permitted thousandth of an hour.
 function validDailyHours(raw:string):boolean {

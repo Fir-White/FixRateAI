@@ -48,6 +48,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--grep", help="Optional Playwright test name filter")
     parser.add_argument("--shift-budget-ui",action="store_true",help="Read synthetic whole-shift versions without business writes")
+    parser.add_argument("--shift-policy-editor",action="store_true",help="Edit and create synthetic shift policies with a separate SQL mutation oracle")
     parser.add_argument("--order-table", action="store_true", help="Enable the synthetic one-time order fixture and worksheet E2E")
     parser.add_argument("--workbook-order", action="store_true", help="Publish a disposable order for the Excel review flow")
     parser.add_argument("--common-planning", action="store_true",
@@ -60,13 +61,13 @@ def main():
                         help="Also capture grounded v4 replies using an already pinned local Ollama model")
     parser.add_argument("--documentation-video", action="store_true", help="Also record the two main role journeys")
     args = parser.parse_args()
-    if args.shift_budget_ui and any(getattr(args,name,False) for name in (
+    if (args.shift_budget_ui or args.shift_policy_editor) and (args.shift_budget_ui and args.shift_policy_editor or any(getattr(args,name,False) for name in (
         "grep","order_table","workbook_order","common_planning","common_planning_publish",
         "monthly_check","monthly_assembly","catalog_source_months","annual_release","mixed_year",
-        "documentation","readme","documentation_local_ai","documentation_video")):
-        parser.error("Shift-budget UI uses its own isolated read-only fixture and fixed test selection")
+        "documentation","readme","documentation_local_ai","documentation_video"))):
+        parser.error("Choose one isolated shift UI fixture with its own fixed test selection")
     output, logs = prepare_run(args.output)
-    shift_source=shift_source_state() if args.shift_budget_ui else None
+    shift_source=shift_source_state() if args.shift_budget_ui or args.shift_policy_editor else None
     if shift_source is not None:
         (output/"source-state.json").write_text(json.dumps(shift_source,indent=2)+"\n",encoding="utf-8")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "backend"), str(ROOT)]), PYTHONUTF8="1")
@@ -77,6 +78,7 @@ def main():
     env.pop("FIXRATE_WORKBOOK_ISSUED_ORDER", None)
     env.pop("FIXRATE_COMMON_PLANNING_FIXTURE", None)
     env.pop("FIXRATE_SHIFT_BUDGET_FIXTURE", None)
+    env.pop("FIXRATE_SHIFT_POLICY_EDITOR_FIXTURE", None)
     env.pop("FIXRATE_TEST_PUBLISH", None)
     env.pop("FIXRATE_COMMON_PLANNING_TEST_DB", None)
     env.pop("FIXRATE_COMMON_PLANNING_TEST_PYTHON", None)
@@ -124,8 +126,8 @@ def main():
         env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor", FIXRATE_PERMISSION_PROFILE="legacy",
                    FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_AGENT_LIVE="0", MAINTENANCE_SCHEDULER="false",
                    OPTIMIZATION_WORKER="true")
-    if args.shift_budget_ui:
-        args.grep="shift budget read"
+    if args.shift_budget_ui or args.shift_policy_editor:
+        args.grep="shift policy editor" if args.shift_policy_editor else "shift budget read"
         for key in ("FIXRATE_UNDO_LOAD_E2E","FIXRATE_CUSTOMER_XLSX_DIR","FIXRATE_CUSTOMER_XLSX_TEST_DB"):
             env.pop(key,None)
         env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor,director",FIXRATE_PERMISSION_PROFILE="legacy",
@@ -143,6 +145,7 @@ def main():
         postgres_hidden = dict(creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup, stdin=subprocess.DEVNULL)
     api = postgres = None
     shift_budget = None
+    shift_policy_editor = None
     results = []
 
     def executable(name):
@@ -241,6 +244,16 @@ def main():
                     env["FIXRATE_SHIFT_BUDGET_FIXTURE"]=json.dumps({key:value for key,value in shift_budget.items() if key!="baseline"})
                 finally:
                     engine.dispose()
+            if args.shift_policy_editor:
+                from tests.fixtures.shift_policy_editor_e2e import prepare_shift_policy_editor
+
+                engine=make_engine(url)
+                try:
+                    shift_policy_editor=prepare_shift_policy_editor(engine,base_url,password)
+                    env["FIXRATE_SHIFT_POLICY_EDITOR_FIXTURE"]=json.dumps({
+                        key:value for key,value in shift_policy_editor.items() if key!="baseline"})
+                finally:
+                    engine.dispose()
             common_planning = None
             if args.workbook_order or args.common_planning:
                 from tests.fixtures.workbook_order_e2e import prepare_order
@@ -269,6 +282,28 @@ def main():
             try:
                 run("browser_e2e", command, browser_env, ROOT / "frontend")
             finally:
+                if shift_policy_editor is not None:
+                    from tests.fixtures.shift_policy_editor_e2e import check_shift_policy_editor
+
+                    engine=make_engine(url)
+                    try:
+                        outcome=check_shift_policy_editor(engine,shift_policy_editor)
+                        (output/"shift-policy-editor-postgres.json").write_text(json.dumps(outcome,indent=2)+"\n",encoding="utf-8")
+                        results.append(dict(check="shift_policy_editor_postgres",exit_code=0))
+                    except Exception as exc:
+                        (output/"shift-policy-editor-postgres.json").write_text(json.dumps(
+                            dict(baseline_preserved=False,error_code=type(exc).__name__),indent=2)+"\n",encoding="utf-8")
+                        results.append(dict(check="shift_policy_editor_postgres",exit_code=1))
+                        raise
+                    finally:
+                        engine.dispose()
+                        after_source=shift_source_state()
+                        same_source=after_source==shift_source
+                        (output/"source-state-after.json").write_text(json.dumps(
+                            dict(unchanged=same_source,state=after_source),indent=2)+"\n",encoding="utf-8")
+                        results.append(dict(check="shift_policy_editor_source_unchanged",exit_code=int(not same_source)))
+                        if not same_source:
+                            raise RuntimeError("Shift policy editor sources changed during verification")
                 if shift_budget is not None:
                     from tests.fixtures.shift_budget_e2e import check_shift_budget
 

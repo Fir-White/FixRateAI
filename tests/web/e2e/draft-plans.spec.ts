@@ -59,6 +59,7 @@ for(const [index,width] of [1440,390,320].entries()) {
     await form.getByLabel('Поиск подготовленных операций').fill(operationNumber);
     await form.getByRole('checkbox',{name:new RegExp('SYNTHETIC OPERATION '+operationNumber)}).check();
     await calendarDate(page,'Начало горизонта','01.01.2027');await calendarDate(page,'Конец горизонта','31.12.2027');
+    await form.getByLabel('Способ учёта ёмкости').selectOption('daily');
     await form.getByLabel('Полезная ёмкость сотрудника за 24 часа присутствия').fill('24');
     await form.getByLabel('Источник политики ёмкости').fill('TEST ONLY synthetic capacity');
     await form.getByLabel('Статус полезной ёмкости').selectOption('confirmed');

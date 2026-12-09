@@ -37,6 +37,7 @@ for(const width of [1440,390,320])test.describe(`Portfolio at ${width}px`,()=>{
     await expect(drawer.getByRole('link',{name:'Скачать исходный Excel'})).toHaveCount(0);
     await drawer.getByRole('button',{name:'Закрыть подробности'}).click();
     await saved.getByRole('button',{name:'Изменить условия расчёта'}).click();
+    await saved.getByLabel('Способ учёта ёмкости').selectOption('daily');
     await saved.getByLabel('Полезная ёмкость сотрудника за 24 часа присутствия').fill('24');
     await saved.getByLabel('Источник политики ёмкости').fill('TEST ONLY synthetic capacity for QA');
     await saved.getByLabel('Статус полезной ёмкости').selectOption('confirmed');

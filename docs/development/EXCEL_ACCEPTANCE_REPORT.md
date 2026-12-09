@@ -60,6 +60,18 @@ UX нашёл P2 неоднозначной причины режима прос
 
 8metricsJSON/32PNG сохранены. CPU×1 local: cold-ready547–1116мс, filter27–52мс, wheel-window framep95 8,1–8,5мс,5load-preview наслучай. Это одиночные замеры без comparison/SLO; rAF окно начинается до wheel, не доказывает физический scrollFPS. Live Penpot, физический touch, ERP natural-dialogue `draft_load`, UI настройки и DEMO-05/07/09/14 полностью не приняты.
 
+### Сменный editor · функциональная проверка, визуальная приёмка открыта
+
+Чистая модель сохранена в `514ee64`:50 новыхpurecases, полный836PASS/type0. Последующий незакоммиченный editor использует rawstate во всех3родителях; invalid сбрасываетpreview и блокирует отправку. Режимы не теряют локальные значения, но отправляют только выбранную ветвь; сменные минуты/charge/подтверждение явные. Неопределённый результат замораживает точнуюкоманду/ключ, retry не создаёт новыйключ. Reviewer findings о размонтировании формы и freshness новой записи воспроизведены RED и закрыты по коду; scoped retention не даёт новых прав.
+
+Независимый `spec11-policy-editor-independent-final` **до двух последних визуальных исправлений**:860PASS/89файлов/224,56с, typecheck0/48,81с;17pureoraclePASS/3,22с;1087SHAunchanged. Отдельный PostgreSQL `spec11-policy-editor-pg-independent`:46PASS/33,05с,25checks0, fresh/upgrade001–047,462SHAunchanged. Lead прочитал первичные logs/results и подтвердил SHA. Наборы не суммируются и не являются полным backend-suite.
+
+Production `…-independent-final-web`:4PASS/36,3с на1440/768/390/320×900. Реальные4policy revisions и4UIportfolio creations, первыеpost-commit408→точныйretry без лишнейверсии; directorPOST сCSRF403. НезависимыйSQLoracle:11versions/8добавлений/8audits, baseline14таблицсохранён,12таблицполностьюравны, точные1320/870…840 и600/450, прежниеroots/segments/crew/locks, норматив14ч неизменён;calendar/orders0. Negativeoracles воспроизвели2SHA-corruptions и проверяют все14таблиц; canonicalJSON/hashlib не используетproductiondigest.
+
+Смежный `…-independent-final-read`:8PASS/39,7с, SQL14 полностьюunchanged/3versions, прежнийread-onlyoracle не ослаблен. Обаrunner по6checks0/sourceunchanged. Transport-exclusion допускает лишь один исходныйобъектPOST408 и соответствующее стандартноесообщениеconsole; unitRED2FAIL затем2PASS, runtimeподтверждён. Предыдущийweb1 имел4FAIL из-за ошибочногоwhitelist URL чтения; исправлен толькоtestguard, не продукт, SQLсохранился.
+
+UX просмотрел29PNG +2архивныхreference: дваP2 — обрезанныйaccess-option и слабаяошибкауdisabledsave. После RED2FAIL/2,53с внесены короткаяподпись с прежнимvalue, явное«Ошибка:»/danger-token и сводкаactualerrors вконцеобщейформы;39целевыхPASS/20,27с. Первыйtypecheck выявил неподдерживаемыйtestoption `exact`, удалёнтолькотестовыйoption. **СвежийQA `spec11-policy-editor-ux-independent`: full857PASS/5FAIL/262,15с (router timeouts5000), type0/37,57с, productioneditor4PASS/39,5с иread8PASS/42,3с;1088SHAunchanged, обаSQL/sourcePASS.** Отдельныйнеизменённыйrouterвоспроизвёлтеже5FAIL/20PASS; исследованиевыявилоCSSaccessibilitytraversalвjsdom, исправлениеещёнепринято. Общаязелёнаярегрессиянеподтверждена. Независимыйcode-safetyreview UX-правок безP1/P2; визуальныйповторBLOCKED ошибкойдоступностиUXмодели `Country, region, or territory not supported`, замена не запускалась. Реальнаякнига/UAT/livePenpot/physicaltouch/SLO иDEMO этим не приняты; инженерныйпрогресс65%.
+
 | Категория | Состояние |
 | --- | --- |
 | Реализовано | Вход сохранён в `513c148`, B1 — в `ef5ae9b`. Точный no-op сохраняет байты. Неопределённая запись повторяется со старым ключом, пустой загружаемый файл не становится новой версией. |

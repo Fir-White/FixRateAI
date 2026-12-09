@@ -161,6 +161,7 @@ for(const width of [1440,390])test(`real common portfolio · две книги, 
     await expect(form.getByRole('list',{name:'Выбранные отметки'})).toContainText(book.name);
   }
   await form.getByText('Условия расчёта: полезное время и доступ',{exact:true}).click();
+  await form.getByLabel('Способ учёта ёмкости').selectOption('daily');
   await form.getByLabel('Полезная ёмкость сотрудника за 24 часа присутствия').fill('24');
   await form.getByLabel('Источник политики ёмкости').fill('TEST: учебная подтверждённая ёмкость');
   await form.getByLabel('Статус полезной ёмкости').selectOption('confirmed');

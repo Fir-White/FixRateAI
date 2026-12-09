@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {policyForm,changeCapacityForm,serializePolicyForm} from '@/features/planning/policyForm';
+import {policyForm,changeCapacityForm,serializePolicyForm,shiftReserveMinutes} from '@/features/planning/policyForm';
 import {newPolicy} from '@/features/planning/PolicyFields';
 import {shiftPolicy} from './shiftBudgetFixture';
 
@@ -139,4 +139,12 @@ it('isolates mutable nested DTO copies in both the form and serialized result',(
   expect(form.policy.service_windows![0].start_minute).toBe(500);
   expect(form.policy.shift_budget!.planned_minutes).toBe(860);
   expect(original.shift_budget!.planned_minutes).toBe(880);
+});
+
+it('shows only a valid shift difference even before booking consent, never a negative or fake zero',()=>{
+  expect(shiftReserveMinutes(changeCapacityForm(configured(),{chargeAllKnownIntervals:false}))).toBe(150);
+  expect(shiftReserveMinutes(changeCapacityForm(configured(),{plannedMinutes:'600'}))).toBe(0);
+  expect(shiftReserveMinutes(changeCapacityForm(configured(),{plannedMinutes:'601'}))).toBeNull();
+  expect(shiftReserveMinutes(changeCapacityForm(configured(),{plannedMinutes:''}))).toBeNull();
+  expect(shiftReserveMinutes(changeCapacityForm(configured(),{mode:'daily'}))).toBeNull();
 });

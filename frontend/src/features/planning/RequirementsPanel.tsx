@@ -24,6 +24,7 @@ export default function RequirementsPanel({timezone,catalogId,initialStart,initi
   const [start,setStart]=useState(initialStart||`${year}-01-01`),[end,setEnd]=useState(initialEnd||`${year}-12-31`),[regulations,setRegulations]=useState(true),[withCatalog,setWithCatalog]=useState(!!catalogId);
   const [rows,setRows]=useState<number[]>([]),[expansion,setExpansion]=useState<'source_january'|'confirmed_rule'>('confirmed_rule'),[policy,setPolicy]=useState<DraftPolicy>(newPolicy);
   const [submitted,setSubmitted]=useState<{body:RequirementsRequest;generation:number}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [savePending,setSavePending]=useState(false);
   const [picked,setPicked]=useState<Requirement|null>(null);
   const body:RequirementsRequest={starts_on:start,ends_on:end,include_regulations:regulations,catalog:withCatalog&&catalogId?{import_id:catalogId,starts_on:start,ends_on:end,row_numbers:rows,expansion,policy}:null};
   const stale=submitted&&JSON.stringify(body)!==JSON.stringify(submitted.body);
@@ -31,7 +32,7 @@ export default function RequirementsPanel({timezone,catalogId,initialStart,initi
     {workspace&&<PortfolioPlans workspace={workspace} timezone={timezone} mayEdit={mayEdit} mayApprove={mayApprove} maySources={maySources}/>}
     <div hidden={!!workspace?.draftId} className="space-y-5">
     <div><h2 className="text-xl font-semibold">Что нужно обслужить в выбранном периоде</h2><p className="mt-2 text-sm text-muted">Общий состав по действующим регламентам и выбранным строкам Excel. Существующие задания учитываются отдельно.</p></div>
-    <fieldset disabled={busy} className="min-w-0 space-y-4 rounded-xl border border-line p-4"><legend className="px-2 font-semibold">Период и источники</legend>
+    <fieldset disabled={busy||savePending} className="min-w-0 space-y-4 rounded-xl border border-line p-4"><legend className="px-2 font-semibold">Период и источники</legend>
       <div className="grid gap-3 sm:grid-cols-2"><label><FieldCaption>Начало периода обязательств</FieldCaption><Input type="date" aria-label="Начало периода обязательств" value={start} onChange={e=>setStart(e.target.value)}/></label><label><FieldCaption>Конец периода обязательств</FieldCaption><Input type="date" aria-label="Конец периода обязательств" value={end} onChange={e=>setEnd(e.target.value)}/></label></div>
       <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={regulations} onChange={e=>setRegulations(e.target.checked)}/>Действующие регламенты объекта</label>
       <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={withCatalog} onChange={e=>setWithCatalog(e.target.checked)}/>Добавить подготовленные строки Excel</label>
@@ -43,14 +44,14 @@ export default function RequirementsPanel({timezone,catalogId,initialStart,initi
           <details><summary>Для двух событий в сутки: границы день / ночь</summary><div className="mt-3 grid gap-3 sm:grid-cols-2">{(['day_start_minute','night_start_minute'] as const).map((key,i)=><label key={key}><FieldCaption>{i?'Начало ночного события':'Начало дневного события'}</FieldCaption><Input type="time" aria-label={i?'Начало ночного события':'Начало дневного события'} value={policy[key]===null?'':clock(policy[key]!)} onChange={e=>{const [h,m]=e.target.value.split(':').map(Number);setPolicy(p=>({...p,[key]:e.target.value?h*60+m:null}));}}/></label>)}</div></details>
         </>}
       </div>}
-      <Button disabled={!start||!end||(!regulations&&!withCatalog)||(withCatalog&&(!catalogId||!rows.length))} onClick={()=>{setError('');setPicked(null);setSubmitted(previous=>({body,generation:(previous?.generation??0)+1}));onCalculate(start,end);}}>Рассчитать план обслуживания</Button>
+      <Button disabled={savePending||!start||!end||(!regulations&&!withCatalog)||(withCatalog&&(!catalogId||!rows.length))} onClick={()=>{if(savePending)return;setError('');setPicked(null);setSubmitted(previous=>({body,generation:(previous?.generation??0)+1}));onCalculate(start,end);}}>Рассчитать план обслуживания</Button>
       {error&&<p role="alert">{error}</p>}
     </fieldset>
     {stale&&<Callout>Параметры изменены. Ниже показан предыдущий расчёт; нажмите «Рассчитать план обслуживания», чтобы обновить его.</Callout>}
     {submitted?<Results key={'results:'+submitted.generation} input={submitted.body} timezone={timezone} mayConfigure={mayConfigure} mayViewTasks={mayViewTasks}
-      onPick={mayEdit&&maySources&&workspace&&!stale?setPicked:undefined} onPrepare={onPrepare}/>:<Callout>Выберите период и источники, затем запустите расчёт. Неизвестные нормы и неподтверждённые правила будут показаны явно.</Callout>}
+      onPick={mayEdit&&maySources&&workspace&&!stale&&!savePending?setPicked:undefined} onPrepare={onPrepare}/>:<Callout>Выберите период и источники, затем запустите расчёт. Неизвестные нормы и неподтверждённые правила будут показаны явно.</Callout>}
     {submitted&&mayEdit&&workspace&&<fieldset key={'save:'+submitted.generation} disabled={!!stale} className="min-w-0">
-      <SavePortfolio requirements={submitted.body} timezone={timezone} evidenceTarget={picked} maySources={maySources} onSaved={workspace.selectDraft}/>
+      <SavePortfolio requirements={submitted.body} timezone={timezone} evidenceTarget={picked} maySources={maySources} onSaved={workspace.selectDraft} onPendingChange={setSavePending}/>
     </fieldset>}
     </div>
   </section>;

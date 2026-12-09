@@ -92,9 +92,17 @@ for(const width of [1440,768,390,320])for(const role of ['chief','director'] as 
       await steps.getByRole('button',{name:'Состав работ',exact:true}).click();
       const policy=saved.getByRole('region',{name:'Параметры расчёта и доступ объекта'});
       await expect(policy).toContainText('880');
-      await expect(policy.getByRole('button',{name:'Изменить условия расчёта',exact:true})).toHaveCount(0);
+      if(role==='chief'){
+        await policy.getByRole('button',{name:'Изменить условия расчёта',exact:true}).click();
+        await expect(policy.getByLabel('Способ учёта ёмкости')).toHaveValue('shift');
+        await expect(policy.getByLabel('Учётный фонд на смену, мин')).toHaveValue('1320');
+        await expect(policy.getByLabel('Плановый фонд на смену, мин')).toHaveValue('880');
+        await expect(policy.getByRole('spinbutton',{name:'Полезная ёмкость сотрудника за 24 часа присутствия'})).toHaveCount(0);
+        await policy.getByRole('button',{name:'Свернуть параметры',exact:true}).click();
+      }else{
+        await expect(policy.getByRole('button',{name:'Изменить условия расчёта',exact:true})).toHaveCount(0);
+      }
       await expect(policy.getByRole('textbox')).toHaveCount(0);
-      if(role==='chief')await expect(policy).toContainText('редактирование здесь недоступно');
       await policy.scrollIntoViewIfNeeded();
       expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
       await page.screenshot({path:info.outputPath(`shift-${role}-${width}-policy.png`),animations:'disabled'});

@@ -10,6 +10,7 @@ import { optimizationApi } from '@/shared/api/optimization';
 import { publicationApi } from '@/shared/api/publication';
 import { newPolicy } from '@/features/planning/PolicyFields';
 import {shiftSummary} from './shiftBudgetFixture';
+import {ApiError} from '@/shared/api/request';
 
 const record=(revision=1):DraftRecord=>({draft_id:'draft',revision,parent_revision:revision>1?revision-1:null,import_id:'source',title:'План СВиК',starts_on:'2027-01-01',ends_on:'2027-12-31',created_at:'2026-11-13T12:00:00Z',created_by:'chief',author_name:'Главный инженер',reason:'Проверенный источник',input_sha256:'a'.repeat(64),occurrence_count:1,segment_count:revision===1?1:3,total_person_hours:'3.000',status:'draft',ready_for_real_plan:false});
 const root:WorkOccurrence={occurrence_id:'root',site_id:'site',import_id:'source',source_sha256:'a'.repeat(64),parser_version:'test',source_row:8,decision_revision:1,source_cells:['B8','H8'],source_date:'2027-01-10',source_slot:'whole_day',title:'Обслуживание фильтра',operation_code:'1.4',maintenance_type:'ТО2',interpretation:'ALLOWED_WINDOW',equipment_ids:['asset'],earliest_date:'2027-01-01',latest_date:'2027-01-10',allowed_intervals:[{start_at:'2027-01-01T00:00:00+05:00',end_at:'2027-01-11T00:00:00+05:00'}],total_person_hours:'3.000',crew_size:1,splittable:true,min_segment_minutes:60,qualification_ids:[],qualifications_confirmed:true,included_rows:[],norm_ref:'Проверенная методика',norm_scope:'per_asset',policy_note:'Делимость разрешена'};
@@ -145,4 +146,68 @@ it('explains the historical restriction separately for an engineer who can edit 
   expect(saved).toHaveTextContent('Чтобы внести изменения, откройте последнюю версию плана.');
   expect(saved).not.toHaveTextContent('У вас нет права изменять планы.');
   expect(within(saved).queryByRole('button',{name:'Изменить условия расчёта'})).not.toBeInTheDocument();
+});
+
+it('creates a catalog draft only from the visible valid shift form and drops stale previews',async()=>{
+  const user=userEvent.setup();render(<CatalogPlans id="source" mayEdit timezone="UTC"/>);
+  await user.click(screen.getByRole('button',{name:'Подготовить новый черновик'}));
+  await user.click(await screen.findByRole('checkbox',{name:/1.4 · Обслуживание фильтра/}));
+  fireEvent.change(calendarField('Начало горизонта'),{target:{value:'2027-01-01'}});
+  fireEvent.change(calendarField('Конец горизонта'),{target:{value:'2027-12-31'}});
+  await user.selectOptions(screen.getByLabelText('Способ учёта ёмкости'),'shift');
+  expect(screen.getByRole('button',{name:'Предпросмотр работ'})).toBeDisabled();
+  await user.type(screen.getByLabelText('Учётный фонд на смену, мин'),'600');
+  await user.type(screen.getByLabelText('Плановый фонд на смену, мин'),'450');
+  await user.click(screen.getByRole('checkbox',{name:'Учитывать все известные интервалы занятости, включая завершённые'}));
+  await user.click(screen.getByRole('button',{name:'Предпросмотр работ'}));
+  await user.type(await screen.findByLabelText('Основание создания'),'TEST ONLY retained catalog reason');
+  expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({policy:expect.objectContaining({
+    capacity_hours_per_24h:null,shift_budget:{format_version:1,accounted_minutes:600,planned_minutes:450,booking_charge_rule:'all_known_intervals'}})}));
+  fireEvent.change(screen.getByLabelText('Плановый фонд на смену, мин'),{target:{value:'601'}});
+  expect(screen.queryByRole('button',{name:'Сохранить новую версию плана'})).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Предпросмотр работ'})).toBeDisabled();
+  expect(api.create).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('Плановый фонд на смену, мин'),{target:{value:'450'}});
+  await user.click(screen.getByRole('button',{name:'Предпросмотр работ'}));
+  expect(await screen.findByLabelText('Основание создания')).toHaveValue('TEST ONLY retained catalog reason');
+  await user.click(screen.getByRole('button',{name:'Сохранить новую версию плана'}));
+  await waitFor(()=>expect(api.create).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(api.create).mock.calls[0][0].policy.shift_budget?.planned_minutes).toBe(450);
+});
+
+it('freezes an uncertain catalog save and retries its original command without creating another key',async()=>{
+  vi.mocked(api.create).mockRejectedValueOnce(new ApiError(408,'TEST ONLY uncertain catalog'));
+  const user=userEvent.setup();render(<CatalogPlans id="source" mayEdit timezone="UTC"/>);
+  await user.click(screen.getByRole('button',{name:'Подготовить новый черновик'}));
+  await user.click(await screen.findByRole('checkbox',{name:/1.4 · Обслуживание фильтра/}));
+  fireEvent.change(calendarField('Начало горизонта'),{target:{value:'2027-01-01'}});
+  fireEvent.change(calendarField('Конец горизонта'),{target:{value:'2027-12-31'}});
+  await user.click(screen.getByRole('button',{name:'Предпросмотр работ'}));
+  await user.type(await screen.findByLabelText('Основание создания'),'TEST ONLY exact catalog');
+  await user.click(screen.getByRole('button',{name:'Сохранить новую версию плана'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('TEST ONLY uncertain catalog');
+  expect(screen.getByLabelText('Основание создания')).toBeDisabled();
+  await user.click(screen.getByRole('button',{name:'Повторить ту же попытку сохранения'}));
+  await waitFor(()=>expect(api.create).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.create).mock.calls[1]).toEqual(vi.mocked(api.create).mock.calls[0]);
+});
+
+it('retains an uncertain catalog command when preparation is closed and reopened',async()=>{
+  vi.mocked(api.create).mockRejectedValueOnce(new ApiError(408,'TEST ONLY retained catalog attempt'));
+  const user=userEvent.setup();render(<CatalogPlans id="source" mayEdit timezone="UTC"/>);
+  await user.click(screen.getByRole('button',{name:'Подготовить новый черновик'}));
+  await user.click(await screen.findByRole('checkbox',{name:/1.4 · Обслуживание фильтра/}));
+  fireEvent.change(calendarField('Начало горизонта'),{target:{value:'2027-01-01'}});
+  fireEvent.change(calendarField('Конец горизонта'),{target:{value:'2027-12-31'}});
+  await user.click(screen.getByRole('button',{name:'Предпросмотр работ'}));
+  await user.type(await screen.findByLabelText('Основание создания'),'TEST ONLY survive preparation toggle');
+  await user.click(screen.getByRole('button',{name:'Сохранить новую версию плана'}));
+  await screen.findByRole('button',{name:'Повторить ту же попытку сохранения'});
+  await user.click(screen.getByRole('button',{name:'Подготовить новый черновик'}));
+  await user.click(screen.getByRole('button',{name:'Подготовить новый черновик'}));
+  expect(screen.getByLabelText('Основание создания')).toHaveValue('TEST ONLY survive preparation toggle');
+  expect(screen.getByLabelText('Основание создания')).toBeDisabled();
+  await user.click(screen.getByRole('button',{name:'Повторить ту же попытку сохранения'}));
+  await waitFor(()=>expect(api.create).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.create).mock.calls[1]).toEqual(vi.mocked(api.create).mock.calls[0]);
 });
