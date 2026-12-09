@@ -37,6 +37,8 @@ UX повтор `ses_da55b7d65ffeCQnJZk1gqtXL7q` просмотрел16 новы
 
 **Независимый index-runner подтверждён:** `spec11-shift-runner-index-independent-web` —8 PASS/35,7с,0skip,6checks0; SQL14 полных таблиц unchanged,3 версии/0calendar/0orders, PG001–046. QA сверил экспорт сindex (`git diff --exit-code`0), runnerblob `963f5180…`, index tree `f0c8d388…`, HEAD иsource unchanged; все59 скопированных reports/logsSHA совпали. Lead прочиталprimarylogs/results/sourceguard и сверилblob/tree. Прежний пробел clean-tracked воспроизводимости `--shift-budget-ui` закрыт для этого окружения/зависимостей; не объявлять это index-only786 или приёмкой старогоB–G/047.
 
+**Чистая policyForm: финальный QA после Decimal-fix** — `spec11-policy-form-independent-final`: **836 PASS/87 файлов,155,36с**, typecheck0/21,16с,387SHAunchanged и совпали с текущими уlead. 50 новыхpurecases плюс прежниеUI; исходникинеимпортированыproduction-компонентами. Lead прочиталprimaryexecution/full/type/SHA; P2 ранее снятreviewerпо коду. Это проверка внутреннего состояния, не подключённогоeditor/API/браузера. Доступ/daynight в этомcapacity-onlyсрезе — сохранённый доверенныйDTO, не полнаяclientвалидациявсехbackendcoherence правил.
+
 ## Точка возобновления
 
 1. Сверить ветку, diff и [решения](DECISIONS.md). Ведущий не редактировал появившийся извне diff `opencode.jsonc`, он не относится к Excel. Изолированное дерево `excel-e2e-baseline-check-20261208` на `513c148` сохранено для повторов. Сведения о чужих сессиях не получены.
