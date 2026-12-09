@@ -72,6 +72,18 @@ Production `…-independent-final-web`:4PASS/36,3с на1440/768/390/320×900. �
 
 UX просмотрел29PNG +2архивныхreference: дваP2 — обрезанныйaccess-option и слабаяошибкауdisabledsave. После RED2FAIL/2,53с внесены короткаяподпись с прежнимvalue, явное«Ошибка:»/danger-token и сводкаactualerrors вконцеобщейформы;39целевыхPASS/20,27с. Первыйtypecheck выявил неподдерживаемыйtestoption `exact`, удалёнтолькотестовыйoption. **СвежийQA `spec11-policy-editor-ux-independent`: full857PASS/5FAIL/262,15с (router timeouts5000), type0/37,57с, productioneditor4PASS/39,5с иread8PASS/42,3с;1088SHAunchanged, обаSQL/sourcePASS.** Отдельныйнеизменённыйrouterвоспроизвёлтеже5FAIL/20PASS; исследованиевыявилоCSSaccessibilitytraversalвjsdom, исправлениеещёнепринято. Общаязелёнаярегрессиянеподтверждена. Независимыйcode-safetyreview UX-правок безP1/P2; визуальныйповторBLOCKED ошибкойдоступностиUXмодели `Country, region, or territory not supported`, замена не запускалась. Реальнаякнига/UAT/livePenpot/physicaltouch/SLO иDEMO этим не приняты; инженерныйпрогресс65%.
 
+### Календарный ресурс детали · ограниченный функциональный checkpoint
+
+FR-1401/1402: отдельная явная calendar-policy (month/year,count,anchor|null,clip/same_day), не месячные «показания» и не преобразование моточасов. Старый2160−1600=560 и observed-rate путь сохранены. СуществующийPATCH/карточка/`component_edit`, обязательныйключповтораприявнойpolicy, missingсохраняет/nullочищает, sourcebasis и исключение численноголимита;SQL048 nullablecolumn+receipt сsite/actor/component/key. СтарыеXLSXmodel dumps не стираютполитику; авторизация/locks→replay→CAS, auditbefore/after и одна транзакция.
+
+Независимый `spec11-calendar-resource-independent`: **199PASS/1FAIL/51,00с**,0skip,469SHAunchanged;API/SQL/registry/Excel/reminders/outcomes пройдены,включаяконкурентныйsame-key/rollback/revokedreadback. ЕдинственныйFAIL — stale `component_edit.operator` вmanifest послеERP-support. Semanticdelta ровнооднополе unavailable→confirmation;перегенерированофициальнымскриптом. **Точечныйнезависимыйповтор2PASS/8,65с**, runner0/33,06с ивсеархитектурныепроверки; второйтестреальныйXLSXroundtripссохранениемpolicyиmeterfacts. Не заявлено полным201PASS. Миграцииfresh/upgrade001–048,точные78PKи дополнительныеconstraints пройдены.
+
+Production `spec11-calendar-resource-web1`: **2PASS/6,2с**,1440/390,4checks0. Нулёмнеподмененыunknown,явнонастроены6месяцев/15.01.2026/clip,15.07.2026сохраниласьпослеreload;actualcommit→408→точныйповторвернулr2 бездубликата. TargetUI4PASS/type0. Leadпросмотрел390form/saved и1440retry: поля/единицы/дата/повторчитаемы;это собственная, не независимаявизуальнаяоценка.
+
+ReviewerSQLfloat-P2 воспроизведён2FAIL,исправленстрогимJSONrepresentationCHECK,2SQLcaseвнезависимомнабореPASS. ТакжеисправленоJSONnull≠SQLNULL припопыткеочистки. Последнийpure-postconditionP2 (missingfield≠explicitnull) воспроизведён1FAIL/4PASS,исправленпроверкойpresence; **35purePASS/0,80с** посленего. Соседняяуспешнаязаписьможетразмонтироватьuncertain формуA —статическийP2RES-01вреестре,данные/квитанциисерверанеповреждаются;неблокируетдальнейшийdev.
+
+Не принятывесьDEMO-10/FR-1402,атомарнаяустановка/заменасcalendarpolicy,новыекалендарныенапоминания,ручнойфиксированныйтемп,живойPenpot/реальныйUAT. 048применяласьтольконавременныхБД. Онаadditive,безbackfill;передлюбымбудущимреальнымприменением/откатомтребуютсяотдельноразрешённыерезервнаякопияисохранениеновыхполитик/квитанций,автоматическийdestructiveоткатне выполнялся.
+
 | Категория | Состояние |
 | --- | --- |
 | Реализовано | Вход сохранён в `513c148`, B1 — в `ef5ae9b`. Точный no-op сохраняет байты. Неопределённая запись повторяется со старым ключом, пустой загружаемый файл не становится новой версией. |

@@ -6999,7 +6999,9 @@
         ],
         "query": [],
         "body": [
+          "calendar_resource",
           "expected_revision",
+          "idempotency_key",
           "name",
           "part_number",
           "resource_basis",
@@ -7018,7 +7020,7 @@
         }
       },
       "before_read": null,
-      "operator": "unavailable"
+      "operator": "confirmation"
     },
     {
       "name": "component_replace",

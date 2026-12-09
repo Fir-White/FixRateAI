@@ -18,7 +18,7 @@ from sqlalchemy import text
 
 EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
-SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'catalog_decision', 'instruction_generate',
+SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'catalog_decision', 'instruction_generate',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
                                   'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
                                   'workbook_row_links_save','workbook_norm_decide'}
@@ -85,7 +85,7 @@ def _facts(value):
     task = value.get('task') if isinstance(value.get('task'), dict) else value
     execution = value.get('execution') if isinstance(value.get('execution'), dict) else {}
     decision = value.get('decision') if isinstance(value.get('decision'), dict) else {}
-    facts = {'id': _uuid(task.get('document_id') or task.get('equipment_id') or task.get('id') or task.get('user_id')),
+    facts = {'id': _uuid(task.get('document_id') or task.get('component_id') or task.get('equipment_id') or task.get('id') or task.get('user_id')),
              'revision': _revision(task.get('revision'))}
     states = {'active', 'under_repair', 'retired', 'draft', 'assigned', 'in_progress',
               'submitted', 'accepted', 'rework_required', 'cancelled'}
@@ -284,6 +284,34 @@ def _staff_postcondition(arguments, receipt, before, after):
     return result('confirmed', 'postcondition_verified', checks)
 
 
+def _component_postcondition(arguments, receipt, before, after):
+    def result(status, reason, checks=()):
+        return _outcome(status, reason, before, receipt, after, checks)
+    from app.schemas.registry import ComponentMetadata
+    try:
+        command=ComponentMetadata.model_validate(arguments['body'])
+    except ValidationError:
+        return result('unverified','invalid_component_command')
+    identity=_uuid(arguments.get('path',{}).get('component_id'))
+    equipment=_uuid(receipt.get('equipment_id'))
+    if not identity or not equipment or any(row.get('component_id')!=identity or row.get('equipment_id')!=equipment for row in (receipt,after)):
+        return result('unverified','readback_identity_missing_or_mismatched')
+    revision=command.expected_revision+1
+    if _revision(receipt.get('revision'))!=revision or _revision(after.get('revision'))!=revision:
+        return result('unverified','readback_revision_changed')
+    expected=command.model_dump(mode='json',exclude={'expected_revision'})
+    expected['resource_limit']=f'{command.resource_limit:.3f}' if command.resource_limit is not None else None
+    if 'calendar_resource' in command.model_fields_set:
+        expected['calendar_resource']=command.calendar_resource.model_dump(mode='json') if command.calendar_resource else None
+    if any(not expected.keys()<=row.keys() for row in (receipt,after)):
+        return result('unverified','readback_fields_missing')
+    checks=[all(row.get(key)==value for key,value in expected.items()) for row in (receipt,after)]
+    if before:
+        checks.extend(after.get(key)==before[key] for key in
+            ('equipment_id','position_code','usage_unit','initial_usage','current_usage','readings') if key in before)
+    return result('confirmed' if all(checks) else 'failed','postcondition_verified' if all(checks) else 'postcondition_mismatch',checks)
+
+
 def verify_postcondition(tool_name, arguments, receipt, before=None, after=None):
     """Verify known operation semantics from validated server data, never text.
 
@@ -302,6 +330,8 @@ def verify_postcondition(tool_name, arguments, receipt, before=None, after=None)
         return result('unverified', 'readback_or_receipt_missing')
     if tool_name == 'staff_edit':
         return _staff_postcondition(arguments, receipt, before, after)
+    if tool_name == 'component_edit':
+        return _component_postcondition(arguments,receipt,before,after)
     body = arguments['body']
     if tool_name in ('started_instruction_propose', 'started_instruction_confirm'):
         proposing = tool_name == 'started_instruction_propose'
@@ -543,6 +573,9 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
             value = _unwrap(receipt)
             identity = arguments.get('path', {}).get('equipment_id') if tool.name == 'equipment_edit' else value.get('equipment_id') if value else None
             name, path = 'equipment_read', {'equipment_id': identity}
+        elif tool.name == 'component_edit':
+            value=_unwrap(receipt)
+            name,path='components_read',{'equipment_id':value.get('equipment_id') if value else None}
         elif tool.name == 'staff_edit':
             name, path = 'staff_read', arguments.get('path', {})
         elif tool.name == 'catalog_decision':
@@ -563,6 +596,9 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
         if tool.name == 'workbook_operation_apply':
             value = _unwrap(receipt) or {}
             after = next((item for item in after if item['binding_id'] == value.get('binding_id')), None)
+        elif tool.name == 'component_edit':
+            rows=after if isinstance(after,list) else after.get('items',[]) if isinstance(after,dict) else []
+            after=next((row for row in rows if row.get('component_id')==arguments.get('path',{}).get('component_id')),None)
     except Exception:
         # Never publish exception messages: backend failures may contain inputs.
         return _outcome('unverified', 'authorized_readback_failed', before, receipt, None)

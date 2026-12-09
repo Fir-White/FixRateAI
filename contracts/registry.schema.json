@@ -36,6 +36,59 @@
       "title": "BuildingCreate",
       "type": "object"
     },
+    "CalendarResourcePolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "unit": {
+          "enum": [
+            "month",
+            "year"
+          ],
+          "title": "Unit",
+          "type": "string"
+        },
+        "count": {
+          "exclusiveMinimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "anchor_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Anchor On"
+        },
+        "month_end_rule": {
+          "enum": [
+            "clip",
+            "same_day"
+          ],
+          "title": "Month End Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format_version",
+        "unit",
+        "count",
+        "anchor_on",
+        "month_end_rule"
+      ],
+      "title": "CalendarResourcePolicy",
+      "type": "object"
+    },
     "ComponentCreate": {
       "additionalProperties": false,
       "properties": {
@@ -211,6 +264,30 @@
           ],
           "default": null,
           "title": "Resource Basis"
+        },
+        "calendar_resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CalendarResourcePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "idempotency_key": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotency Key"
         }
       },
       "required": [

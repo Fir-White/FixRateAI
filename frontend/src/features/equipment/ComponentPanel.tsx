@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef,useState } from 'react';
 import { registryApi } from '@/shared/api/registry';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
 import { useSession } from '@/shared/session/SessionContext';
@@ -10,7 +10,8 @@ import { FieldCaption, Input, Select } from '@/shared/ui/Form';
 import { FileInput } from '@/shared/ui/FileInput';
 import { Callout } from '@/shared/ui/Callout';
 import { LoadingState, ErrorState } from '@/shared/ui/States';
-import { usageUnits, type ComponentInput, type InstalledComponent } from '@/shared/types/registry';
+import { usageUnits, type CalendarResourcePolicy,type ComponentResourceUpdate,type ComponentInput, type InstalledComponent } from '@/shared/types/registry';
+import {ApiError} from '@/shared/api/request';
 import { ComponentResourceEstimate } from './ComponentResourceEstimate';
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'Не удалось сохранить';
@@ -57,17 +58,19 @@ function PartCard({part, mayEdit, mayRecord, today, onSaved}: {part: InstalledCo
   const [opened, setOpened] = useState<Partial<Record<PartAction, true>>>({});
   const [reason, setReason] = useState(''); const [date, setDate] = useState(today);
   const unit = usageUnits[part.usage_unit];
+  const calendar=part.calendar_resource,days='remaining_days' in part.normative_replacement?part.normative_replacement.remaining_days:null;
   const action = (kind: PartAction, label: string) => <Button variant={mode === kind ? 'secondary' : 'ghost'}
     aria-expanded={mode === kind} onClick={() => {
       if (!opened[kind]) setOpened(previous => ({...previous, [kind]: true}));
       setMode(previous => previous === kind ? null : kind);
     }}>{label}</Button>;
   return <Card className="space-y-4 p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold">{part.name}</h3><p className="text-sm text-muted">{part.position_code} · {part.part_number || 'Без артикула'} · установлена {formatDate(part.installed_on)}</p></div><span className="text-sm">{part.removed_on ? `Снята ${formatDate(part.removed_on)}` : 'Установлена'}</span></div>
-    <dl className="grid gap-3 sm:grid-cols-3"><div><dt className="text-xs text-muted">Наработка</dt><dd>{Number(part.current_usage).toLocaleString('ru-RU')} {unit}</dd></div><div><dt className="text-xs text-muted">Норматив ресурса</dt><dd>{part.resource_limit === null ? 'Не указан' : `${Number(part.resource_limit).toLocaleString('ru-RU')} ${unit}`}</dd></div><div><dt className="text-xs text-muted">Остаток ресурса</dt><dd className={part.resource_state === 'exhausted' ? 'text-danger' : ''}>{part.remaining_usage === null ? 'Нет норматива' : `${Number(part.remaining_usage).toLocaleString('ru-RU')} ${unit}`}</dd></div></dl>
+    <dl className="grid gap-3 sm:grid-cols-3"><div><dt className="text-xs text-muted">Наработка</dt><dd>{Number(part.current_usage).toLocaleString('ru-RU')} {unit}</dd></div><div><dt className="text-xs text-muted">Норматив ресурса</dt><dd>{calendar?`${calendar.count} календ. ${calendar.unit==='month'?'мес.':'лет'}`:part.resource_limit === null ? 'Не указан' : `${Number(part.resource_limit).toLocaleString('ru-RU')} ${unit}`}</dd></div><div><dt className="text-xs text-muted">Остаток ресурса</dt><dd className={part.resource_state === 'exhausted' ? 'text-danger' : ''}>{calendar?days==null?'Дата неизвестна':`${days} календ. дн.`:part.remaining_usage === null ? 'Нет норматива' : `${Number(part.remaining_usage).toLocaleString('ru-RU')} ${unit}`}</dd></div></dl>
+    {calendar&&<p className="text-sm text-muted">Опора: {calendar.anchor_on?formatDate(calendar.anchor_on):'не указана'}. {calendar.month_end_rule==='clip'?'Отсутствующее число ограничивается концом целевого месяца.':'Без исходного числа в целевом месяце дата остаётся неизвестной.'} Календарный срок не переводится в часы эксплуатации.</p>}
     {part.resource_basis && <p className="text-xs text-muted">Источник: {part.resource_basis}</p>}
     <div className="space-y-1 border-t border-line pt-3 text-sm">
       <p><ComponentResourceEstimate estimate={part.normative_replacement}/></p>
-      {part.normative_replacement.status === 'estimated' && <p className="text-muted">Оценка по двум последним показаниям, не прогноз отказа и не обязательный срок замены.</p>}
+      {calendar?<p className="text-muted">Оценка по явной календарной политике, не прогноз отказа и не автоматический наряд.</p>:part.normative_replacement.status === 'estimated' && <p className="text-muted">Оценка по двум последним показаниям, не прогноз отказа и не обязательный срок замены.</p>}
     </div>
     {part.removal_reason && <p className="text-sm">Причина снятия: {part.removal_reason}</p>}
     {!part.removed_on && <>
@@ -86,7 +89,38 @@ function PartCard({part, mayEdit, mayRecord, today, onSaved}: {part: InstalledCo
 
 function ResourceForm({part,onSaved}:{part:InstalledComponent;onSaved:()=>void}) {
   const [limit,setLimit]=useState(part.resource_limit??'');const [basis,setBasis]=useState(part.resource_basis??'');const [busy,setBusy]=useState(false);const [error,setError]=useState('');
-  return <form className="space-y-3 border-t border-line pt-4" onSubmit={async event=>{event.preventDefault();if(busy)return;setBusy(true);setError('');try{await registryApi.updateComponent(part.component_id,{expected_revision:part.revision,name:part.name,part_number:part.part_number,serial_number:part.serial_number,resource_limit:limit||null,resource_basis:basis||null});onSaved();}catch(error){setError(message(error));}finally{setBusy(false);}}}><fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2"><label className="text-sm"><FieldCaption>Норматив ресурса, {usageUnits[part.usage_unit]}</FieldCaption><Input aria-label="Уточнённый норматив ресурса" type="number" min="0.001" step="0.001" value={limit} onChange={event=>setLimit(event.target.value)}/></label><label className="text-sm"><FieldCaption>Источник норматива ресурса</FieldCaption><Input aria-label="Источник уточнённого норматива" required={!!limit} value={basis} onChange={event=>setBasis(event.target.value)}/></label></fieldset>{error&&<p role="alert">{error}</p>}<Button type="submit" disabled={busy}>Сохранить ресурс</Button></form>;
+  const [mode,setMode]=useState<'meter'|'calendar'>(part.calendar_resource?'calendar':'meter');
+  const [count,setCount]=useState(part.calendar_resource?String(part.calendar_resource.count):'');
+  const [unit,setUnit]=useState<CalendarResourcePolicy['unit']|''>(part.calendar_resource?.unit??'');
+  const [anchor,setAnchor]=useState(part.calendar_resource?.anchor_on??'');
+  const [edge,setEdge]=useState<CalendarResourcePolicy['month_end_rule']|''>(part.calendar_resource?.month_end_rule??'');
+  const [pending,setPending]=useState(false),active=useRef(false),uncertain=useRef(false),attempt=useRef<ComponentResourceUpdate|null>(null);
+  const valid=mode==='meter'?(!limit||!!basis.trim()):/^[0-9]+$/.test(count)&&Number.isSafeInteger(Number(count))&&Number(count)>0&&!!unit&&!!edge&&!!basis.trim();
+  const execute=async(body:ComponentResourceUpdate)=>{
+    if(active.current)return;active.current=true;setBusy(true);setError('');
+    try{await registryApi.updateComponent(part.component_id,body);attempt.current=null;uncertain.current=false;setPending(false);onSaved();}
+    catch(failure){const definite=failure instanceof ApiError&&failure.status>=400&&failure.status<500&&failure.status!==408;
+      if(!definite||uncertain.current){attempt.current=body;uncertain.current=true;setPending(true);}setError(message(failure));}
+    finally{active.current=false;setBusy(false);}
+  };
+  return <form className="space-y-3 border-t border-line pt-4" onSubmit={async event=>{
+    event.preventDefault();if(busy||pending||!valid)return;
+    const calendar:CalendarResourcePolicy|null=mode==='calendar'?{format_version:1,count:Number(count),unit:unit as CalendarResourcePolicy['unit'],anchor_on:anchor||null,month_end_rule:edge as CalendarResourcePolicy['month_end_rule']}:null;
+    await execute({expected_revision:part.revision,name:part.name,part_number:part.part_number,serial_number:part.serial_number,
+      resource_limit:mode==='meter'?limit||null:null,resource_basis:basis||null,calendar_resource:calendar,idempotency_key:crypto.randomUUID()});
+  }}><fieldset disabled={busy||pending} className="grid gap-3 sm:grid-cols-2">
+    <label className="text-sm"><FieldCaption>Учёт ресурса</FieldCaption><Select aria-label="Учёт ресурса" value={mode} onChange={e=>setMode(e.target.value as 'meter'|'calendar')}><option value="meter">По наработке</option><option value="calendar">Календарный</option></Select></label>
+    {mode==='meter'?<label className="text-sm"><FieldCaption>Норматив ресурса, {usageUnits[part.usage_unit]}</FieldCaption><Input aria-label="Уточнённый норматив ресурса" type="number" min="0.001" step="0.001" value={limit} onChange={event=>setLimit(event.target.value)}/></label>:<>
+      <label className="text-sm"><FieldCaption>Срок календарного ресурса</FieldCaption><Input aria-label="Срок календарного ресурса" inputMode="numeric" value={count} onChange={e=>setCount(e.target.value)}/></label>
+      <label className="text-sm"><FieldCaption>Единица календарного ресурса</FieldCaption><Select aria-label="Единица календарного ресурса" value={unit} onChange={e=>setUnit(e.target.value as typeof unit)}><option value="">Укажите единицу</option><option value="month">Календарные месяцы</option><option value="year">Календарные годы</option></Select></label>
+      <label className="text-sm"><FieldCaption>Опорная дата ресурса</FieldCaption><Input aria-label="Опорная дата ресурса" type="date" value={anchor} onChange={e=>setAnchor(e.target.value)}/></label>
+      <label className="text-sm"><FieldCaption>Правило конца месяца</FieldCaption><Select aria-label="Правило конца месяца" value={edge} onChange={e=>setEdge(e.target.value as typeof edge)}><option value="">Укажите правило</option><option value="clip">Конец целевого месяца</option><option value="same_day">Только исходное число</option></Select></label>
+      <p className="text-sm text-muted sm:col-span-2">Дата установки не подставляется автоматически. Без опорной даты известен норматив, но дата исчерпания неизвестна. Показания наработки сохраняются.</p>
+    </>}
+    <label className="text-sm"><FieldCaption>Источник норматива ресурса</FieldCaption><Input aria-label="Источник уточнённого норматива" required={mode==='calendar'||!!limit} value={basis} onChange={event=>setBasis(event.target.value)}/></label>
+    </fieldset>{error&&<p role="alert">{error}</p>}
+    {pending&&<><Callout>Результат записи неизвестен. Поля заблокированы; повторяется только исходная команда с прежним ключом.</Callout><Button type="button" disabled={busy} onClick={()=>{if(attempt.current)void execute(attempt.current);}}>Повторить сохранение ресурса</Button></>}
+    <Button type="submit" disabled={busy||pending||!valid}>Сохранить ресурс</Button></form>;
 }
 
 function ReadingForm({part, onSaved}: {part: InstalledComponent; onSaved: () => void}) {

@@ -265,13 +265,23 @@ async def run(app,principal,question,history,outcomes,headers,trace,check,sugges
                 for part in parts:
                     if part.get('removed_on'):continue
                     limit=part.get('resource_limit');remaining=part.get('remaining_usage');unit=part.get('usage_unit')
+                    policy=part.get('calendar_resource')
+                    if policy:
+                        calendar_unit='мес.' if policy['unit']=='month' else 'лет'
+                        estimate=part.get('normative_replacement') or {}
+                        lines.append(f"- {eq['name']} / {part['name']}: норматив {policy['count']} календ. {calendar_unit}; опора {policy.get('anchor_on') or 'не указана'}; источник {part.get('resource_basis')}.")
+                        if estimate.get('due_on'):
+                            lines.append(f"  Расчётная календарная дата исчерпания: {estimate['due_on']}; остаток {estimate.get('remaining_days')} календ. дн. Это не прогноз отказа и не наряд.")
+                        else:
+                            lines.append('  Дата исчерпания неизвестна: опора или допустимый календарный день не подтверждены.')
+                        continue
                     lines.append(f"- {eq['name']} / {part['name']}: наработка {part['current_usage']} {unit}; норматив {limit if limit is not None else 'не задан'}; остаток {remaining if remaining is not None else 'неизвестен'} {unit}.")
                     if limit is None:lines.append('  Не хватает норматива ресурса; срок замены не определён.')
                     elif remaining is not None and float(remaining)<=0:lines.append('  Ресурс исчерпан: требуется решение инженера о замене; автоматическая дата не назначается.')
                     else:lines.append('  Дата достижения ресурса за выбранный период не подтверждена: текущая наработка не задаёт будущую скорость использования.')
             if len(lines)==1:lines.append('Установленных деталей в прочитанном реестре не найдено.')
             if offset<page['total']:lines.append('Список частичный: предел чтения 500 единиц оборудования.')
-            lines.append('Моточасы не преобразуются в календарные дни без подтверждённой модели использования. Календарный ресурс отдельно этим API деталей пока не моделируется.')
+            lines.append('Моточасы не преобразуются в календарные дни без подтверждённой модели использования. Календарный ресурс рассчитывается только по явным опоре и правилу конца месяца.')
             return finish('\n'.join(lines),'partial','usage_forecast_unavailable')
         if not semantic:dates=period(question) or next((period(t['content']) for t in history[1:5] if period(t['content'])),None)
         lists=await call('drafts_find')

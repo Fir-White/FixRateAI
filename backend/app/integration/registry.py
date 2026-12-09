@@ -3,14 +3,16 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from fractions import Fraction
 import hashlib
+import json
 from math import ceil
 from pathlib import Path
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 from fastapi import Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
+from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import null, text
 from sqlalchemy.orm import joinedload
 from app.db.session import service_transaction
 from app.files import MAX_BYTES, validate_upload
@@ -19,6 +21,8 @@ from app.security.sessions import COOKIE, Principal, SQL_ROLES, create_session, 
 from app.storage import safe_storage_path
 from .assignments import _lock
 from .management import PREFIX, _audit, _edit, _equipment, _guard, _revision, equipment_response, service_configurations
+from .component_resource_policy import calendar_resource_estimate
+from app.schemas.registry import CalendarResourcePolicy
 
 
 def lock_registry_catalog(session, site_id):
@@ -84,7 +88,18 @@ def component_response(v, row):
         readings=[dict(reading_id=r.reading_id, measured_at=r.measured_at, usage_value=str(r.usage_value), note=r.note,
             recorded_at=r.recorded_at, recorded_by=r.recorded_by,
             photo_url=f'{PREFIX}/registry/readings/{r.reading_id}/photo' if r.photo_key else None) for r in readings])
+    result['calendar_resource'] = getattr(row, 'calendar_resource', None)
+    if result['calendar_resource'] is not None:
+        estimate = calendar_resource_estimate(CalendarResourcePolicy.model_validate(result['calendar_resource']),
+            as_of=datetime.now(ZoneInfo(v.principal.timezone)).date(), removed_on=row.removed_on)
+        result['normative_replacement'] = estimate
+        result['resource_state'] = {'estimated':'available'}.get(estimate['status'], estimate['status'])
     return result
+
+
+def _resource_snapshot(row):
+    return dict(revision=row.revision, resource_limit=f'{row.resource_limit:.3f}' if row.resource_limit is not None else None,
+        resource_basis=row.resource_basis, calendar_resource=getattr(row, 'calendar_resource', None))
 
 
 def add_component(v, equipment_id, data):
@@ -239,12 +254,42 @@ def register_routes(app, views, storage, runtime_settings):
             part=component(v,component_id)
             visible_equipment(v,part.equipment_id,True)
             part=component(v,component_id,True)
+            keyed = command.idempotency_key is not None
+            changing_calendar = 'calendar_resource' in command.model_fields_set
+            body = command.model_dump(mode='json')
+            if changing_calendar:
+                body['calendar_resource'] = command.calendar_resource.model_dump(mode='json') if command.calendar_resource else None
+            if keyed:
+                body['idempotency_key'] = str(command.idempotency_key)
+                request_sha = hashlib.sha256(json.dumps(body,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+                receipt_args = dict(site=v.principal.site_id, actor=v.principal.user_id, component=component_id,
+                    key=command.idempotency_key)
+                receipt = v.session.execute(text("""SELECT request_sha256,response_snapshot FROM component_resource_commands
+                    WHERE site_id=:site AND actor_user_id=:actor AND component_id=:component AND idempotency_key=:key"""),
+                    receipt_args).mappings().first()
+                if receipt:
+                    if receipt['request_sha256'] != request_sha:
+                        raise HTTPException(409,'Ключ повтора уже использован для другого изменения ресурса')
+                    return receipt['response_snapshot']
             _revision(part,command.expected_revision)
             if part.removed_on:raise HTTPException(409,'Параметры снятой детали сохраняются в истории')
+            calendar = body['calendar_resource'] if changing_calendar else getattr(part,'calendar_resource',None)
+            if calendar is not None and (command.resource_limit is not None or not command.resource_basis):
+                raise HTTPException(422,'Календарный ресурс требует источник и исключает численный лимит наработки')
+            before = _resource_snapshot(part)
             for key,value in command.model_dump(exclude={'expected_revision'}).items():setattr(part,key,value)
+            if changing_calendar:part.calendar_resource = calendar if calendar is not None else null()
             part.revision+=1
-            _audit(v,'equipment_components',part.component_id,'update_resource',command.model_dump(mode='json'))
-            return component_response(v,part)
+            if changing_calendar:v.session.flush()
+            audit = body | dict(before_resource=before, after_resource=_resource_snapshot(part))
+            _audit(v,'equipment_components',part.component_id,'update_resource',audit)
+            response = component_response(v,part)
+            if keyed:
+                v.session.execute(text("""INSERT INTO component_resource_commands
+                    (site_id,actor_user_id,component_id,idempotency_key,request_sha256,response_snapshot)
+                    VALUES (:site,:actor,:component,:key,:sha,CAST(:response AS jsonb))"""),
+                    receipt_args | dict(sha=request_sha, response=json.dumps(jsonable_encoder(response))))
+            return response
 
     @app.post(PREFIX + '/registry/components/{component_id}/replace')
     def replace(component_id: UUID, command: ComponentReplacement, v=Depends(views)):

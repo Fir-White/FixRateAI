@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent,render, screen,waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ComponentPanel } from '@/features/equipment/ComponentPanel';
 import { registryApi } from '@/shared/api/registry';
 import type { InstalledComponent } from '@/shared/types/registry';
+import {ApiError} from '@/shared/api/request';
 
 vi.mock('@/shared/session/SessionContext', () => ({
   useSession: () => ({profile: {role: 'chief_engineer', siteId: 'site', timezone: 'UTC'}}),
@@ -53,4 +54,45 @@ it('does not discard the edited resource when the user opens another action and 
   expect(screen.queryByRole('spinbutton', {name: 'Уточнённый норматив ресурса'})).not.toBeInTheDocument();
   await user.click(resource);
   expect(screen.getByRole('spinbutton', {name: 'Уточнённый норматив ресурса'})).toHaveValue(4700);
+});
+
+it('saves an explicit calendar policy without converting months to meter readings',async()=>{
+  vi.spyOn(registryApi,'components').mockResolvedValue([part]);
+  vi.spyOn(registryApi,'updateComponent').mockResolvedValue(part);
+  const user=userEvent.setup();render(<ComponentPanel equipmentId={part.equipment_id}/>);
+  await user.click(await screen.findByRole('button',{name:'Параметры ресурса'}));
+  await user.selectOptions(screen.getByLabelText('Учёт ресурса'),'calendar');
+  expect(screen.getByLabelText('Срок календарного ресурса')).toHaveValue('');
+  expect(screen.getByRole('button',{name:'Сохранить ресурс'})).toBeDisabled();
+  await user.type(screen.getByLabelText('Срок календарного ресурса'),'6');
+  await user.selectOptions(screen.getByLabelText('Единица календарного ресурса'),'month');
+  await user.selectOptions(screen.getByLabelText('Правило конца месяца'),'clip');
+  fireEvent.change(document.querySelector('[data-field-label="Опорная дата ресурса"]')!,{target:{value:'2026-01-15'}});
+  await user.click(screen.getByRole('button',{name:'Сохранить ресурс'}));
+  await waitFor(()=>expect(registryApi.updateComponent).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(registryApi.updateComponent).mock.calls[0]).toEqual([part.component_id,{
+    expected_revision:1,name:part.name,part_number:null,serial_number:null,resource_limit:null,resource_basis:'Паспорт',
+    calendar_resource:{format_version:1,unit:'month',count:6,anchor_on:'2026-01-15',month_end_rule:'clip'},
+    idempotency_key:expect.any(String),
+  }]);
+});
+
+it('keeps an unknown anchor and freezes the exact calendar command after an uncertain result',async()=>{
+  vi.spyOn(registryApi,'components').mockResolvedValue([part]);
+  vi.spyOn(registryApi,'updateComponent').mockRejectedValueOnce(new ApiError(408,'TESTONLY calendar outcome unknown'))
+    .mockResolvedValue(part);
+  const user=userEvent.setup();render(<ComponentPanel equipmentId={part.equipment_id}/>);
+  await user.click(await screen.findByRole('button',{name:'Параметры ресурса'}));
+  await user.selectOptions(screen.getByLabelText('Учёт ресурса'),'calendar');
+  await user.type(screen.getByLabelText('Срок календарного ресурса'),'1');
+  await user.selectOptions(screen.getByLabelText('Единица календарного ресурса'),'year');
+  await user.selectOptions(screen.getByLabelText('Правило конца месяца'),'same_day');
+  await user.click(screen.getByRole('button',{name:'Сохранить ресурс'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('TESTONLY calendar outcome unknown');
+  expect(screen.getByLabelText('Учёт ресурса')).toBeDisabled();
+  await user.click(screen.getByRole('button',{name:'Повторить сохранение ресурса'}));
+  await waitFor(()=>expect(registryApi.updateComponent).toHaveBeenCalledTimes(2));
+  const calls=vi.mocked(registryApi.updateComponent).mock.calls;
+  expect(calls[1]).toEqual(calls[0]);
+  expect(calls[0][1]).toHaveProperty('calendar_resource.anchor_on',null);
 });

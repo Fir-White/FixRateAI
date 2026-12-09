@@ -166,6 +166,12 @@ def _equipment(row):
 
 
 def _component(row):
+    policy=row.get('calendar_resource')
+    if policy is not None:
+        from app.schemas.registry import CalendarResourcePolicy
+        try: CalendarResourcePolicy.model_validate(policy)
+        except (ValueError,TypeError): return False
+        if row.get('resource_limit') is not None or not _text(row.get('resource_basis')):return False
     fields = ('initial_usage', 'current_usage', 'resource_limit', 'remaining_usage', 'resource_basis', 'readings')
     return (all(key in row for key in fields) and _uuid(row.get('component_id')) and _uuid(row.get('equipment_id'))
             and _text(row.get('position_code')) and _text(row.get('name')) and _date(row.get('installed_on'))

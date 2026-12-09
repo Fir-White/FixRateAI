@@ -11,6 +11,14 @@ SystemGroup = Literal['electricity', 'water', 'air']
 UsageUnit = Literal['hour', 'cycle', 'km']
 
 
+class CalendarResourcePolicy(Input):
+    format_version: int = Field(strict=True, ge=1, le=1)
+    unit: Literal['month', 'year']
+    count: int = Field(strict=True, gt=0)
+    anchor_on: date | None
+    month_end_rule: Literal['clip', 'same_day']
+
+
 class SystemCreate(NamedReference):
     system_group: SystemGroup | None = None
 
@@ -68,11 +76,20 @@ class ComponentMetadata(Revision):
     serial_number: str | None = Field(default=None, max_length=128)
     resource_limit: Decimal | None = Field(default=None, gt=0, max_digits=15, decimal_places=3)
     resource_basis: str | None = Field(default=None, max_length=2000)
+    # Legacy XLSX consumers dump this model into ORM attributes. Handle these
+    # command-only fields explicitly without silently clearing their policy.
+    calendar_resource: CalendarResourcePolicy | None = Field(default=None, exclude=True)
+    idempotency_key: UUID | None = Field(default=None, exclude=True)
 
     @model_validator(mode='after')
     def resource_source(self):
         if self.resource_limit is not None and not self.resource_basis:
             raise ValueError('Для ресурса детали укажите источник норматива')
+        if 'calendar_resource' in self.model_fields_set:
+            if self.idempotency_key is None:
+                raise ValueError('Для изменения календарного ресурса нужен ключ повтора')
+            if self.calendar_resource is not None and (self.resource_limit is not None or not self.resource_basis):
+                raise ValueError('Календарный ресурс требует источник и исключает численный лимит наработки')
         return self
 
 
