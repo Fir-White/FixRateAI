@@ -58,6 +58,7 @@
   font-weight: 600;
 }
 .e3-profile-trigger:hover > .e3-profile-initials, .e3-profile-trigger[aria-current] > .e3-profile-initials { background: var(--color-surface-hover); }
+.e3-profile-trigger .topbar-hint { --topbar-hint-x: 0%; inset-inline: auto 0; }
 
 .e3-site-name { display: flex; align-items: center; gap: 7px; min-width: 0; min-height: 44px; color: var(--color-ink); font-size: 15px; font-weight: 600; }
 .e3-site-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -168,7 +169,6 @@ html:has(.e3-shell[data-bottom-navigation]) { scroll-padding-block-end: calc(89p
   .e3-brand .auth-brand__mark { width: 28px; height: 28px; }
   .e3-brand .auth-brand__wordmark { width: clamp(64px, 21vw, 110px); }
   .e3-topbar .fr-topbar-actions { gap: 0; }
-  .e3-profile-trigger .topbar-hint { --topbar-hint-x: 0%; inset-inline: auto 0; }
   .e3-topbar .fr-topbar-actions > a, .e3-topbar .fr-topbar-actions > button { width: 44px; min-width: 44px; }
   .e3-site-name { font-size: 13px; }
 }

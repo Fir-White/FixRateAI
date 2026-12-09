@@ -39,9 +39,9 @@ const navigationByRole = {
   director: { primary: ["procurement", "statistics", "calendar"], more: ["tasks", "equipment", "forecasts"] },
   chief_engineer: { primary: ["planning", "tasks", "quality"], more: ["equipment", "workforce", "reports"] },
   engineer: { primary: ["tasks", "quality", "calendar"], more: ["scheduleFiles", "equipment", "reports"] },
-  dispatcher: { primary: ["tasks", "calendar"], more: ["workforce"] },
+  dispatcher: { primary: ["tasks", "calendar"], more: ["equipment", "workforce"] },
   admin: { primary: ["equipment", "workforce"], more: ["regulations", "catalogFiles"] },
-  executor: { primary: ["myTasks", "calendar"], more: ["myReports", "myShifts"] },
+  executor: { primary: ["myTasks", "calendar"], more: ["equipment", "myReports", "myShifts"] },
 } as const satisfies Record<Role, { primary: readonly Section[]; more: readonly Section[] }>;
 
 export function workspaceNavigation(role: Role) {

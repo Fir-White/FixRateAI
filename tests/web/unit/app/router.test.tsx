@@ -12,11 +12,22 @@ beforeAll(async () => { await Promise.all([...Object.values(pageLoaders).map(loa
 
 function HistoryBack() {
   const navigate = useNavigate();
-  return <button type="button" onClick={() => navigate(-1)}>Назад в истории браузера</button>;
+  return <>
+    <button type="button" onClick={() => navigate(-1)}>Назад в истории браузера</button>
+    <button type="button" onClick={() => navigate(1)}>Вперёд в истории браузера</button>
+  </>;
 }
 
 const pageHeading = (title: string) => screen.findByText(title, {selector:"h1,h2"});
 const headerLink = (label: string) => screen.getByLabelText(label, {selector:"a"});
+
+async function openEquipment(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("link", { name: "Ещё" }));
+  await pageHeading("Ещё");
+  const link = screen.getByRole("link", { name: /^Оборудование/ });
+  expect(link).toHaveAttribute("href", "/equipment");
+  await user.click(link);
+}
 
 function renderAt(path: string, role: string, history = false) {
   window.localStorage.setItem("fixrate.demo.role", role);
@@ -47,10 +58,7 @@ describe("app routes", () => {
       await screen.findByRole("heading", { name: "Рабочий день диспетчера" }),
     ).toBeInTheDocument();
 
-    const equipmentLinks = screen.getAllByRole("link", {
-      name: "Оборудование",
-    });
-    await user.click(equipmentLinks[0]);
+    await openEquipment(user);
 
     expect(
       await screen.findByRole("heading", { name: "Оборудование" }),
@@ -68,17 +76,29 @@ describe("app routes", () => {
   });
 
   it("returns through previously visited sections without looping", async () => {
-    const user=userEvent.setup();renderAt("/executor", "executor", true);
+    renderAt("/executor", "executor", true);
     const back=()=>screen.getByText("Назад в истории браузера",{selector:"button"});
+    const forward=()=>screen.getByText("Вперёд в истории браузера",{selector:"button"});
+    // History handlers are the subject here; browser tests cover pointer actionability.
     await pageHeading("С чего начнём рабочий день?");
-    await user.click(headerLink("Оборудование"));
+    fireEvent.click(screen.getByRole("link", { name: "Ещё" }));
+    await pageHeading("Ещё");
+    fireEvent.click(screen.getByRole("link", { name: /^Оборудование/ }));
     await pageHeading("Оборудование");
-    await user.click(headerLink("Учётная запись"));
+    fireEvent.click(headerLink("Учётная запись"));
     await pageHeading("Мой профиль");
-    await user.click(back());
+    fireEvent.click(back());
     await pageHeading("Оборудование");
-    await user.click(back());
+    fireEvent.click(back());
+    await pageHeading("Ещё");
+    fireEvent.click(back());
     expect(await pageHeading("С чего начнём рабочий день?")).toBeVisible();
+    fireEvent.click(forward());
+    await pageHeading("Ещё");
+    fireEvent.click(forward());
+    await pageHeading("Оборудование");
+    fireEvent.click(forward());
+    await pageHeading("Мой профиль");
     expect(screen.queryByText("Назад",{selector:"button"})).not.toBeInTheDocument();
   });
 
@@ -94,14 +114,21 @@ describe("app routes", () => {
   });
 
   it("highlights the current section and sends the logo link to the role home", async () => {
-    const user=userEvent.setup();
     renderAt("/dispatcher", "dispatcher");
     await pageHeading("Рабочий день диспетчера");
     expect(headerLink("Рабочий день")).toHaveAttribute("aria-current", "page");
-    await user.click(headerLink("Оборудование"));
+    // This checks route state and semantics; real pointer navigation is covered in Playwright.
+    fireEvent.click(headerLink("Наряды"));
+    await pageHeading("Наряды и назначения");
+    expect(headerLink("Наряды")).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByRole("link", { name: "Ещё" }));
+    await pageHeading("Ещё");
+    expect(screen.getByRole("link", { name: "Ещё" })).toHaveAttribute("aria-current", "page");
+    fireEvent.click(screen.getByRole("link", { name: /^Оборудование/ }));
     await pageHeading("Оборудование");
-    expect(headerLink("Оборудование")).toHaveAttribute("aria-current", "page");
-    await user.click(headerLink("FixRate AI"));
+    expect(screen.getByRole("link", { name: "Реестр оборудования" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Ещё" })).not.toHaveAttribute("aria-current");
+    fireEvent.click(headerLink("FixRate AI"));
     expect(await pageHeading("Рабочий день диспетчера")).toBeVisible();
   });
 
@@ -171,7 +198,10 @@ describe("app routes", () => {
     const workspace = view.container.querySelector(".workspace-root");
     expect(workspace).toBeInTheDocument();
     // Exercise route handlers here; pointer actionability and visibility are browser checks.
-    fireEvent.click(headerLink("Оборудование"));
+    fireEvent.click(screen.getByRole("link", { name: "Ещё" }));
+    await pageHeading("Ещё");
+    expect(view.container.querySelector(".workspace-root")).toBe(workspace);
+    fireEvent.click(screen.getByRole("link", { name: /^Оборудование/ }));
     await pageHeading("Оборудование");
     expect(view.container.querySelector(".workspace-root")).toBe(workspace);
     fireEvent.change(screen.getByLabelText("Демонстрационная роль"), {target:{value:"executor"}});

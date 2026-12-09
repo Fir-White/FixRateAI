@@ -6,6 +6,7 @@ const FOCUSABLE_SELECTOR =
 
 const dialogStack: HTMLElement[] = [];
 let bodyOverflowBeforeDialogs='';
+let pendingFocusRestore: HTMLElement | null = null;
 
 function isAvailable(element:HTMLElement) {
   if(element.hasAttribute('disabled')||element.closest('[hidden],[inert],[aria-hidden="true"]'))return false;
@@ -30,11 +31,15 @@ export function useDialogFocus<T extends HTMLElement>(
       return;
     }
 
-    const previousFocus = document.activeElement as HTMLElement | null;
+    const container = containerRef.current;
+    const active = document.activeElement as HTMLElement | null;
+    // A replacement dialog can mount after its predecessor's focused node was
+    // removed but before the deferred restoration runs.
+    const previousFocus = (!active || active === document.body || !active.isConnected || !isAvailable(active) || container?.contains(active))
+      ? pendingFocusRestore ?? active : active;
     if(dialogStack.length===0)bodyOverflowBeforeDialogs=document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
-    const container = containerRef.current;
     if(container)dialogStack.push(container);
     const items = () =>
       Array.from(
@@ -78,7 +83,16 @@ export function useDialogFocus<T extends HTMLElement>(
       if(container){const index=dialogStack.lastIndexOf(container);if(index>=0)dialogStack.splice(index,1);}
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = dialogStack.length?'hidden':bodyOverflowBeforeDialogs;
-      previousFocus?.focus();
+      pendingFocusRestore = previousFocus;
+      // React removes the background's inert attribute later in this commit.
+      // Focusing it during layout cleanup is ignored by the browser.
+      queueMicrotask(() => {
+        const top = dialogStack.at(-1);
+        if (previousFocus?.isConnected && !previousFocus.closest("[inert]") && (!top || top.contains(previousFocus))) {
+          previousFocus.focus();
+        }
+        if (pendingFocusRestore === previousFocus) pendingFocusRestore = null;
+      });
     };
   }, [open]);
 

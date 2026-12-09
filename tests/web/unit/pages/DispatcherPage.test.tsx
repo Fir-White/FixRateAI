@@ -23,19 +23,21 @@ function task(id: string, overrides: Partial<MaintenanceTask> = {}): Maintenance
 describe("dispatcher overview", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); session.role = "dispatcher"; });
 
-  it("links to the open queue and calendar from a compact workday", async () => {
+  it("links to assignment queues and calendar from a compact workday", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-10-30T09:00:00Z"));
     vi.spyOn(maintenanceApi, "listTasks").mockResolvedValue([
       task("task-1", { mandatoryDueDate: "2026-10-30" }), task("task-2", { state: "assigned", mandatoryDueDate: "2026-10-30" }),
-      task("cancelled", { state: "cancelled" }), task("next-week", { mandatoryDueDate: "2026-11-10" }),
+      task("cancelled", { state: "cancelled", isOverdue: true }), task("next-week", { mandatoryDueDate: "2026-11-10" }),
     ]);
     const comparisons = vi.spyOn(maintenanceApi, "listComparisons").mockResolvedValue([]);
     render(<MemoryRouter><DispatcherPage /></MemoryRouter>);
 
     await screen.findByRole("heading", { name: "Рабочий день диспетчера" });
-    const signals = screen.getByRole("group", { name: "Сроки и назначения" });
-    expect(within(signals).getByRole("link", { name: /3 незавершённые работы/ })).toHaveAttribute("href", "/tasks?status=open");
+    const signals = screen.getByRole("group", { name: "Показатели рабочего дня" });
+    expect(within(signals).getByRole("link", { name: /2 Без исполнителя/ })).toHaveAttribute("href", "/tasks?status=unassigned");
+    expect(within(signals).getByRole("link", { name: /0 Просрочено ТО/ })).toHaveAttribute("href", "/tasks?status=overdue");
+    expect(within(signals).getByRole("link", { name: /1 Назначено/ })).toHaveAttribute("href", "/tasks?status=assigned");
     expect(screen.getByRole("heading", { name: "Ближайшие задания" })).toBeVisible();
     expect(screen.getByRole("link", { name: "Открыть график" })).toHaveAttribute("href", "/calendar?date=2026-10-30");
     expect(screen.queryByLabelText("Выбор дня недели")).not.toBeInTheDocument();
