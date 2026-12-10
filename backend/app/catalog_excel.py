@@ -12,7 +12,6 @@ from zipfile import ZipFile, ZIP_DEFLATED, BadZipFile
 
 NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-ET.register_namespace('', NS)
 MAX_FILE = 5 * 1024 * 1024
 STRING_CELL_TYPES = frozenset({"s", "inlineStr", "str"})
 
@@ -242,18 +241,21 @@ def write_workbook(sheets):
         ET.SubElement(types, 'Default', Extension='rels', ContentType='application/vnd.openxmlformats-package.relationships+xml')
         ET.SubElement(types, 'Default', Extension='xml', ContentType='application/xml')
         ET.SubElement(types, 'Override', PartName='/xl/workbook.xml', ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml')
-        workbook = ET.Element(f'{{{NS}}}workbook'); sheet_nodes = ET.SubElement(workbook, f'{{{NS}}}sheets')
+        # Declare namespaces on these documents, independently of ElementTree's
+        # process-wide prefix registry (also used by other XLSX libraries).
+        workbook = ET.Element('workbook', {'xmlns': NS, 'xmlns:r': REL})
+        sheet_nodes = ET.SubElement(workbook, 'sheets')
         links = ET.Element('Relationships', xmlns='http://schemas.openxmlformats.org/package/2006/relationships')
         for index, (name, rows) in enumerate(sheets.items(), 1):
             ET.SubElement(types, 'Override', PartName=f'/xl/worksheets/sheet{index}.xml', ContentType='application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml')
-            ET.SubElement(sheet_nodes, f'{{{NS}}}sheet', name=name, sheetId=str(index), attrib={f'{{{REL}}}id': f'rId{index}'})
+            ET.SubElement(sheet_nodes, 'sheet', {'name': name, 'sheetId': str(index), 'r:id': f'rId{index}'})
             ET.SubElement(links, 'Relationship', Id=f'rId{index}', Type=REL+'/worksheet', Target=f'worksheets/sheet{index}.xml')
-            sheet = ET.Element(f'{{{NS}}}worksheet'); content = ET.SubElement(sheet, f'{{{NS}}}sheetData')
+            sheet = ET.Element('worksheet', xmlns=NS); content = ET.SubElement(sheet, 'sheetData')
             for number, values in enumerate(rows, 1):
-                row = ET.SubElement(content, f'{{{NS}}}row', r=str(number))
+                row = ET.SubElement(content, 'row', r=str(number))
                 for col, value in enumerate(values, 1):
-                    cell = ET.SubElement(row, f'{{{NS}}}c', r=f'{column(col)}{number}', t='inlineStr')
-                    text = ET.SubElement(ET.SubElement(cell, f'{{{NS}}}is'), f'{{{NS}}}t')
+                    cell = ET.SubElement(row, 'c', r=f'{column(col)}{number}', t='inlineStr')
+                    text = ET.SubElement(ET.SubElement(cell, 'is'), 't')
                     text.text = '' if value is None else str(value)
             archive.writestr(f'xl/worksheets/sheet{index}.xml', ET.tostring(sheet, encoding='utf-8', xml_declaration=True))
         archive.writestr('xl/workbook.xml', ET.tostring(workbook, encoding='utf-8', xml_declaration=True))

@@ -1,17 +1,17 @@
 {
   "format_version": 1,
-  "catalog_sha256": "ad1524ef8e46a4a501f0c538c43be3cb363108114dad684b54a6414490c60d1b",
+  "catalog_sha256": "654a1181910e9d1695bcefbcee8e0cdae4d49034285e7ff4975480a5116c794f",
   "acceptance_rule": "A finished response, registered tool, HTTP 200, negative boundary test, mocked completion or successful individual call does not prove the user goal. Positive acceptance requires an independently verified final result and data state for this exact role/operation.",
   "generative_policy": "Installed local Ollama only; no external LLM/fallback, weight downloads or runtime user preference changes.",
   "summary": {
-    "operations": 242,
-    "role_operation_cells": 843,
+    "operations": 263,
+    "role_operation_cells": 876,
     "by_role": {
-      "director": 99,
-      "chief_engineer": 233,
-      "engineer": 148,
-      "dispatcher": 143,
-      "admin": 153,
+      "director": 105,
+      "chief_engineer": 254,
+      "engineer": 150,
+      "dispatcher": 145,
+      "admin": 155,
       "executor": 67
     },
     "verification": {
@@ -19,31 +19,31 @@
         "passed": 17,
         "failed": 0,
         "skipped": 0,
-        "not_run": 826
+        "not_run": 859
       },
       "positive_e2e": {
         "passed": 17,
         "failed": 0,
         "skipped": 0,
-        "not_run": 826
+        "not_run": 859
       },
       "negative": {
         "passed": 1,
         "failed": 0,
         "skipped": 0,
-        "not_run": 842
+        "not_run": 875
       },
       "mocked": {
         "passed": 0,
         "failed": 0,
         "skipped": 0,
-        "not_run": 843
+        "not_run": 876
       },
       "api_domain": {
         "passed": 0,
         "failed": 0,
         "skipped": 0,
-        "not_run": 843
+        "not_run": 876
       }
     }
   },
@@ -1845,7 +1845,8 @@
         "tests/backend/test_assistant_user_audit_v3.py::test_original_user_dialogue",
         "tests/backend/test_assistant_v2_benchmark.py::test_architecture_v2_corpus",
         "tests/backend/test_assistant_v2_hardening.py::test_s10_quoted_ambiguous_request_lists_candidates",
-        "tests/backend/test_assistant_workflow_security.py::test_document_injection_does_not_grant_cross_specialist_mutation_or_confirmation"
+        "tests/backend/test_assistant_workflow_security.py::test_document_injection_does_not_grant_cross_specialist_mutation_or_confirmation",
+        "tests/backend/test_component_resource_outcomes.py::test_resource_workflow_reports_the_known_calendar_policy_without_calling_it_missing"
       ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
@@ -2504,6 +2505,7 @@
         "tests/backend/test_assistant_domain_adapters.py::test_task_assign_adapter_resolves_nearest_task_and_prepares_assignment",
         "tests/backend/test_assistant_domain_adapters.py::test_task_assign_adapter_stops_when_prepare_needs_input",
         "tests/backend/test_assistant_p0.py::test_no_retry_for_denied_or_backend_error_or_write",
+        "tests/backend/test_director_plan_load.py::test_director_assistant_load_is_read_only_without_exposing_mutating_plan_tools",
         "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
       ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
@@ -3514,7 +3516,211 @@
       },
       "candidate_test_mentions": [
         "tests/backend/test_assistant_production_scenarios.py::test_live_production_scenario",
-        "tests/backend/test_assistant_workflow_phases.py::test_committed_phase_with_lost_response_is_uncertain_and_never_replayed"
+        "tests/backend/test_assistant_workflow_phases.py::test_committed_phase_with_lost_response_is_uncertain_and_never_replayed",
+        "tests/backend/test_director_plan_load.py::test_director_assistant_load_is_read_only_without_exposing_mutating_plan_tools"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "portfolio_monthly_check",
+      "title": "Проверить точные месячные версии на годовой состав и пересечения без записи",
+      "method": "GET",
+      "path": "/api/v1/maintenance/portfolio-plans/{identity}/monthly-check",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "director"
+      ],
+      "denied_roles": [
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "planning",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-05",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-02",
+          "PLN-03",
+          "PLN-06",
+          "PLN-08",
+          "PLN-09",
+          "PLN-10",
+          "PLN-11",
+          "PLN-16",
+          "PLN-27",
+          "AT-02",
+          "AT-04",
+          "AT-07"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-01",
+          "D-02",
+          "D-03",
+          "D-04"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Check how the selected monthly draft revisions cover the year",
+        "fixture": "Confirmed synthetic norms/calendar, adequate qualified shifts, versioned draft, fixed placement and separately fingerprinted live schedule.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Monthly coverage and duplicates match the exact selected normative snapshots; dated workbook observations are reported separately and do not certify source completeness or authorize release.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_monthly_draft_check.py::test_saved_monthly_drafts_check_exact_revisions_without_writes"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "portfolio_monthly_assembly",
+      "title": "Сохранить новый годовой черновик из точных месячных версий без выпуска",
+      "method": "POST",
+      "path": "/api/v1/maintenance/portfolio-plans/{identity}/monthly-assembly",
+      "roles": [
+        "chief_engineer",
+        "dispatcher",
+        "admin"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "executor"
+      ],
+      "requires_confirmation": true,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "planning",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-05",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-02",
+          "PLN-03",
+          "PLN-06",
+          "PLN-08",
+          "PLN-09",
+          "PLN-10",
+          "PLN-11",
+          "PLN-16",
+          "PLN-27",
+          "AT-02",
+          "AT-04",
+          "AT-07"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-01",
+          "D-02",
+          "D-03",
+          "D-04"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Assemble the selected monthly revisions into a yearly draft",
+        "fixture": "Confirmed synthetic norms/calendar, adequate qualified shifts, versioned draft, fixed placement and separately fingerprinted live schedule.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Review the exact target/diff and confirm only the intended action with its own payload hash.",
+        "postconditions": [
+          "After confirmation the saved draft pins the selected sources and includes each eligible obligation once; source drafts and live orders remain unchanged and a mixed assembly is not released.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
+        ]
+      },
+      "candidate_test_mentions": [],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "portfolio_workbook_evidence",
+      "title": "Сводка подтверждённых ссылок Excel в точной версии общего плана",
+      "method": "GET",
+      "path": "/api/v1/maintenance/portfolio-plans/{identity}/workbook-evidence",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Show the workbook evidence recorded for this saved portfolio",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Returned source facts and coordinates match the selected historical revision under current access rights; latest workbook data is not substituted and no business state changes.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration",
+        "tests/backend/test_workbook_requirement_links.py::test_two_books_attach_as_information_to_one_unchanged_root"
       ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
@@ -3652,7 +3858,8 @@
         ]
       },
       "candidate_test_mentions": [
-        "tests/backend/test_assistant_domain_adapters.py::test_plan_repair_cannot_replace_a_declared_business_workflow"
+        "tests/backend/test_assistant_domain_adapters.py::test_plan_repair_cannot_replace_a_declared_business_workflow",
+        "tests/backend/test_monthly_draft_assembly.py::test_assembly_inherits_two_exact_workbook_facts_and_uses_confirmed_assistant_write"
       ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
@@ -3799,10 +4006,10 @@
         "chief_engineer",
         "engineer",
         "dispatcher",
-        "admin"
+        "admin",
+        "director"
       ],
       "denied_roles": [
-        "director",
         "executor"
       ],
       "requires_confirmation": false,
@@ -3854,7 +4061,10 @@
           "Business state is unchanged by this read/preview."
         ]
       },
-      "candidate_test_mentions": [],
+      "candidate_test_mentions": [
+        "tests/backend/test_director_plan_load.py::test_director_reads_only_own_load_with_csrf_and_no_domain_writes",
+        "tests/backend/test_director_plan_load.py::test_director_assistant_load_is_read_only_without_exposing_mutating_plan_tools"
+      ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
@@ -3921,7 +4131,9 @@
           "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
         ]
       },
-      "candidate_test_mentions": [],
+      "candidate_test_mentions": [
+        "tests/backend/test_director_plan_load.py::test_director_assistant_load_is_read_only_without_exposing_mutating_plan_tools"
+      ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
@@ -3988,7 +4200,9 @@
           "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
         ]
       },
-      "candidate_test_mentions": [],
+      "candidate_test_mentions": [
+        "tests/backend/test_director_plan_load.py::test_director_assistant_load_is_read_only_without_exposing_mutating_plan_tools"
+      ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
@@ -4376,7 +4590,9 @@
           "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
         ]
       },
-      "candidate_test_mentions": [],
+      "candidate_test_mentions": [
+        "tests/backend/test_director_plan_load.py::test_director_assistant_load_is_read_only_without_exposing_mutating_plan_tools"
+      ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
@@ -5626,6 +5842,433 @@
         "tests/backend/test_assistant_production_workflows.py::test_specialist_cannot_expand_its_static_tool_subset",
         "tests/backend/test_assistant_production_workflows.py::test_authorized_publication_requires_each_confirmation_and_writes_real_tasks",
         "tests/backend/test_assistant_workflow_phases.py::test_real_publication_phase_completes_only_after_fresh_postcondition_read"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "procurement_reminder_read",
+      "title": "Прочитать явную настройку напоминаний выбранной ведомости объекта",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/reminder-settings",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "denied_roles": [
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "components",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-09",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-08",
+          "PLN-18",
+          "PLN-19",
+          "PLN-20",
+          "AT-13",
+          "AT-14"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-06"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Show procurement reminder settings for this selected plan sheet",
+        "fixture": "TEST installed component with known unit/resource and readings, replacement part and independent historical snapshot.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Settings match the exact authorized draft and revision; missing settings remain unconfigured and no reminder is created.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_configured_reminders_api.py::test_assistant_reminder_save_uses_fresh_scoped_readback",
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "procurement_reminder_save",
+      "title": "Включить или отключить напоминания одной явно выбранной ведомости и получателю ГИ",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/procurement/reminder-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": true,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "components",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-09",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-08",
+          "PLN-18",
+          "PLN-19",
+          "PLN-20",
+          "AT-13",
+          "AT-14"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-06"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Save the reviewed reminder settings for this plan sheet",
+        "fixture": "TEST installed component with known unit/resource and readings, replacement part and independent historical snapshot.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Review the exact target/diff and confirm only the intended action with its own payload hash.",
+        "postconditions": [
+          "After confirmation only the selected sheet's settings change; stale commands fail and previously delivered reminders retain their history.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_configured_reminders_api.py::test_assistant_reminder_save_uses_fresh_scoped_readback",
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "component_reminder_read",
+      "title": "Прочитать календарное напоминание детали и неизвестные даты",
+      "method": "GET",
+      "path": "/api/v1/maintenance/registry/components/{component_id}/reminder-settings",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "denied_roles": [
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "components",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-09",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-08",
+          "PLN-18",
+          "PLN-19",
+          "PLN-20",
+          "AT-13",
+          "AT-14"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-06"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Show the reminder settings for this component",
+        "fixture": "TEST installed component with known unit/resource and readings, replacement part and independent historical snapshot.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Settings and revision match the authorized component; missing settings stay unconfigured and no reminder is created.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "component_reminder_save",
+      "title": "Настроить явного получателя ГИ, календарное опережение и день напоминания детали",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/registry/components/{component_id}/reminder-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": true,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "components",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-09",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-08",
+          "PLN-18",
+          "PLN-19",
+          "PLN-20",
+          "AT-13",
+          "AT-14"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-06"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Save this component's reviewed reminder settings",
+        "fixture": "TEST installed component with known unit/resource and readings, replacement part and independent historical snapshot.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Review the exact target/diff and confirm only the intended action with its own payload hash.",
+        "postconditions": [
+          "After confirmation the requested threshold and enablement are recorded for that component only; stale commands do not overwrite newer settings or erase delivery history.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "procurement_read",
+      "title": "Подтверждённая потребность одной точной версии плана; неизвестные цены не являются нулём",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/{draft_id}/versions/{plan_revision}",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "denied_roles": [
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "components",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-09",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-08",
+          "PLN-18",
+          "PLN-19",
+          "PLN-20",
+          "AT-13",
+          "AT-14"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-06"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Show material quantities and budget for this exact plan revision",
+        "fixture": "TEST installed component with known unit/resource and readings, replacement part and independent historical snapshot.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Lines, totals and unset prices match the sheet for the exact revision; a newer revision or invented price is not substituted.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration",
+        "tests/backend/test_procurement_api.py::test_assistant_command_uses_real_transport_and_never_proves_a_stale_receipt"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "procurement_history",
+      "title": "История подтверждений одной уникальной позиции ведомости",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/{draft_id}/versions/{plan_revision}/history",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "denied_roles": [
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "components",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-09",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-08",
+          "PLN-18",
+          "PLN-19",
+          "PLN-20",
+          "AT-13",
+          "AT-14"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-06"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Show material sheet history for this exact plan revision",
+        "fixture": "TEST installed component with known unit/resource and readings, replacement part and independent historical snapshot.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "The ordered history matches append-only recorded changes for that draft and revision, with no records from other scopes.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "procurement_line_save",
+      "title": "Подтвердить абсолютное количество, ручную цену и срок одной позиции ведомости версии плана",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/procurement/{draft_id}/versions/{plan_revision}/lines",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": true,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "components",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-09",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-08",
+          "PLN-18",
+          "PLN-19",
+          "PLN-20",
+          "AT-13",
+          "AT-14"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-06"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Save the absolute quantity, price and lead time for this material line",
+        "fixture": "TEST installed component with known unit/resource and readings, replacement part and independent historical snapshot.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Review the exact target/diff and confirm only the intended action with its own payload hash.",
+        "postconditions": [
+          "After confirmation the exact plan sheet records one revision of the reviewed line; unset prices remain null, stale edits fail and retry creates no duplicate event.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration",
+        "tests/backend/test_procurement_api.py::test_assistant_command_uses_real_transport_and_never_proves_a_stale_receipt",
+        "tests/backend/test_procurement_outcomes.py::test_exact_current_demand_revision_and_all_manual_facts_are_confirmed",
+        "tests/backend/test_procurement_outcomes.py::test_stale_or_incomplete_demand_readback_is_not_confirmed",
+        "tests/backend/test_procurement_outcomes.py::test_explicit_unknown_price_requires_present_null_on_fresh_readback"
       ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
@@ -8943,7 +9586,8 @@
         "tests/backend/test_assistant_orchestrator_live_reads.py::test_installed_components_show_real_resource_and_units",
         "tests/backend/test_assistant_outcome_contracts.py::test_component_resource_fields_are_not_replaceable_by_equipment_metadata",
         "tests/backend/test_assistant_outcome_contracts.py::test_explicit_unknown_resource_and_norm_are_valid_facts_not_invented_values",
-        "tests/backend/test_assistant_outcome_contracts.py::test_component_exact_code_resolution_never_selects_first_or_conflicting_unit"
+        "tests/backend/test_assistant_outcome_contracts.py::test_component_exact_code_resolution_never_selects_first_or_conflicting_unit",
+        "tests/backend/test_component_resource_outcomes.py::test_resource_workflow_reports_the_known_calendar_policy_without_calling_it_missing"
       ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
@@ -9002,7 +9646,10 @@
           "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
         ]
       },
-      "candidate_test_mentions": [],
+      "candidate_test_mentions": [
+        "tests/backend/test_component_lifecycle_atomicity.py::test_assistant_lifecycle_uses_full_transport_and_fresh_authorized_readback",
+        "tests/backend/test_component_lifecycle_outcomes.py::test_transport_keeps_outer_key_and_explicit_calendar_including_null"
+      ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
@@ -9060,7 +9707,14 @@
           "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
         ]
       },
-      "candidate_test_mentions": [],
+      "candidate_test_mentions": [
+        "tests/backend/test_component_calendar_resource_api.py::test_calendar_fields_survive_assistant_validation_and_legacy_dump_stays_safe",
+        "tests/backend/test_component_calendar_resource_api.py::test_assistant_checks_fresh_calendar_resource_over_real_authorized_transport",
+        "tests/backend/test_component_resource_outcomes.py::test_resource_edit_requires_fresh_exact_policy_and_source",
+        "tests/backend/test_component_resource_outcomes.py::test_resource_edit_does_not_turn_stale_receipt_or_another_part_into_success",
+        "tests/backend/test_component_resource_outcomes.py::test_resource_policy_clear_is_not_proven_by_an_omitted_readback_field",
+        "tests/backend/test_component_resource_outcomes.py::test_resource_edit_preserves_known_meter_facts"
+      ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
@@ -9118,7 +9772,10 @@
           "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
         ]
       },
-      "candidate_test_mentions": [],
+      "candidate_test_mentions": [
+        "tests/backend/test_component_lifecycle_atomicity.py::test_assistant_lifecycle_uses_full_transport_and_fresh_authorized_readback",
+        "tests/backend/test_component_lifecycle_outcomes.py::test_transport_keeps_outer_key_and_explicit_calendar_including_null"
+      ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
@@ -9966,6 +10623,596 @@
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
+      "operation": "workbook_preparation",
+      "title": "Показать календарные отметки, действующие привязки и настройки подготовки ППР",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Show the preparation saved for this exact workbook version",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "The view matches the selected book, version and persisted mapping revision; preparation from another version is not presented as selected.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_preparation_preview",
+      "title": "Проверить выбранные отметки с подтверждёнными кодами, временем и сроком. Предпросмотр не пишет в календарь",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Check my proposed sheet and column mapping before saving",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Parsed rows, original coordinates and diagnostics match the selected workbook and requested mapping without persisting it.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_preparation_source",
+      "title": "Проверить ручное сопоставление столбцов и календаря исходного листа Excel",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/source",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Inspect the source cells for this proposed mapping",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Displayed source coordinates and values match the selected workbook bytes and requested bounds; no mapping or catalog is saved.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_preparation_save",
+      "title": "Сохранить настройки подготовки ППР. С актуальным confirmation_token из предпросмотра применить выбранные работы к календарю. Используй полученную revision и UUID request_id",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": true,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Save this checked mapping on the selected workbook version",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Review the exact target/diff and confirm only the intended action with its own payload hash.",
+        "postconditions": [
+          "After confirmation only the exact workbook version gains the reviewed preparation revision; stale revisions fail and original bytes and calendar stay unchanged.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
+        ]
+      },
+      "candidate_test_mentions": [],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_row_links",
+      "title": "Прочитать подтверждённые связи строк листа или найти точные действующие редакции на указанную дату",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Show how source rows in this version map to equipment and operations",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Links resolve to their exact workbook version and row; unresolved rows remain visible and no catalog or plan changes.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration",
+        "tests/backend/test_workbook_source_links.py::test_concurrent_confirmation_and_assistant_card_use_the_same_gate"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_row_links_preview",
+      "title": "Проверить выбранные строки и конкретные редакции, не сохраняя связи и не публикуя ППР",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Check these proposed equipment and operation links before saving",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "The preview identifies exact row coordinates and scoped targets, reports missing or conflicting links, and does not persist them.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration",
+        "tests/backend/test_workbook_source_links.py::test_concurrent_confirmation_and_assistant_card_use_the_same_gate"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_row_links_save",
+      "title": "Подтвердить только точные связи строк с действующими редакциями. Не утверждает норму и не публикует ППР",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": true,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Save the reviewed row-to-equipment and operation links",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Review the exact target/diff and confirm only the intended action with its own payload hash.",
+        "postconditions": [
+          "After confirmation the exact preparation revision records the reviewed row and target IDs once; original XLSX and unrelated rows remain unchanged.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration",
+        "tests/backend/test_workbook_source_links.py::test_concurrent_confirmation_and_assistant_card_use_the_same_gate"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_norm_review",
+      "title": "Проверить основание и историю решения по пробелу нормы точной связи строки Excel",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links/{row}/norm-review",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Show the proposed and confirmed norm for this linked Excel row",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "The review matches the exact source row and current norm decision, keeping spreadsheet evidence and approved norms separate.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_norm_decide",
+      "title": "Принять, исправить на подтверждённое основание или отклонить кандидат нормы Excel; не утверждает регламент и не публикует ППР",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links/{row}/norm-review",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": true,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Record my reviewed norm decision for this linked row",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Review the exact target/diff and confirm only the intended action with its own payload hash.",
+        "postconditions": [
+          "After confirmation the decision and provenance are persisted on the requested revision; an unaccepted proposal is not promoted, and no work order is issued.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration",
+        "tests/backend/test_workbook_norm_review.py::test_assistant_requires_approval_and_reads_recorded_decision"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
       "operation": "workbook_versions",
       "title": "Получить историю версий исходной книги Excel",
       "method": "GET",
@@ -10093,6 +11340,73 @@
         ]
       },
       "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
+      "operation": "workbook_version_diff",
+      "title": "Сравнить две сохранённые версии Excel. Только сводка и защищённая ссылка; без содержимого ячеек",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/diff",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Compare the selected workbook versions",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "Changed cells and unsupported structural differences match the two selected XLSX snapshots; neither snapshot nor the current version changes.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_assistant_capabilities.py::test_workbook_version_tools_return_only_metadata_to_assistant",
         "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
       ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
@@ -10419,7 +11733,8 @@
         ]
       },
       "candidate_test_mentions": [
-        "tests/backend/test_assistant_capabilities.py::test_workbook_schedule_tools_respect_mvp_write_boundary"
+        "tests/backend/test_assistant_capabilities.py::test_workbook_schedule_tools_respect_mvp_write_boundary",
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
       ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
@@ -10484,7 +11799,9 @@
           "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
         ]
       },
-      "candidate_test_mentions": [],
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
@@ -10550,7 +11867,8 @@
       },
       "candidate_test_mentions": [
         "tests/backend/test_assistant_capabilities.py::test_workbook_schedule_tools_respect_mvp_write_boundary",
-        "tests/backend/test_assistant_capabilities.py::test_workbook_delete_through_assistant_requires_confirmation_and_current_version"
+        "tests/backend/test_assistant_capabilities.py::test_workbook_delete_through_assistant_requires_confirmation_and_current_version",
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
       ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
@@ -10685,7 +12003,9 @@
           "No business mutation before the concrete human confirmation; repeated confirmation cannot duplicate the result."
         ]
       },
-      "candidate_test_mentions": [],
+      "candidate_test_mentions": [
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
@@ -10755,6 +12075,75 @@
       "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
     },
     {
+      "operation": "workbook_replacement_preview",
+      "title": "Сравнить личное XLSX-вложение с актуальной версией. Только сводка; не сохраняет файл и не меняет календарь",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/from-file/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "denied_roles": [
+        "director",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "executor"
+      ],
+      "requires_confirmation": false,
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "file_fields": [
+        "file"
+      ],
+      "domain": "excel",
+      "traceability": {
+        "mvp_blocks": [
+          "MVP-03",
+          "MVP-11"
+        ],
+        "source_requirements": [
+          "PLN-04",
+          "PLN-23",
+          "PLN-24",
+          "PLN-25",
+          "PLN-26",
+          "PLN-27",
+          "PLN-28",
+          "PLN-29",
+          "AT-01",
+          "AT-18",
+          "AT-30"
+        ],
+        "scope": "Product-level mapping from docs/MVP_SCOPE.md section 7; not proof of complete requirement implementation.",
+        "customer_decision_dependencies": [
+          "D-02",
+          "D-03"
+        ]
+      },
+      "positive_scenario": {
+        "user_goal": "Compare my proposed replacement XLSX with the current saved version",
+        "fixture": "Versioned synthetic XLSX with source hashes, confirmed and unconfirmed rows, formula/text traps and a repeated import.",
+        "first_visible_action": "Open a fresh private conversation as the specified role and state this goal in natural language.",
+        "execution": "Let the orchestrator resolve entities and choose any correct authorized tools; provide only missing user decisions. Do not confirm any unrelated mutation; this operation has a read-only outcome.",
+        "postconditions": [
+          "The comparison uses the owned attachment and selected base, reports supported changes and blocking structure differences, and creates no version.",
+          "Verify the goal against an independent authorized API/database/file oracle, not answer keywords or an exact tool sequence.",
+          "Reopen the conversation/resource after reload and verify persisted outcome and explicitly outstanding goals."
+        ],
+        "next_action": "Open the verified resource/result; if a dependency remains unresolved it stays explicitly pending/blocked.",
+        "forbidden_effects": [
+          "No cross-user/site/role data or rights expansion.",
+          "No unrequested writes or unsupported engineering/manufacturer claims.",
+          "Business state is unchanged by this read/preview."
+        ]
+      },
+      "candidate_test_mentions": [
+        "tests/backend/test_assistant_capabilities.py::test_workbook_version_tools_return_only_metadata_to_assistant",
+        "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
+      ],
+      "candidate_test_note": "Static string references only; may be negative, mocked, incomplete or unexecuted. Never counted as passed."
+    },
+    {
       "operation": "workbook_version_from_file",
       "title": "Сохранить отредактированное личное XLSX-вложение как следующую версию книги",
       "method": "POST",
@@ -10818,6 +12207,7 @@
         ]
       },
       "candidate_test_mentions": [
+        "tests/backend/test_assistant_capabilities.py::test_workbook_version_tools_return_only_metadata_to_assistant",
         "tests/backend/test_assistant_source_workbooks.py::test_mvp_exposes_workbook_writes_only_to_chief_engineer",
         "tests/backend/test_assistant_source_workbooks.py::test_workbook_assistant_cannot_bypass_role_or_confirmation",
         "tests/backend/test_mvp_permissions.py::test_mvp_shares_work_and_agent_scope_but_not_administration"
@@ -23695,6 +25085,249 @@
       }
     },
     {
+      "operation": "portfolio_monthly_check",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "portfolio_monthly_check",
+      "role": "engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "portfolio_monthly_check",
+      "role": "dispatcher",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "portfolio_monthly_check",
+      "role": "admin",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "portfolio_monthly_check",
+      "role": "director",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "portfolio_monthly_assembly",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "portfolio_monthly_assembly",
+      "role": "dispatcher",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "portfolio_monthly_assembly",
+      "role": "admin",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "portfolio_workbook_evidence",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
       "operation": "draft_list",
       "role": "chief_engineer",
       "registered": true,
@@ -24318,6 +25951,33 @@
     {
       "operation": "draft_load",
       "role": "admin",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "draft_load",
+      "role": "director",
       "registered": true,
       "verification": {
         "reachability": {
@@ -27044,6 +28704,303 @@
     },
     {
       "operation": "publication_publish",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "procurement_reminder_read",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "procurement_reminder_read",
+      "role": "director",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "procurement_reminder_save",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "component_reminder_read",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "component_reminder_read",
+      "role": "director",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "component_reminder_save",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "procurement_read",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "procurement_read",
+      "role": "director",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "procurement_history",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "procurement_history",
+      "role": "director",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "procurement_line_save",
       "role": "chief_engineer",
       "registered": true,
       "verification": {
@@ -33503,6 +35460,249 @@
       }
     },
     {
+      "operation": "workbook_preparation",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_preparation_preview",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_preparation_source",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_preparation_save",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_row_links",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_row_links_preview",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_row_links_save",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_norm_review",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_norm_decide",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
       "operation": "workbook_versions",
       "role": "chief_engineer",
       "registered": true,
@@ -33585,6 +35785,60 @@
     },
     {
       "operation": "workbook_version",
+      "role": "engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_version_diff",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_version_diff",
       "role": "engineer",
       "registered": true,
       "verification": {
@@ -33963,6 +36217,33 @@
     },
     {
       "operation": "workbook_from_catalog",
+      "role": "chief_engineer",
+      "registered": true,
+      "verification": {
+        "reachability": {
+          "status": "not_run",
+          "records": []
+        },
+        "positive_e2e": {
+          "status": "not_run",
+          "records": []
+        },
+        "negative": {
+          "status": "not_run",
+          "records": []
+        },
+        "mocked": {
+          "status": "not_run",
+          "records": []
+        },
+        "api_domain": {
+          "status": "not_run",
+          "records": []
+        }
+      }
+    },
+    {
+      "operation": "workbook_replacement_preview",
       "role": "chief_engineer",
       "registered": true,
       "verification": {
