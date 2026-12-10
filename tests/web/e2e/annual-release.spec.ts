@@ -1,5 +1,7 @@
 import { expect,test } from '@playwright/test';
 
+test.use({trace:'retain-on-failure'});
+
 test('annual regulation release recovers one receipt and opens the calendar order',async({page},info)=>{
   const raw=process.env.FIXRATE_ANNUAL_RELEASE_FIXTURE,password=process.env.FIXRATE_TEST_PASSWORD;
   test.skip(!raw||!password,'Требуется verify_web.py --annual-release WIDTH');
@@ -22,9 +24,13 @@ test('annual regulation release recovers one receipt and opens the calendar orde
   expect(await calendar()).toEqual([]);
   await page.goto(`/planning?mode=requirements&portfolio=${fixture.assembly}&portfolio_revision=1`);
   const version=page.getByRole('region',{name:'Сохранённая версия плана'});
-  await expect(version).toContainText('730 работ');
+  await expect(version.locator(':scope > header > p')).toContainText(/ · Работ: 730 · /);
+  const work=version.getByRole('region',{name:'Состав работ',exact:true});
+  await expect(work.getByRole('navigation',{name:'Страницы планирования',exact:true})
+    .getByText('1–25 из 730',{exact:true})).toBeVisible();
   await version.getByText('Источники годовой сборки',{exact:true}).click();
-  await expect(version.getByRole('link',{name:/версия 2/})).toHaveCount(12);
+  await expect(version.getByRole('region',{name:'Годовой черновик из месячных версий',exact:true})
+    .getByRole('link',{name:/версия 2$/})).toHaveCount(12);
   await version.getByRole('button',{name:'Утверждение и выпуск',exact:false}).click();
   const panel=page.getByRole('region',{name:'Утверждение и публикация плана'});
   await panel.getByRole('button',{name:'Подготовить предложение к публикации'}).click();

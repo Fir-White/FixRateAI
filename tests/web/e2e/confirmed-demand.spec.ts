@@ -2,6 +2,8 @@ import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {expect,test,type Request} from '@playwright/test';
 
+test.use({trace:'retain-on-failure'});
+
 // Browser plugin not available. Production Playwright uses disposable local PG.
 for(const width of [1440,768,390,320])test(`confirmed demand quantities prices lead time and retry ${width}px`,async({page,context},info)=>{
   const fixture=process.env.FIXRATE_COMMON_PLANNING_FIXTURE,password=process.env.FIXRATE_TEST_PASSWORD;
@@ -121,8 +123,15 @@ for(const width of [1440,768,390,320])test(`confirmed demand quantities prices l
   await expect(summary).toContainText('500,00 ₽');
   await expect(summary).toContainText('Полный бюджет неизвестен: позиций без цены — 2.');
   await panel.getByLabel('Представление ведомости').selectOption('groups');
-  await expect(panel.getByRole('row').filter({hasText:'A · TESTONLY material A'}).filter({hasText:'Без модификации'})).toContainText('5 шт');
-  await expect(panel.getByRole('row').filter({hasText:'A · TESTONLY material A'}).filter({hasText:'M2'})).toContainText('1 шт');
+  const groupedA=panel.getByRole('row').filter({hasText:'A · TESTONLY material A'});
+  // The old source rows can still be present during navigation/fetch.
+  await expect(panel.getByRole('button',{name:'Показать источники',exact:true})).toHaveCount(3);
+  const plainA=groupedA.filter({hasText:'Без модификации'});
+  const modifiedA=groupedA.filter({hasText:'M2'});
+  await expect(plainA).toHaveCount(1);
+  await expect(modifiedA).toHaveCount(1);
+  await expect(plainA.getByRole('cell',{name:'5 шт',exact:true})).toBeVisible();
+  await expect(modifiedA.getByRole('cell',{name:'1 шт',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await summary.scrollIntoViewIfNeeded();
   await page.screenshot({path:info.outputPath(`demand-${width}-grouped.png`),animations:'disabled'});
