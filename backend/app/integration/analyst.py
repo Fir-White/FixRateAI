@@ -81,6 +81,7 @@ def notify_event(v,order,event,roles):
 
 def notification_scope(v):
     from .component_replacement_reminders import NOTICE_PREFIX
+    from .configured_reminders import NOTICE_PREFIX as CONFIGURED_PREFIX, visibility
 
     table = v.models["maintenance_notifications"]
     site_id, user_id = v.principal.site_id, v.principal.user_id
@@ -92,7 +93,10 @@ def notification_scope(v):
         ).where(members.site_id == site_id, members.user_id == user_id, members.role == "chief_engineer",
                 members.is_active, users.is_active, sites.is_active).exists()
         visible = or_(visible, still_chief)
-    return table, (table.site_id == site_id, table.user_id == user_id, visible)
+    configured = table.event_key.not_like(f"{CONFIGURED_PREFIX}%")
+    if v.principal.role == "chief_engineer":
+        configured = or_(configured, visibility(site_id,user_id))
+    return table, (table.site_id == site_id, table.user_id == user_id, visible, configured)
 
 
 def validate_execution(v,order,report,payload,submitting=False):
@@ -303,8 +307,11 @@ def register_analyst_routes(app,views,photo_path,editable):
         notifications, scope = notification_scope(v)
         rows = v.session.scalars(select(notifications).where(*scope)
             .order_by(notifications.created_at.desc()).limit(100)).all()
+        from .configured_reminders import NOTICE_PREFIX as CONFIGURED_PREFIX, navigation
+        links=navigation(v.session,v.principal.site_id,v.principal.user_id,
+            [n.event_key for n in rows if n.event_key.startswith(CONFIGURED_PREFIX)])
         return [dict(id=str(n.notification_id),message=n.message,taskId=str(n.work_order_id) if n.work_order_id else None,
-                     createdAt=n.created_at,readAt=n.read_at, **(
+                     createdAt=n.created_at,readAt=n.read_at, **({"navigateTo":links[n.event_key]} if n.event_key in links else {}), **(
                          {"instructionProposalId": n.event_key.removeprefix(PROPOSAL_NOTICE_PREFIX)}
                          if n.event_key.startswith(PROPOSAL_NOTICE_PREFIX) else {}
                      )) for n in rows]

@@ -66,6 +66,7 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "workbook_row_links_save", "workbook_norm_review", "workbook_norm_decide",
             "portfolio_workbook_evidence",
             "procurement_read", "procurement_history", "procurement_line_save",
+            "procurement_reminder_read", "procurement_reminder_save", "component_reminder_read", "component_reminder_save",
         }
         assert engineer_native <= chief_native and engineer_api <= chief_api
         assert {"find_source_workbooks", "download_source_workbook", "compare_workbook_versions"} <= engineer_native

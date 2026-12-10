@@ -4384,6 +4384,182 @@
       "operator": "unavailable"
     },
     {
+      "name": "procurement_reminder_read",
+      "title": "Прочитать явную настройку напоминаний выбранной ведомости объекта",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/reminder-settings",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.reminder_settings:register_routes.<locals>.read_procurement",
+      "operation_id": "read_procurement_api_v1_maintenance_procurement_reminder_settings_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "procurement_reminder_save",
+      "title": "Включить или отключить напоминания одной явно выбранной ведомости и получателю ГИ",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/procurement/reminder-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.reminder_settings:register_routes.<locals>.save_procurement",
+      "operation_id": "save_procurement_api_v1_maintenance_procurement_reminder_settings_put",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "enabled",
+          "expected_revision",
+          "idempotency_key",
+          "recipient_user_id",
+          "sheet_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
+      "name": "component_reminder_read",
+      "title": "Прочитать календарное напоминание детали и неизвестные даты",
+      "method": "GET",
+      "path": "/api/v1/maintenance/registry/components/{component_id}/reminder-settings",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "equipment",
+      "handler": "app.integration.reminder_settings:register_routes.<locals>.read_component",
+      "operation_id": "read_component_api_v1_maintenance_registry_components__component_id__reminder_settings_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "component_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "component_reminder_save",
+      "title": "Настроить явного получателя ГИ, календарное опережение и день напоминания детали",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/registry/components/{component_id}/reminder-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "equipment",
+      "handler": "app.integration.reminder_settings:register_routes.<locals>.save_component",
+      "operation_id": "save_component_api_v1_maintenance_registry_components__component_id__reminder_settings_put",
+      "argument_fields": {
+        "path": [
+          "component_id"
+        ],
+        "query": [],
+        "body": [
+          "enabled",
+          "expected_revision",
+          "idempotency_key",
+          "lead_time_months",
+          "recipient_user_id",
+          "reminder_day"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
       "name": "procurement_read",
       "title": "Подтверждённая потребность одной точной версии плана; неизвестные цены не являются нулём",
       "method": "GET",

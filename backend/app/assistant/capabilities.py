@@ -7,6 +7,10 @@ def extra_tools(T,P,ALL,PLAN,EDIT,OPERATE):
     BOOK=P+'/workbooks';VERSIONS=BOOK+'/{book_id}/versions';VERSION=VERSIONS+'/{version}'
     INSTR=P+'/technical-instructions';INSTR_REVS=INSTR+'/{document_id}/revisions';INSTR_REV=INSTR_REVS+'/{revision}'
     return (
+      T('procurement_reminder_read','Прочитать явную настройку напоминаний выбранной ведомости объекта','GET',P+'/procurement/reminder-settings',('chief_engineer','director')),
+      T('procurement_reminder_save','Включить или отключить напоминания одной явно выбранной ведомости и получателю ГИ','PUT',P+'/procurement/reminder-settings',CHIEF,'write'),
+      T('component_reminder_read','Прочитать календарное напоминание детали и неизвестные даты','GET',P+'/registry/components/{component_id}/reminder-settings',('chief_engineer','director')),
+      T('component_reminder_save','Настроить явного получателя ГИ, календарное опережение и день напоминания детали','PUT',P+'/registry/components/{component_id}/reminder-settings',CHIEF,'write'),
       T('procurement_read','Подтверждённая потребность одной точной версии плана; неизвестные цены не являются нулём','GET',P+'/procurement/{draft_id}/versions/{plan_revision}',('chief_engineer','director')),
       T('procurement_history','История подтверждений одной уникальной позиции ведомости','GET',P+'/procurement/{draft_id}/versions/{plan_revision}/history',('chief_engineer','director')),
       T('procurement_line_save','Подтвердить абсолютное количество, ручную цену и срок одной позиции ведомости версии плана','PUT',P+'/procurement/{draft_id}/versions/{plan_revision}/lines',CHIEF,'write'),

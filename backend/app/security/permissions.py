@@ -22,6 +22,10 @@ GATES = {
 }
 
 TOOL_PERMISSIONS = {
+    "procurement_reminder_read": "procurement_read",
+    "component_reminder_read": "procurement_read",
+    "procurement_reminder_save": "confirm_procurement",
+    "component_reminder_save": "confirm_procurement",
     "procurement_read": "procurement_read",
     "procurement_history": "procurement_read",
     "procurement_line_save": "confirm_procurement",

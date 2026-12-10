@@ -18,7 +18,7 @@ from sqlalchemy import text
 
 EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
-SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'procurement_line_save', 'catalog_decision', 'instruction_generate',
+SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'procurement_line_save', 'procurement_reminder_save', 'component_reminder_save', 'catalog_decision', 'instruction_generate',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
                                   'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
                                   'workbook_row_links_save','workbook_norm_decide'}
@@ -347,6 +347,34 @@ def _procurement_postcondition(arguments,receipt,before,after):
     return result('confirmed' if all(checks) else 'failed','postcondition_verified' if all(checks) else 'postcondition_mismatch',checks)
 
 
+def _reminder_postcondition(tool_name,arguments,receipt,before,after):
+    from app.schemas.reminders import ComponentReminderCommand, ProcurementReminderCommand
+    def result(status,reason,checks=()):
+        return _outcome(status,reason,before,receipt,after,checks)
+    is_component=tool_name=='component_reminder_save'
+    try:
+        command=(ComponentReminderCommand if is_component else ProcurementReminderCommand).model_validate(arguments['body'])
+    except (ValidationError,KeyError,TypeError):
+        return result('unverified','invalid_reminder_command')
+    saved,current=receipt.get('settings'),after.get('settings')
+    if not isinstance(saved,dict) or not isinstance(current,dict):
+        return result('unverified','reminder_readback_missing')
+    expected=command.model_dump(mode='json',exclude={'expected_revision','idempotency_key'})
+    expected.update(revision=command.expected_revision+1)
+    if not _uuid(saved.get('site_id')) or saved.get('site_id')!=current.get('site_id'):
+        return result('unverified','reminder_site_mismatch')
+    if is_component:
+        identity=arguments.get('path',{}).get('component_id')
+        if not _uuid(identity):return result('unverified','reminder_component_missing')
+        expected['component_id']=identity
+    if any(not expected.keys()<=row.keys() for row in (saved,current)):
+        return result('unverified','reminder_readback_fields_missing')
+    if current.get('revision')!=expected['revision']:
+        return result('unverified','reminder_readback_revision_changed')
+    checks=[all(row[key]==value for key,value in expected.items()) for row in (saved,current)]
+    return result('confirmed' if all(checks) else 'failed','postcondition_verified' if all(checks) else 'postcondition_mismatch',checks)
+
+
 def verify_postcondition(tool_name, arguments, receipt, before=None, after=None):
     """Verify known operation semantics from validated server data, never text.
 
@@ -369,6 +397,8 @@ def verify_postcondition(tool_name, arguments, receipt, before=None, after=None)
         return _component_postcondition(arguments,receipt,before,after)
     if tool_name == 'procurement_line_save':
         return _procurement_postcondition(arguments,receipt,before,after)
+    if tool_name in ('procurement_reminder_save','component_reminder_save'):
+        return _reminder_postcondition(tool_name,arguments,receipt,before,after)
     body = arguments['body']
     if tool_name in ('started_instruction_propose', 'started_instruction_confirm'):
         proposing = tool_name == 'started_instruction_propose'
@@ -538,6 +568,10 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
     # rechecks it. A tool descriptor does not confer authorization.
     from .tools import TOOLS
     try:
+        if tool.name in ('procurement_reminder_save','component_reminder_save'):
+            read=next(item for item in TOOLS if item.name==tool.name.replace('_save','_read'))
+            after=await invoke(app,read,validate_arguments(app,read,{'path':arguments.get('path',{})}),headers)
+            return verify_postcondition(tool.name,arguments,receipt,before,after)
         if tool.name == 'procurement_line_save':
             value=_unwrap(receipt) or {}
             read=next(item for item in TOOLS if item.name=='procurement_history')
