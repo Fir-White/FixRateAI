@@ -103,6 +103,11 @@ test("field mobile execution: server acknowledges photos, submission and rework"
     await expect(comment).toHaveValue("Учебная приёмка: первый отчёт");
     await shot("readiness");
     const first=await send();
+    await page.reload();
+    await expect(page.getByText("На проверке",{exact:true}).first()).toBeVisible();
+    const nextAction=page.locator('[aria-label="Следующее действие"]');
+    await expect(nextAction.getByRole("link",{name:"Мои задания",exact:true})).toHaveAttribute("href","/executor/tasks");
+    await expect(nextAction.getByRole("button",{name:/^Далее:/})).toHaveCount(0);
 
     await signIn(chief,"fixrate-demo-chief_engineer@example.test");
     await chief.goto(`/quality/${runtimeId}`);

@@ -284,6 +284,9 @@ test('current monthly source to the same accepted task',async({page,browser},inf
     expect(final).toMatchObject({task:taskId,orders:1,publications:1,reports:1,photos:2,reviews:1,status:'completed',decision:'accepted'});
     await executor.reload();
     await expect(executor.getByText('Принято',{exact:true}).first()).toBeVisible();
+    const nextAction=executor.locator('[aria-label="Следующее действие"]');
+    await expect(nextAction.getByRole('link',{name:'Мои задания',exact:true})).toHaveAttribute('href','/executor/tasks');
+    await expect(nextAction.getByRole('button',{name:/^Далее:/})).toHaveCount(0);
     await executor.screenshot({path:info.outputPath('monthly-accepted-390.png'),animations:'disabled'});
     expect(await executor.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     const source=await page.request.get(`${api}/workbooks/${bookId}/versions/1/xlsx`);

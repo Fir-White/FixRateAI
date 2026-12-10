@@ -232,6 +232,7 @@ export function ExecutorTaskPage(){
   const start = () => act(()=>maintenanceApi.start(task.id,revision));
   const startLabel = task.state==="rework_required"?"Начать новую попытку":"Приступить к работе";
   const taskList = "/executor/tasks";
+  const reportClosed = task.state === "submitted" || task.state === "accepted";
   const ask = (label:string,focus?:string) => !DEMO_MODE && <Link to={`/assistant?${new URLSearchParams({task:task.id,...focus&&{focus}})}`} target="_blank"
     rel="noopener noreferrer" className="field-context-ai"><Icon name="assistant" size={17}/>{label}<span aria-hidden="true">↗</span></Link>;
   const readiness = editable && <div className="journey-next"><div><h3>Готовность отчёта</h3>
@@ -325,11 +326,12 @@ export function ExecutorTaskPage(){
  </>}
   </div></div><details id="executor-attempt-history" className="fr-rule-section"><summary>История выполнения и предыдущие попытки</summary><AttemptHistory taskId={task.id}/></details>
   {field&&canStart&&<div className="field-start-action"><Button disabled={busy} onClick={start}><Icon name="check" size={19}/>{startLabel}</Button></div>}
-  {field&&execution&&!canStart&&<div className="field-step-actions" aria-label="Следующее действие">
-    {reportStep==="checklist"&&<Button onClick={()=>changeStep("photos")}>Далее: фотографии <Icon name="chevron" size={17}/></Button>}
-    {reportStep==="photos"&&<Button onClick={()=>changeStep("finish")}>Далее: проверить отчёт <Icon name="chevron" size={17}/></Button>}
-    {reportStep==="finish"&&editable&&allowed("submit")&&<Button disabled={busy||!ready} onClick={()=>setConfirmSubmit(true)}>{localTarget?"Поставить на отправку":"Сдать работу"}<Icon name="chevron" size={16}/></Button>}
-    {reportStep==="finish"&&(!editable||!allowed("submit"))&&<Link to={taskList} className="field-link">Мои задания <Icon name="chevron" size={17}/></Link>}
+   {field&&execution&&!canStart&&<div className="field-step-actions" aria-label="Следующее действие">
+     {reportClosed||(reportStep==="finish"&&(!editable||!allowed("submit")))
+       ? <Link to={taskList} className="field-link">Мои задания <Icon name="chevron" size={17}/></Link>
+       : <>{reportStep==="checklist"&&<Button onClick={()=>changeStep("photos")}>Далее: фотографии <Icon name="chevron" size={17}/></Button>}
+           {reportStep==="photos"&&<Button onClick={()=>changeStep("finish")}>Далее: проверить отчёт <Icon name="chevron" size={17}/></Button>}
+           {reportStep==="finish"&&editable&&allowed("submit")&&<Button disabled={busy||!ready} onClick={()=>setConfirmSubmit(true)}>{localTarget?"Поставить на отправку":"Сдать работу"}<Icon name="chevron" size={16}/></Button>}</>}
   </div>}
   <Modal open={confirmSubmit} onClose={()=>setConfirmSubmit(false)} title="Передать отчёт инженеру?" description={localTarget?"Отчёт будет сохранён на телефоне и поставлен в очередь. Сдачу подтверждает сервер.":"Ответы будут сохранены. После сдачи эта попытка станет недоступной для редактирования."} footer={<><Button variant="secondary" onClick={()=>setConfirmSubmit(false)}>Проверить ещё раз</Button><Button disabled={busy||!ready} onClick={()=>{setConfirmSubmit(false);void(localTarget?act(()=>saveLocal("SUBMIT"),false):act(async()=>{const saved=dirty?await saveDraft():revisionRef.current;return maintenanceApi.submit(task.id,saved);}));}}>Подтвердить сдачу</Button></>}><p className="text-sm text-ink-soft">Заполнено обязательных ответов: {filled} из {required.length}. Фотографий: {photos.length+evidencePhotos.length}. Полноту отчёта проверит сервер.</p></Modal>
   {preview&&<Modal open title={preview.label} description="На телефоне · не отправлено" onClose={()=>setPreview(null)} size="wide">
