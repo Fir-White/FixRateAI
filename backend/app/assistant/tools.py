@@ -275,11 +275,13 @@ def validate_arguments(app,tool,arguments):
             # transport. Materializing defaults would turn omitted fields into
             # explicit null resets and fail the second strict model validation.
             result['body']=jsonable_encoder(body,exclude_unset=True)
-            if tool.name=='component_edit':
+            if tool.name in ('component_edit','component_install','component_replace'):
                 # These fields are excluded from legacy ORM/XLSX dumps, not
                 # from the already validated assistant transport command.
                 for key in {'calendar_resource','idempotency_key'} & body.model_fields_set:
                     result['body'][key]=jsonable_encoder(getattr(body,key))
+                if tool.name=='component_replace' and body.replacement is not None and 'calendar_resource' in body.replacement.model_fields_set:
+                    result['body']['replacement']['calendar_resource']=jsonable_encoder(body.replacement.calendar_resource)
     elif 'body' in arguments and arguments['body'] is not None:raise HTTPException(422,'Этот инструмент не принимает body')
     if len(json.dumps(result,ensure_ascii=False))>40000:raise HTTPException(413,'Слишком большая команда')
     return result

@@ -18,7 +18,7 @@ from sqlalchemy import text
 
 EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
-SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'procurement_line_save', 'procurement_reminder_save', 'component_reminder_save', 'catalog_decision', 'instruction_generate',
+SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'component_install', 'component_replace', 'procurement_line_save', 'procurement_reminder_save', 'component_reminder_save', 'catalog_decision', 'instruction_generate',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
                                   'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
                                   'workbook_row_links_save','workbook_norm_decide'}
@@ -347,6 +347,71 @@ def _procurement_postcondition(arguments,receipt,before,after):
     return result('confirmed' if all(checks) else 'failed','postcondition_verified' if all(checks) else 'postcondition_mismatch',checks)
 
 
+def _lifecycle_postcondition(tool_name,arguments,receipt,before,after):
+    from app.schemas.registry import ComponentCreate,ComponentReplacement
+    from app.integration.registry import _definition_snapshot
+    def result(status,reason,checks=()):
+        return _outcome(status,reason,before,receipt,after,checks)
+    replacing=tool_name=='component_replace'
+    try:
+        command=(ComponentReplacement if replacing else ComponentCreate).model_validate(arguments['body'])
+    except (ValidationError,KeyError,TypeError):
+        return result('unverified','invalid_component_lifecycle_command')
+    rows=after.get('items')
+    if not isinstance(rows,list):return result('unverified','component_readback_missing')
+    def current(row):
+        matches=[item for item in rows if isinstance(item,dict) and item.get('component_id')==row.get('component_id')]
+        return matches[0] if len(matches)==1 else None
+    def stored_facts(row):
+        # Estimates and their status follow the site-local clock without a DB
+        # revision. Policy, instance, readings and links remain strict facts.
+        return {key:value for key,value in row.items() if key not in ('normative_replacement','resource_state')}
+    definition=command.replacement if replacing else command
+    installed=receipt.get('installed') if replacing else receipt
+    removed=receipt.get('removed') if replacing else None
+    path=arguments.get('path',{})
+    checks=[]
+    if replacing:
+        if not isinstance(removed,dict) or not _uuid(path.get('component_id')) or removed.get('component_id')!=path['component_id']:
+            return result('unverified','removed_component_missing')
+        fresh=current(removed)
+        if not fresh or fresh.get('revision')!=command.expected_revision+1:
+            return result('unverified','removed_component_revision_changed')
+        expected=dict(component_id=path['component_id'],revision=command.expected_revision+1,
+            removed_on=command.removed_on.isoformat(),removal_reason=command.reason)
+        if any(not expected.keys()<=row.keys() for row in (removed,fresh)):
+            return result('unverified','removed_component_fields_missing')
+        checks.extend(all(row[k]==v for k,v in expected.items()) for row in (removed,fresh))
+        checks.append(stored_facts(removed)==stored_facts(fresh))
+        if definition is None:
+            checks.extend((installed is None,removed.get('replaced_by_component_id') is None))
+            return result('confirmed' if all(checks) else 'failed','postcondition_verified' if all(checks) else 'postcondition_mismatch',checks)
+    if not isinstance(installed,dict) or not _uuid(installed.get('component_id')):
+        return result('unverified','installed_component_missing')
+    fresh=current(installed)
+    if not fresh or fresh.get('revision')!=1:return result('unverified','installed_component_revision_changed')
+    equipment=removed.get('equipment_id') if replacing else path.get('equipment_id')
+    if not _uuid(equipment):return result('unverified','lifecycle_equipment_missing')
+    expected=_definition_snapshot(definition)
+    expected.update(component_id=installed['component_id'],equipment_id=equipment,revision=1,removed_on=None,
+        initial_usage=f'{definition.initial_usage:.3f}',current_usage=f'{definition.initial_usage:.3f}',readings=[],
+        resource_limit=f'{definition.resource_limit:.3f}' if definition.resource_limit is not None else None,
+        calendar_resource=definition.calendar_resource.model_dump(mode='json') if definition.calendar_resource else None,
+        replacement_source_component_id=removed['component_id'] if replacing else None)
+    if any(not expected.keys()<=row.keys() for row in (installed,fresh)):
+        return result('unverified','installed_component_fields_missing')
+    checks.extend(all(row[k]==v for k,v in expected.items()) for row in (installed,fresh))
+    checks.append(stored_facts(installed)==stored_facts(fresh))
+    if replacing:
+        checks.extend((removed.get('replaced_by_component_id')==installed['component_id'],
+            removed['component_id']!=installed['component_id']))
+        if command.work_order_id is not None:
+            linked=dict(replacement_work_order_id=str(command.work_order_id),
+                replacement_work_report_id=str(command.work_report_id),replacement_reason=command.reason)
+            checks.extend(all(key in row and row[key]==value for key,value in linked.items()) for row in (removed,installed))
+    return result('confirmed' if all(checks) else 'failed','postcondition_verified' if all(checks) else 'postcondition_mismatch',checks)
+
+
 def _reminder_postcondition(tool_name,arguments,receipt,before,after):
     from app.schemas.reminders import ComponentReminderCommand, ProcurementReminderCommand
     def result(status,reason,checks=()):
@@ -395,6 +460,8 @@ def verify_postcondition(tool_name, arguments, receipt, before=None, after=None)
         return _staff_postcondition(arguments, receipt, before, after)
     if tool_name == 'component_edit':
         return _component_postcondition(arguments,receipt,before,after)
+    if tool_name in ('component_install','component_replace'):
+        return _lifecycle_postcondition(tool_name,arguments,receipt,before,after)
     if tool_name == 'procurement_line_save':
         return _procurement_postcondition(arguments,receipt,before,after)
     if tool_name in ('procurement_reminder_save','component_reminder_save'):
@@ -568,6 +635,13 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
     # rechecks it. A tool descriptor does not confer authorization.
     from .tools import TOOLS
     try:
+        if tool.name in ('component_install','component_replace'):
+            value=_unwrap(receipt) or {}
+            target=value.get('removed') if tool.name=='component_replace' else value
+            equipment=target.get('equipment_id') if isinstance(target,dict) else None
+            read=next(item for item in TOOLS if item.name=='components_read')
+            rows=await invoke(app,read,validate_arguments(app,read,{'path':{'equipment_id':equipment}}),headers)
+            return verify_postcondition(tool.name,arguments,receipt,before,{'items':rows})
         if tool.name in ('procurement_reminder_save','component_reminder_save'):
             read=next(item for item in TOOLS if item.name==tool.name.replace('_save','_read'))
             after=await invoke(app,read,validate_arguments(app,read,{'path':arguments.get('path',{})}),headers)

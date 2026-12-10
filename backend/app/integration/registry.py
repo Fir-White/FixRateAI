@@ -102,6 +102,45 @@ def _resource_snapshot(row):
         resource_basis=row.resource_basis, calendar_resource=getattr(row, 'calendar_resource', None))
 
 
+def _definition_snapshot(data):
+    result=data.model_dump(mode='json')
+    if 'calendar_resource' in data.model_fields_set:
+        result['calendar_resource']=data.calendar_resource.model_dump(mode='json') if data.calendar_resource else None
+    return result
+
+
+def lifecycle_snapshot(command):
+    result=_definition_snapshot(command) if isinstance(command,ComponentCreate) else command.model_dump(mode='json')
+    if isinstance(command,ComponentReplacement) and command.replacement is not None:
+        result['replacement']=_definition_snapshot(command.replacement)
+    if command.idempotency_key is not None:result['idempotency_key']=str(command.idempotency_key)
+    return result
+
+
+def _lifecycle_replay(v,operation,target,command):
+    if command.idempotency_key is None:return None,None
+    sha=hashlib.sha256(json.dumps(dict(operation=operation,target=str(target),command=lifecycle_snapshot(command)),
+        sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    column='equipment_id' if operation=='install' else 'old_component_id'
+    receipt=v.session.execute(text(f"""SELECT request_sha256,response_snapshot FROM component_lifecycle_commands
+        WHERE site_id=:site AND actor_user_id=:actor AND operation=:operation AND {column}=:target AND idempotency_key=:key"""),
+        dict(site=v.principal.site_id,actor=v.principal.user_id,operation=operation,target=target,key=command.idempotency_key)).mappings().first()
+    if receipt:
+        if receipt['request_sha256']!=sha:raise HTTPException(409,'Ключ повтора использован для другой установки или замены')
+        return receipt['response_snapshot'],sha
+    return None,sha
+
+
+def _lifecycle_receipt(v,operation,target,command,sha,response):
+    if command.idempotency_key is None:return
+    v.session.execute(text("""INSERT INTO component_lifecycle_commands
+        (site_id,actor_user_id,operation,equipment_id,old_component_id,idempotency_key,request_sha256,response_snapshot,response_status)
+        VALUES (:site,:actor,:operation,:equipment,:component,:key,:sha,CAST(:snapshot AS jsonb),:status)"""),
+        dict(site=v.principal.site_id,actor=v.principal.user_id,operation=operation,
+            equipment=target if operation=='install' else None,component=target if operation=='replace' else None,
+            key=command.idempotency_key,sha=sha,snapshot=json.dumps(jsonable_encoder(response)),status=201 if operation=='install' else 200))
+
+
 def add_component(v, equipment_id, data):
     equipment = visible_equipment(v, equipment_id, True)
     if equipment.status == 'retired': raise HTTPException(409, 'Нельзя установить деталь на списанное оборудование')
@@ -110,9 +149,11 @@ def add_component(v, equipment_id, data):
         raise HTTPException(422, 'Дата установки раньше ввода оборудования')
     if any(r.position_code == data.position_code and r.removed_on is None for r in v.rows('equipment_components', equipment_id=equipment_id)):
         raise HTTPException(409, 'На этой позиции уже установлена деталь; используйте замену')
+    values=data.model_dump()
+    if data.calendar_resource is not None:values['calendar_resource']=data.calendar_resource.model_dump(mode='json')
     row = v.repo.add('equipment_components', site_id=v.principal.site_id, equipment_id=equipment_id,
-        created_by=v.principal.user_id, **data.model_dump())
-    _audit(v, 'equipment_components', row.component_id, 'install', data.model_dump(mode='json'))
+        created_by=v.principal.user_id, **values)
+    _audit(v, 'equipment_components', row.component_id, 'install', _definition_snapshot(data))
     return row
 
 
@@ -160,7 +201,7 @@ def replace_component(v, component_id, command):
             part.replacement_work_order_id = command.work_order_id
             part.replacement_work_report_id = command.work_report_id
             part.replacement_reason = command.reason
-    _audit(v, 'equipment_components', part.component_id, 'replace' if new else 'remove', command.model_dump(mode='json'))
+    _audit(v, 'equipment_components', part.component_id, 'replace' if new else 'remove', lifecycle_snapshot(command))
     return dict(removed=component_response(v, part), installed=component_response(v, new) if new else None)
 
 
@@ -245,7 +286,12 @@ def register_routes(app, views, storage, runtime_settings):
     def install(equipment_id: UUID, command: ComponentCreate, v=Depends(views)):
         with _edit(v, roles=('chief_engineer', 'admin'), exact_roles=True, permission='edit_equipment'):
             catalog_lock(v)
-            return component_response(v, add_component(v, equipment_id, command))
+            visible_equipment(v,equipment_id,True)
+            previous,sha=_lifecycle_replay(v,'install',equipment_id,command)
+            if previous is not None:return previous
+            result=component_response(v, add_component(v, equipment_id, command))
+            _lifecycle_receipt(v,'install',equipment_id,command,sha,result)
+            return result
 
     @app.patch(PREFIX + '/registry/components/{component_id}')
     def edit_component(component_id: UUID, command: ComponentMetadata, v=Depends(views)):
@@ -295,7 +341,14 @@ def register_routes(app, views, storage, runtime_settings):
     def replace(component_id: UUID, command: ComponentReplacement, v=Depends(views)):
         with _edit(v, roles=('chief_engineer', 'admin'), exact_roles=True, permission='edit_equipment'):
             catalog_lock(v)
-            return replace_component(v, component_id, command)
+            part=component(v,component_id)
+            visible_equipment(v,part.equipment_id,True)
+            component(v,component_id,True)
+            previous,sha=_lifecycle_replay(v,'replace',component_id,command)
+            if previous is not None:return previous
+            result=replace_component(v, component_id, command)
+            _lifecycle_receipt(v,'replace',component_id,command,sha,result)
+            return result
 
     @app.post(PREFIX + '/registry/components/{component_id}/readings', status_code=201)
     def record_reading(component_id: UUID, payload: str = Form(...), photo: UploadFile | None = File(default=None), v=Depends(views)):

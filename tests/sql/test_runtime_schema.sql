@@ -14,13 +14,13 @@ BEGIN
         'technical_instruction_search','source_workbook_equipment','source_workbook_schedule_rows','source_workbook_preparations',
         'source_workbook_row_links','source_workbook_norm_reviews','component_resource_commands',
         'procurement_sheets','procurement_line_versions','procurement_command_receipts',
-        'procurement_reminder_settings','component_reminder_settings','reminder_command_receipts'
+        'procurement_reminder_settings','component_reminder_settings','reminder_command_receipts','component_lifecycle_commands'
     ]) name WHERE NOT EXISTS (
         SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('public.'||name) AND c.contype='p');
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime table/primary key: %',missing; END IF;
     SELECT count(*) INTO amount FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
         WHERE n.nspname='public' AND c.contype='p' AND c.conrelid<>coalesce(to_regclass('public.fixrate_schema_migrations'),0::oid);
-    IF amount<>83 THEN RAISE EXCEPTION 'Expected 83 application primary keys, found %',amount; END IF;
+    IF amount<>84 THEN RAISE EXCEPTION 'Expected 84 application primary keys, found %',amount; END IF;
     SELECT string_agg(expected.rel||'.'||expected.col,', ') INTO missing FROM (VALUES
         ('schedule_entries','source_date'),('work_orders','overdue_since_at'),('work_reports','execution_context'),('work_readings','phase'),('evidence_files','verification_context'),('equipment','revision'),('work_orders','revision'),('work_orders','planned_end_at'),
         ('work_reports','checklist_snapshot'),('acceptance_reviews','decision_context'),
@@ -47,6 +47,8 @@ BEGIN
          ('procurement_line_versions','source_snapshot'),('procurement_command_receipts','request_sha256'),
           ('procurement_reminder_settings','sheet_id'),('procurement_reminder_settings','recipient_user_id'),
           ('component_reminder_settings','reminder_day'),('reminder_command_receipts','response_snapshot'),
+          ('component_lifecycle_commands','old_component_id'),('component_lifecycle_commands','request_sha256'),
+          ('component_lifecycle_commands','response_snapshot'),('component_lifecycle_commands','response_status'),
         ('source_workbook_editor_sessions','snapshot_sha256'),
         ('technical_instruction_revisions','original_content'),('technical_instruction_revisions','approved_by'),
         ('technical_instruction_operations','operation_id'),('technical_instruction_search','search_vector')
@@ -58,7 +60,7 @@ BEGIN
         'schedule_entries_source_occurrence','schedule_entries_binding_source_slot','employee_shift_rules_worker',
         'source_catalog_index_vector','assistant_graph_threads_conversation_idx','work_consumptions_attempt',
         'source_workbooks_site_created','source_workbook_editor_sessions_book','technical_instructions_by_operation',
-         'technical_instruction_search_words','source_workbook_row_links_root','configured_reminder_delivery_once'
+         'technical_instruction_search_words','source_workbook_row_links_root','configured_reminder_delivery_once','component_install_command_once','component_replace_command_once'
     ]) name WHERE to_regclass('public.'||name) IS NULL;
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime indexes: %',missing; END IF;
 
@@ -92,6 +94,13 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.configured_reminder_delivery_once')
         AND indisunique AND indpred IS NOT NULL)
         THEN RAISE EXCEPTION 'Reminder delivery needs a permanent partial unique audit key'; END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND cardinality(c.conkey)=2
+        AND c.conrelid=to_regclass('public.component_lifecycle_commands') AND c.confrelid=to_regclass('public.equipment_components'))
+        THEN RAISE EXCEPTION 'Replacement receipt must reference the same site old instance'; END IF;
+    SELECT count(*) INTO amount FROM pg_index WHERE indisunique AND indpred IS NOT NULL
+        AND indexrelid IN (to_regclass('public.component_install_command_once'),to_regclass('public.component_replace_command_once'));
+    IF amount<>2 THEN RAISE EXCEPTION 'Lifecycle commands require two target-scoped partial unique keys'; END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND c.confdeltype='c'
         AND c.conrelid=to_regclass('public.technical_instruction_search')

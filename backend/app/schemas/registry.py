@@ -44,7 +44,7 @@ class BuildingCreate(Input):
         return value
 
 
-class ComponentCreate(Input):
+class ComponentDefinition(Input):
     position_code: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=1, max_length=256)
     part_number: str | None = Field(default=None, max_length=128)
@@ -54,20 +54,40 @@ class ComponentCreate(Input):
     initial_usage: Decimal = Field(ge=0, max_digits=15, decimal_places=3)
     resource_limit: Decimal | None = Field(default=None, gt=0, max_digits=15, decimal_places=3)
     resource_basis: str | None = Field(default=None, max_length=2000)
+    calendar_resource: CalendarResourcePolicy | None = Field(default=None, exclude=True)
 
     @model_validator(mode='after')
     def resource_source(self):
         if self.resource_limit is not None and not self.resource_basis:
             raise ValueError('Для ресурса детали укажите источник норматива')
+        if self.calendar_resource is not None and (self.resource_limit is not None or not self.resource_basis):
+            raise ValueError('Календарный ресурс требует источник и исключает численный лимит наработки')
+        return self
+
+
+class ComponentCreate(ComponentDefinition):
+    idempotency_key: UUID | None = Field(default=None, exclude=True)
+
+    @model_validator(mode='after')
+    def calendar_install_key(self):
+        if 'calendar_resource' in self.model_fields_set and self.idempotency_key is None:
+            raise ValueError('Для установки с явной календарной политикой нужен ключ повтора')
         return self
 
 
 class ComponentReplacement(Revision):
     removed_on: date
     reason: str = Field(min_length=1, max_length=2000)
-    replacement: ComponentCreate | None = None
+    replacement: ComponentDefinition | None = None
     work_order_id: UUID | None = None
     work_report_id: UUID | None = None
+    idempotency_key: UUID | None = Field(default=None, exclude=True)
+
+    @model_validator(mode='after')
+    def calendar_replacement_key(self):
+        if self.replacement is not None and 'calendar_resource' in self.replacement.model_fields_set and self.idempotency_key is None:
+            raise ValueError('Для замены с явной календарной политикой нужен внешний ключ повтора')
+        return self
 
 
 class ComponentMetadata(Revision):
