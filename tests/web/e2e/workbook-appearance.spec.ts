@@ -281,7 +281,7 @@ print(b64encode(content).decode())
   await openWorkbook(page,password!,{name:name+'.xlsx',
     mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes},'maintenance_schedule');
   const editor=page.getByRole('region',{name:'Редактор Excel'});
-  await editor.getByRole('button',{name:'Сохранить без публикации'}).click();
+  await editor.getByRole('button',{name:'Сохранить график',exact:true}).click();
   await expect(page).toHaveURL(/\/planning\?.*version=1/);
   const book=new URL(page.url()).searchParams.get('book');
   const diagnosis=await (await page.request.get(`/api/v1/maintenance/workbooks/${book}/versions/1/schedule-check`)).json();

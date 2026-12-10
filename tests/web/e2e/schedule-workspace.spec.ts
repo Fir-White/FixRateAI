@@ -125,6 +125,14 @@ test('Графики · от ошибки в Excel до реального на�
   expect(binding).toBeTruthy();
   const marker='PPR-'+randomUUID().slice(0,8);
   const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Yekaterinburg'}).format(new Date(Date.now()+25*86400000));
+  const [year,month]=day.split('-').map(Number);
+  const calendarApi=api+`/ui/calendar?year=${year}&month=${month}`;
+  const readCalendar=async()=>{
+    const response=await page.request.get(calendarApi);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const beforeSave=await readCalendar();
   const input=Buffer.from(execFileSync(python!,['-c',source,marker,binding.asset_code,day],{
     encoding:'utf8',env:{...process.env,PYTHONUTF8:'1',PYTHONPATH:[resolve('../backend'),resolve('..')].join(delimiter)},
   }).trim(),'base64');
@@ -187,7 +195,7 @@ test('Графики · от ошибки в Excel до реального на�
     })});
   });
   await editor.getByRole('button',{name:'Вставить',exact:true}).click();
-  const attempts:{request_id:string;edits:{row:number;values:Record<string,string>}[]}[]=[];
+  const attempts:{request_id:string;publish_schedule?:boolean;edits:{row:number;values:Record<string,string>}[]}[]=[];
   let markCommitted!:()=>void;
   const committed=new Promise<void>(resolve=>{markCommitted=resolve;});
   let sendReply!:()=>void;
@@ -223,6 +231,7 @@ test('Графики · от ошибки в Excel до реального на�
   await expect(editor.getByRole('alert')).toContainText('Ответ о сохранении не получен.');
   expect(attempts).toHaveLength(1);
   expect(attempts[0].request_id).toMatch(/^[a-f\d-]{36}$/i);
+  expect(attempts[0].publish_schedule).toBe(false);
   expect(attempts[0].edits).toEqual(expect.arrayContaining([expect.objectContaining({row:2,values:{C:binding.code}})]));
   expect(new URL(page.url()).searchParams.get('version')).toBe('1');
   await page.evaluate(()=>window.dispatchEvent(new Event('test-clipboard-ready')));
@@ -248,16 +257,40 @@ test('Графики · от ошибки в Excel до реального на�
   expect(attempts).toEqual(Array(4).fill(attempts[0]));
   expect((await (await page.request.get(api+`/workbooks/${book}/versions`)).json()).items.map((item:{version:number})=>item.version)).toEqual([2,1]);
   await expect(page.getByRole('heading',{name:/Шаг 2 из 2/})).toHaveCount(0);
+  await expect(editor.getByText('График сохранён без публикации',{exact:true})).toBeVisible();
+  const matchingOrders=async()=>(await readCalendar()).filter((item:{occurrenceDate:string;taskId:string;operationTitle:string})=>
+    item.occurrenceDate===day && item.taskId && item.operationTitle===binding.title);
+  expect(await readCalendar()).toEqual(beforeSave);
+  const applyAction='Применить к календарю ППР';
+  const calendarDialog=page.getByRole('dialog',{name:applyAction,exact:true});
+  const applyCalendar=async(label=applyAction)=>{
+    await editor.getByRole('button',{name:label,exact:true}).click();
+    await calendarDialog.getByRole('button',{name:'Подтвердить применение',exact:true}).click();
+  };
+  const cellsPath=api+`/workbooks/${book}/versions/`;
+  const cellsRequests: {version:number;request_id:string;publish_schedule:boolean;edits:unknown[]}[]=[];
+  page.on('request',request=>{
+    const path=new URL(request.url()).pathname;
+    if(request.method()==='POST'&&path.startsWith(cellsPath)&&path.endsWith('/cells')){
+      cellsRequests.push({...request.postDataJSON(),version:Number(path.slice(cellsPath.length,-'/cells'.length))});
+    }
+  });
+  await editor.getByRole('button',{name:applyAction,exact:true}).click();
+  await expect(calendarDialog).toContainText('Версия 2');
+  await calendarDialog.getByRole('button',{name:'Отмена',exact:true}).click();
+  await expect(calendarDialog).toHaveCount(0);
+  expect(cellsRequests).toHaveLength(0);
+  expect(await readCalendar()).toEqual(beforeSave);
+  await applyCalendar();
   await expect(editor.getByText('График сохранён. Расписание ТО и ППР обновлено')).toBeVisible();
   await expect(editor.getByText('Добавлено 1 · Изменено 0')).toBeVisible();
+  expect(cellsRequests).toHaveLength(1);
+  expect(cellsRequests[0]).toMatchObject({version:2,publish_schedule:true,edits:[]});
+  expect(cellsRequests[0].request_id).not.toBe(attempts[0].request_id);
+  expect((await (await page.request.get(api+`/workbooks/${book}/versions`)).json()).items.map((item:{version:number})=>item.version)).toEqual([2,1]);
   await page.screenshot({path:resolve(gallery,'after-save.png'),animations:'disabled'});
 
-  const [year,month]=day.split('-').map(Number);
-  const calendarApi=api+`/ui/calendar?year=${year}&month=${month}`;
-  const calendarResponse=await page.request.get(calendarApi);
-  expect(calendarResponse.status()).toBe(200);
-  const orders=(await calendarResponse.json()).filter((item:{occurrenceDate:string;taskId:string;operationTitle:string})=>
-    item.occurrenceDate===day && item.taskId && item.operationTitle===binding.title);
+  const orders=await matchingOrders();
   expect(orders).toHaveLength(1);
   expect((await (await page.request.get(api+'/ui/tasks/'+orders[0].taskId)).json()).task.planningNote).toBe(marker);
   await editor.getByRole('link',{name:'Открыть календарь ППР'}).click();
@@ -346,8 +379,7 @@ test('Графики · от ошибки в Excel до реального на�
   await expect(editor.getByLabel('Адрес ячейки')).toHaveText('G2');
   const draftNote=marker+' · черновик';
   await editor.getByLabel('Содержимое ячейки').fill(draftNote);
-  await editor.getByLabel('Содержимое ячейки').press('Enter');
-  await editor.getByRole('button',{name:'Сохранить без публикации'}).click();
+  await editor.getByLabel('Содержимое ячейки').press('Control+s');
   await expect(page).toHaveURL(/\/planning\?.*version=3/);
   await expect(editor.getByText('График сохранён без публикации',{exact:true})).toBeVisible();
   await expect(editor.getByText('Изменения записаны только в Excel',{exact:true})).toBeVisible();
@@ -373,8 +405,7 @@ test('Графики · от ошибки в Excel до реального на�
     ?route.fulfill({json:{workbook,schedule:failed,registry_saved:0,last_row:2}})
     :route.continue());
   await page.route(checkPath,route=>route.fulfill({json:failed}));
-  const publish=editor.getByRole('button',{name:'Сохранить график'});
-  await publish.click();
+  await applyCalendar();
   const failure=editor.getByText('Excel сохранён. Ошибка обновления расписания',{exact:true});
   await expect(failure).toBeVisible();
   await expect(editor.getByText(failed.issues[0].message,{exact:true})).toBeVisible();
@@ -390,9 +421,17 @@ test('Графики · от ошибки в Excel до реального на�
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.unroute(publishedPath);
   await page.unroute(checkPath);
-  await retryPublication.click();
+  await applyCalendar('Повторить обновление');
   await expect(editor.getByText('График сохранён. Расписание ТО и ППР обновлено')).toBeVisible();
   expect((await (await page.request.get(api+'/ui/tasks/'+orders[0].taskId)).json()).task.planningNote).toBe(draftNote);
+  // The attempt on V3 returns a confirmed conflict; a new explicit confirmation
+  // retries that same saved version. Watch every request, not just V2.
+  expect(cellsRequests.map(({version,publish_schedule})=>[version,publish_schedule]))
+    .toEqual([[2,true],[2,false],[3,true],[3,true]]);
+  expect(cellsRequests[1].edits).toEqual([expect.objectContaining({row:2,values:{G:draftNote}})]);
+  expect(cellsRequests.slice(2).map(({edits})=>edits)).toEqual([[],[]]);
+  expect(new Set(cellsRequests.map(({request_id})=>request_id)).size).toBe(4);
+  expect((await (await page.request.get(api+`/workbooks/${book}/versions`)).json()).items.map((item:{version:number})=>item.version)).toEqual([3,2,1]);
 });
 
 test('Графики · ошибки XLSX и повтор загрузки',async({page},info)=>{
@@ -656,17 +695,24 @@ print(b64encode(blob).decode())
     await expect(leader.getByRole('heading',{name:'Закупки',exact:true})).toBeVisible();
     const tabs=leader.getByRole('navigation',{name:'Быстрые разделы'});
     await expect(tabs.getByRole('link',{name:'Закупки',exact:true})).toHaveAttribute('aria-current','page');
+    const kinds=leader.getByRole('navigation',{name:'Виды потребности',exact:true});
+    await expect(kinds.getByRole('button',{name:'Потребность по версии плана',exact:true})).toHaveAttribute('aria-pressed','true');
+    const xlsx=kinds.getByRole('button',{name:'Сводки из XLSX',exact:true});
+    await xlsx.click();
+    await expect(xlsx).toHaveAttribute('aria-pressed','true');
     const plan=leader.getByRole('button',{name:/План закупок 2027\.xlsx/});
     await plan.click();
     await expect(plan).toHaveAttribute('aria-pressed','true');
     await expect(leader.getByRole('region',{name:'Сводка плана закупок'})).toContainText(/24\s*000,00/);
     await leader.reload();
     await expect(leader.getByRole('region',{name:'Сводка плана закупок'})).toContainText(/24\s*000,00/);
+    const book=new URL(savedUrl).searchParams.get('book');
+    expect(book).not.toBeNull();
     const selection=new URL(leader.url()).search;
     await leader.goto('/planning'+selection);
-    await expect(leader).toHaveURL(new RegExp('/procurement\\?book=.*version=1'));
+    await expect(leader).toHaveURL(url=>url.pathname==='/procurement'&&url.searchParams.get('book')===book
+      &&url.searchParams.get('version')==='1'&&url.searchParams.get('section')==='xlsx');
     await expect(leader.getByRole('region',{name:'Сводка плана закупок'})).toContainText(/24\s*000,00/);
-    const book=new URL(savedUrl).searchParams.get('book');
     const denied=await leader.request.get(api+`/workbooks/${book}/versions/1/xlsx`);
     expect(denied.status()).toBe(403);
     const taskResponse=await leader.request.get(api+'/ui/tasks');

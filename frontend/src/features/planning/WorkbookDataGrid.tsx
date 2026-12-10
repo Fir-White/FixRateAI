@@ -103,6 +103,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   const [online,setOnline] = useState(()=>navigator.onLine);
   const [sessionExpired,setSessionExpired] = useState(false);
   const [sessionDialog,setSessionDialog] = useState(false);
+  const [confirmCalendar,setConfirmCalendar] = useState(false);
   const [retry,setRetry] = useState(0);
   const [zoom,setZoom] = useState(100);
   const [view,setView] = useState<WorkbookView>(readWorkbookView);
@@ -188,7 +189,8 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   const reviewReady=finishReview&&query.status==='success'&&!editingPaused&&!changed&&!keepCalendarCurrent&&!checkingSchedule;
   const editable = mayEdit && !editingPaused && data?.latest_version === book.version;
   const saveReady=editable&&(!finishReview||!checkingSchedule)&&(removalCount===0||!!reason.trim());
-  const canSave=saveReady&&(changed||keepCalendarCurrent);
+  const canSave=saveReady&&(changed||(keepCalendarCurrent&&(kind==='procurement_plan'||!!finishReview)));
+  const canApplyCalendar=saveReady&&online&&!checkingSchedule&&!changed&&kind==='maintenance_schedule'&&keepCalendarCurrent;
   const wasCurrent=useRef(false);
   const [saveConflict,setSaveConflict]=useState(false);
   useEffect(()=>{
@@ -406,8 +408,8 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     if (result.workbook.version===book.version) leaving.current=false;
   }
 
-  function save(publish=true,cellEdit=pendingFormula) {
-    if (!data||(!canSave&&!(saveReady&&cellEdit))) return;
+  function save(publish=false,cellEdit=pendingFormula) {
+    if (!data||(publish?!canApplyCalendar:!canSave&&!(saveReady&&cellEdit))) return;
     let nextEdits=edits, nextAdded=added;
     if(cellEdit) {
       const {row,column,value}=cellEdit;
@@ -427,7 +429,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     }
     void persist({sheet:data.sheet,edits:Object.values(nextEdits),removed,reason:reason.trim()||undefined,
       added:nextAdded.map(row=>Object.fromEntries(Object.entries(row.values).filter(([,value])=>value.trim()))),
-      sync_schedule:syncSchedule,schedule_options:scheduleOptions,...(!publish&&{publish_schedule:false}),...type});
+       sync_schedule:syncSchedule,schedule_options:scheduleOptions,...(syncSchedule&&{publish_schedule:publish}),...type});
   }
 
   function movePage(next:number) {
@@ -897,8 +899,8 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     error?'Требуется внимание':!online?'Нет соединения':changed?'Есть несохранённые изменения':
     retryPublication?'Расписание требует обновления':
     checkingSchedule?'Проверка данных…':query.status==='success'?'Файл сохранён':query.status==='error'?'Лист не загрузился':'Загружаем лист…';
-  const saveLabel=busy?(retryPublication?'Обновляем расписание…':'Сохраняем график…'):
-    retryPublication?'Повторить обновление':'Сохранить график';
+  const applyCalendarLabel=busy&&!changed?'Обновляем расписание…':
+    retryPublication?'Повторить обновление':'Применить к календарю ППР';
   const rowFields=active&&data?<RowFields key={active.key} row={active} data={data} canEdit={editable}
     compact={narrow} onChange={(row,key,value)=>{remember();change(row,key,value);}}
     onRemove={()=>removeRow(active)}/>:null;
@@ -1049,9 +1051,13 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
           {quickAdd&&addRowControl}
           {reviewReady&&data&&<WorkbookControl className="workbook-editor__control--accent" label="Завершить проверку"
             onClick={()=>finishReview(data.sheet)}><span>Завершить<span className="workbook-editor__finish-suffix"> проверку</span></span></WorkbookControl>}
-          {mayEdit&&(!historical||conflict)&&!reviewReady&&<WorkbookControl className="workbook-editor__control--accent" label={saveLabel} shortcut="Ctrl+S"
-            disabled={!canSave}
-            onClick={()=>save()}>{saveLabel}</WorkbookControl>}
+           {mayEdit&&(!historical||conflict)&&!reviewReady&&<WorkbookControl className="workbook-editor__control--accent" label="Сохранить график" shortcut="Ctrl+S"
+             disabled={!canSave} aria-description={kind==='maintenance_schedule'?'Сохраняет версию Excel без изменения календаря ППР.':undefined}
+             onClick={()=>save()}>Сохранить график</WorkbookControl>}
+           {mayEdit&&!historical&&kind==='maintenance_schedule'&&keepCalendarCurrent&&<WorkbookControl
+             className="workbook-editor__control--outline" label={applyCalendarLabel} disabled={!canApplyCalendar}
+             aria-description={changed?'Сначала сохраните правки в книге.':undefined}
+             onClick={()=>setConfirmCalendar(true)}>{applyCalendarLabel}</WorkbookControl>}
         </div>
       </div>
     </header>
@@ -1203,7 +1209,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
             const cellEdit=value===String(row[column]??'')?null:{row,column,value};
             if(cellEdit||canSave) {
               args.onClose();
-              save(true,cellEdit);
+               save(false,cellEdit);
             }
             return;
           }
@@ -1293,9 +1299,6 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     </div>
     {jumpProblem?.source==='issue'&&jumpNotice&&<div role="status"><Callout tone="warning">{jumpNotice}</Callout></div>}
     {!expanded&&reviewReport()}
-    {(finishReview||changed)&&kind==='maintenance_schedule'&&canSave&&<div className="schedule-editor__draft">
-      <WorkbookControl label="Сохранить без публикации" onClick={()=>save(false)}>Сохранить без публикации</WorkbookControl>
-    </div>}
     <span className="workbook-editor__interaction-status" role="status">
       {extendOnTap?'Коснитесь последней ячейки диапазона.':clipboardNotice}
     </span>
@@ -1330,7 +1333,13 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
       <Button type="submit" disabled={!newSheet.trim()||editingPaused}>{renameSheet?'Переименовать':'Создать лист'}</Button>
       <Button variant="ghost" disabled={editingPaused} onClick={()=>setNewSheet(null)}>Отмена</Button>
     </form>}
-    {rowFields&&active&&(narrow||expanded)?<Modal open fitVisualViewport portalTarget={surface.current} title={rowTitle(active)}
+     {confirmCalendar&&<Modal open fitVisualViewport portalTarget={surface.current} title="Применить к календарю ППР"
+       description={`Версия ${book.version}. Система проверит данные и применит допустимые изменения к календарю и нарядам. Версия Excel не изменится.`}
+       onClose={()=>setConfirmCalendar(false)} footer={<>
+         <Button variant="secondary" onClick={()=>setConfirmCalendar(false)}>Отмена</Button>
+         <Button disabled={!canApplyCalendar} onClick={()=>{setConfirmCalendar(false);save(true);}}>Подтвердить применение</Button>
+       </>}>{null}</Modal>}
+     {rowFields&&active&&(narrow||expanded)?<Modal open fitVisualViewport portalTarget={surface.current} title={rowTitle(active)}
       onClose={closeRow} footer={<Button onClick={closeRow}>К таблице</Button>}>
       {rowFields}
     </Modal>:rowFields}

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 
@@ -269,7 +269,12 @@ test('shows a distinct publication status while retrying the saved workbook',asy
   const retry=await screen.findByRole('button',{name:'Повторить обновление'});
   await vi.waitFor(()=>expect(retry).toBeEnabled());
   expect(screen.getByText('Excel сохранён. Ошибка обновления расписания')).toBeVisible();
-  fireEvent.click(retry);
+   fireEvent.click(retry);
+  const confirmation=screen.getByRole('dialog',{name:'Применить к календарю ППР'});
+  expect(confirmation).toHaveTextContent('Версия 1');
+  expect(fakes.saveCells).not.toHaveBeenCalled();
+  fireEvent.click(within(confirmation).getByRole('button',{name:'Подтвердить применение'}));
+  expect(fakes.saveCells).toHaveBeenCalledWith('book',1,expect.objectContaining({publish_schedule:true,edits:[]}));
   expect(screen.getByRole('button',{name:'Обновляем расписание…'})).toBeDisabled();
   expect(screen.queryByText('Сохраняем файл…')).not.toBeInTheDocument();
   await act(async()=>finish({workbook:schedule,registry_saved:0,last_row:0,schedule:{...failed,state:'updated',issues:[],issue_count:0}}));

@@ -77,7 +77,7 @@ for(const width of [1440,390])test(`real common portfolio · две книги, 
         await expect(cell).toHaveValue('?');
         await cell.fill('ТО2');
         await cell.press('Enter');
-        await editor.getByRole('button',{name:'Сохранить без публикации',exact:true}).click();
+        await editor.getByRole('button',{name:'Сохранить график',exact:true}).click();
         await expect(page).toHaveURL(/\/planning\?.*version=2/);
         await page.reload();
         await expect(grid.getByRole('row').filter({hasText:'Проверка насоса'}).getByRole('gridcell',{name:'ТО2',exact:true})).toHaveCount(2);

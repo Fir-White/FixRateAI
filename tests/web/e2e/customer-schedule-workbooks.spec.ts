@@ -467,6 +467,12 @@ for(const [index, file] of files.entries()) {
       }
       await editor.getByRole('button',{name:'Сохранить график',exact:true}).click();
       await expect(page).toHaveURL(/version=5/);
+      await expect(report).toContainText('График сохранён без публикации');
+      expect(await calendar()).toEqual(initialCalendar);
+      await editor.getByRole('button',{name:'Применить к календарю ППР',exact:true}).click();
+      const application=page.getByRole('dialog',{name:'Применить к календарю ППР',exact:true});
+      await expect(application).toContainText('Версия 5');
+      await application.getByRole('button',{name:'Подтвердить применение',exact:true}).click();
       await expect(report).toContainText('Расписание ТО и ППР обновлено');
       await expect(report).toContainText('Добавлено 1 · Изменено 0');
       await editor.getByRole('link',{name:'Открыть календарь ППР',exact:true}).click();
@@ -559,7 +565,7 @@ print(json.dumps(str(book[sys.argv[2]][sys.argv[3]].value).strip(), ensure_ascii
     await sheetSettings.locator('summary').click();
     await expect(include).toBeChecked();
     await include.uncheck();
-    await editor.getByRole('button',{name:'Сохранить без публикации'}).click();
+    await editor.getByRole('button',{name:'Сохранить график',exact:true}).click();
     await expect(page).toHaveURL(/\/planning\?.*version=2/);
     await page.reload();
     await sheetSettings.locator('summary').click();
