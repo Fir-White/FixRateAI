@@ -4,13 +4,15 @@ Regulations retain real binding/rule/edition IDs. No live orders are written.
 """
 from datetime import datetime,time,timedelta
 from decimal import Decimal
+from typing import Annotated
 from uuid import UUID,uuid4,uuid5
 from zoneinfo import ZoneInfo
 import json
 from fastapi import Depends,HTTPException,Query,Response
+from pydantic import Field
 from sqlalchemy import text
 from app.schemas.draft_plans import DraftList,DraftRecord,WorkOccurrence,WorkSegment
-from app.schemas.portfolio import PortfolioInput,PortfolioPreview,SavePortfolio,WorkbookEvidencePage
+from app.schemas.portfolio import AssembleMonthlyDraft,DraftRevisionRef,MonthlyDraftCheck,PortfolioInput,PortfolioPreview,SavePortfolio,WorkbookEvidencePage
 from app.scheduling.draft_generator import expand
 from app.scheduling.draft_validator import digest
 from . import requirements
@@ -20,9 +22,12 @@ from .management import PREFIX,_guard,_edit
 from .assignment import local_time
 from .workbook_mark_evidence import verify_evidence
 from .workbooks import lock_book, require_editor
+from .monthly_draft_check import saved_monthly_check
+from .monthly_draft_assembly import assemble, protected_assembly_receipt
 
 BASE=PREFIX+'/portfolio-plans'
 GENERATOR_VERSION='portfolio-occurrences-v1'
+MonthRevision = Annotated[str, Field(pattern=r'^[0-9a-fA-F-]{36}:[1-9][0-9]{0,9}$')]
 
 
 def capture(v,request):
@@ -157,6 +162,37 @@ def register_routes(app,views):
         total=v.session.scalar(text('SELECT count(DISTINCT draft_id) FROM planning_draft_versions WHERE site_id=:site AND import_id IS NULL'),params)
         response.headers['Cache-Control']='private, no-store'
         return dict(items=[metadata(r) for r in rows],total=total)
+
+    @app.get(BASE+'/{identity}/monthly-check',response_model=MonthlyDraftCheck,response_model_exclude_none=True)
+    def monthly_check(identity:UUID,response:Response,
+                      annual_revision:int=Query(ge=1,le=2_147_483_647),
+                      months:list[MonthRevision]=Query(min_length=1,max_length=12,description='Повторяемый draft_id:revision'),
+                      v=Depends(views)):
+        _guard(v,*READ_ROLES)
+        try:
+            refs=[]
+            for value in months:
+                draft,revision=value.split(':')
+                refs.append(DraftRevisionRef(draft_id=UUID(draft),revision=int(revision)))
+        except ValueError:
+            raise HTTPException(422,'Укажите точные версии месяцев в формате draft_id:revision') from None
+        response.headers['Cache-Control']='private, no-store'
+        return saved_monthly_check(v,DraftRevisionRef(draft_id=identity,revision=annual_revision),refs)
+
+    @app.post(BASE+'/{identity}/monthly-assembly',response_model=DraftRecord,status_code=201)
+    def monthly_assembly(identity:UUID,command:AssembleMonthlyDraft,response:Response,v=Depends(views)):
+        response.headers['Cache-Control']='private, no-store'
+        with _edit(v,roles=EDIT_ROLES,exact_roles=True,permission='edit_plan'):
+            _lock_catalog(v)
+            normalized=command.model_dump(mode='json')
+            normalized['months'].sort(key=lambda row: (row['draft_id'],row['revision']))
+            request_sha=digest(dict(action='monthly_assembly',actor=str(v.principal.user_id),
+                                    annual=str(identity),command=normalized))
+            receipt=_saved_receipt(v,response,command.idempotency_key,request_sha)
+            if receipt is not None:
+                protected_assembly_receipt(v,receipt)
+                return receipt
+            return assemble(v,DraftRevisionRef(draft_id=identity,revision=command.annual_revision),command,request_sha)
 
     @app.get(BASE+'/{identity}/workbook-evidence',response_model=WorkbookEvidencePage)
     def workbook_evidence(identity:UUID,response:Response,revision:int=Query(ge=1),v=Depends(views)):

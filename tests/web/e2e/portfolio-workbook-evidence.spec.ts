@@ -271,12 +271,13 @@ for(const width of [1440,390])test(`real common portfolio · две книги, 
     expect(firstRelease).toEqual({schedules:1,entries:1,orders:1,workers:scenario.workerIds,obligations:[item.requirement_id],
       receipts:[{proposal_id,publication_id:receipts[0],key:sent[0].idempotency_key,actor:scenario.chiefId}],
       events:[{entity_id:receipts[0],actor:scenario.chiefId}]});
-    await offer.getByRole('button',{name:'Опубликовать утверждённый план'}).click();
+    await expect(offer.getByRole('button',{name:'Опубликовать утверждённый план'})).toBeDisabled();
+    await offer.getByRole('button',{name:'Проверить, состоялся ли выпуск'}).click();
     await expect(offer.getByRole('status',{name:'Состояние предложения'})).toContainText('Опубликовано');
     expect(sent[0]).toHaveProperty('idempotency_key',expect.any(String));
-    expect(sent).toEqual([sent[0],sent[0]]);
+    expect(sent).toEqual([sent[0]]);
     expect(receipts[0]).toMatch(/^[a-f0-9-]{36}$/);
-    expect(receipts).toEqual([receipts[0],receipts[0]]);
+    expect(receipts).toEqual([receipts[0]]);
     expect(await readCalendar()).toEqual(firstCalendar);
     expect(readRelease()).toEqual(firstRelease);
     const after=await page.request.get(`${api}/optimization-runs/${run.run_id}/placements?kind=optimized&compare=true`);

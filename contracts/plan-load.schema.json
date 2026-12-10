@@ -147,6 +147,22 @@
           ],
           "default": null,
           "title": "Restored Revision"
+        },
+        "monthly_assembly": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonthlyAssemblyOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "synthetic_annual_release_available": {
+          "default": false,
+          "title": "Synthetic Annual Release Available",
+          "type": "boolean"
         }
       },
       "required": [
@@ -167,6 +183,93 @@
         "total_person_hours"
       ],
       "title": "DraftRecord",
+      "type": "object"
+    },
+    "MonthlyAssemblyOrigin": {
+      "additionalProperties": false,
+      "properties": {
+        "annual": {
+          "$ref": "#/$defs/MonthlyAssemblySource"
+        },
+        "months": {
+          "items": {
+            "$ref": "#/$defs/MonthlyAssemblySource"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "title": "Months",
+          "type": "array"
+        }
+      },
+      "required": [
+        "annual",
+        "months"
+      ],
+      "title": "MonthlyAssemblyOrigin",
+      "type": "object"
+    },
+    "MonthlyAssemblySource": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "format": "uuid",
+          "title": "Draft Id",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "starts_on": {
+          "format": "date",
+          "title": "Starts On",
+          "type": "string"
+        },
+        "ends_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ends On"
+        },
+        "import_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Import Id"
+        },
+        "snapshot_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Snapshot Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "revision",
+        "title",
+        "starts_on",
+        "import_id",
+        "snapshot_sha256"
+      ],
+      "title": "MonthlyAssemblySource",
       "type": "object"
     },
     "PlanIssue": {

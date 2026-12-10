@@ -1,5 +1,5 @@
 """Approval gateway: immutable additions, exact consent and atomic live writes."""
-from datetime import datetime,timedelta,timezone,time
+from datetime import date,datetime,timedelta,timezone,time
 from decimal import Decimal
 from hashlib import sha256
 from uuid import UUID,uuid4,uuid5
@@ -21,6 +21,9 @@ from .assignments import _lock
 from .assignment import local_time
 from .calendar import _execution_slots
 from .photo_evidence import photo_policy_field
+from .synthetic_annual_release import MAX_SYNTHETIC_ANNUAL_SEGMENTS,draft_only,verify_annual_release
+from .workbook_mark_evidence import frozen_evidence,verify_frozen_evidence
+from .workbooks import lock_book,require_editor
 
 PATH='/api/v1/maintenance/publication-proposals'
 PUBLIC='proposal_id,draft_id,base_revision,state,created_by,created_at,expires_at,reason,scope_note,proposal_digest,summary,validation_snapshot,blockers,blocker_count,decided_by,decided_at,decision_reason,approval_token,published_at,publication_id'
@@ -58,7 +61,27 @@ def consent_digest(row):
         validation=row['validation_snapshot'],blockers=row['blockers'],blocker_count=row['blocker_count']))
 
 
-def fresh(v,row):
+def evidence_digest(snapshot):
+    # Sign the original facts, including their author, not a new verification.
+    return digest(dict(claims=snapshot['input'].get('workbook_evidence') or [],
+                       facts=snapshot.get('workbook_evidence') or []))
+
+
+def lock_evidence(v,draft):
+    snapshot=draft['source_snapshot']
+    claims=snapshot['input'].get('workbook_evidence') or []
+    facts=snapshot.get('workbook_evidence') or []
+    if claims or facts:
+        require_editor(v)
+        roots=[WorkOccurrence.model_validate(row) for row in draft['occurrences']]
+        frozen=frozen_evidence(claims,facts,roots)
+        # Workbook writers take book before catalog; never reverse this order.
+        for book in sorted({key[0] for key in frozen}):
+            lock_book(v,book)
+    return evidence_digest(snapshot)
+
+
+def fresh(v,row,*,annual_year=None):
     if consent_digest(row)!=row['proposal_digest']:raise HTTPException(409,'PLAN_STALE: состав предложения изменён; требуется новое предложение')
     if row['expires_at']<=datetime.now(timezone.utc):raise HTTPException(409,'PLAN_STALE: срок предложения истёк; подготовьте новое')
     draft=get_version(v,row['draft_id'])
@@ -67,6 +90,17 @@ def fresh(v,row):
     if digest(clean(source_snapshot(v,generation)))!=row['source_digest']:raise HTTPException(409,'PLAN_STALE: источник или оборудование изменились')
     roots=[WorkOccurrence.model_validate(o) for o in draft['occurrences']]
     segments=[WorkSegment.model_validate(s) for s in draft['segments']]
+    claims=snapshot['input'].get('workbook_evidence') or [];evidence=snapshot.get('workbook_evidence') or []
+    proof=row['input_snapshot'].get('workbook_evidence_sha256')
+    # Legacy proposals without evidence retain their old digest. An unfinished
+    # evidence proposal needs new consent; removal of both arrays cannot bypass it.
+    frozen_evidence(claims,evidence,roots)
+    if (proof is not None or claims or evidence) and proof!=evidence_digest(snapshot):
+        raise HTTPException(409,'PLAN_STALE: ссылки Excel не закреплены этим согласием; подготовьте новое предложение')
+    verify_frozen_evidence(v,claims=claims,facts=evidence,roots=roots,source=snapshot['source'])
+    if annual_year is not None and row['input_snapshot'].get('annual_assembly_release')!=verify_annual_release(
+            v,draft,roots,segments,annual_year):
+        raise HTTPException(409,'PLAN_STALE: изменилось подтверждённое происхождение годовой сборки')
     report,facts=checked(v,snapshot,roots,segments,capture=True)
     if report.status!='valid' or report.resource_sha256!=row['resource_digest']:raise HTTPException(409,'PLAN_STALE: доступность, допуски или занятость изменились; нужна новая проверка')
     if conflicts(v,row['obligation_keys']):raise HTTPException(409,'PLAN_STALE: часть обязательств уже опубликована. Повторная выдача запрещена')
@@ -102,8 +136,42 @@ def lock_facts(v,row):
         raise HTTPException(409,'Объект или инженерная система отключены')
 
 
-def prepare(v,identity,command):
+def require_releasable_draft(v,identity,revision,annual_release_grant):
+    assembled=v.session.execute(text("""SELECT starts_on,ends_on
+        FROM planning_draft_versions WHERE site_id=:site AND draft_id=:id AND revision=1
+            AND source_snapshot ? 'monthly_assembly'"""),dict(site=v.principal.site_id,id=identity)).first()
+    if assembled:
+        # An in-process test fixture may grant one exact assembly. No route or
+        # deployment option can grant it or change the allowed site/year.
+        year=assembled.starts_on.year
+        if (revision!=1 or not isinstance(annual_release_grant,tuple) or len(annual_release_grant)!=3
+                or type(annual_release_grant[2]) is not int
+                or annual_release_grant!=(v.principal.site_id,identity,year)
+                or (assembled.starts_on,assembled.ends_on)!=(date(year,1,1),date(year,12,31))):
+            raise draft_only()
+        return year
+    return None
+
+
+def prepare(v,identity,command,*,annual_release_grant=None):
+    annual_year=require_releasable_draft(v,identity,command.expected_revision,annual_release_grant)
     request_sha=digest(dict(actor=str(v.principal.user_id),draft_id=str(identity),command=command.model_dump(mode='json')))
+    old=v.session.execute(text('SELECT '+PUBLIC+",request_sha256,input_snapshot->'policy' AS planning_policy FROM draft_publication_proposals WHERE site_id=:site AND idempotency_key=:key"),dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
+    if old:
+        if old['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
+        return public(old)
+    initial=get_version(v,identity)
+    if initial['revision']!=command.expected_revision:raise HTTPException(409,'Версия изменилась; откройте актуальную')
+    try:
+        proof=lock_evidence(v,initial)
+    except HTTPException as error:
+        if error.status_code==404:
+            old=v.session.execute(text('SELECT '+PUBLIC+",request_sha256,input_snapshot->'policy' AS planning_policy FROM draft_publication_proposals WHERE site_id=:site AND idempotency_key=:key"),dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
+            if old:
+                if old['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
+                return public(old)
+        raise
+    _lock_catalog(v)
     old=v.session.execute(text('SELECT '+PUBLIC+",request_sha256,input_snapshot->'policy' AS planning_policy FROM draft_publication_proposals WHERE site_id=:site AND idempotency_key=:key"),dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
     if old:
         if old['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
@@ -113,11 +181,19 @@ def prepare(v,identity,command):
     draft=get_version(v,identity)
     if (draft['import_id'] is None)!=isinstance(command,PreparePortfolioPublication):raise HTTPException(422,'Используйте подтверждение для соответствующего типа плана')
     if draft['revision']!=command.expected_revision:raise HTTPException(409,'Версия изменилась; откройте актуальную')
+    if evidence_digest(draft['source_snapshot'])!=proof:raise HTTPException(409,'PLAN_STALE: состав ссылок Excel изменился')
     snapshot=draft['source_snapshot'];generation=planning_input(snapshot['input'])
     current=clean(source_snapshot(v,generation))
     if digest(current)!=snapshot['source_digest']:raise HTTPException(409,'Источник изменился; нужен актуальный черновик')
     roots=[WorkOccurrence.model_validate(o) for o in draft['occurrences']];segments=[WorkSegment.model_validate(s) for s in draft['segments']]
-    if not segments or len(segments)>500:raise HTTPException(422,'Для публикации выберите от 1 до 500 сегментов')
+    verify_frozen_evidence(v,claims=snapshot['input'].get('workbook_evidence') or [],
+        facts=snapshot.get('workbook_evidence') or [],roots=roots,source=current)
+    limit=500 if annual_year is None else MAX_SYNTHETIC_ANNUAL_SEGMENTS
+    if not 1<=len(segments)<=limit:raise HTTPException(422,f'Для публикации выберите от 1 до {limit} сегментов')
+    annual_proof=None
+    if annual_year is not None:
+        if not isinstance(command,PreparePortfolioPublication) or command.profiles:raise draft_only()
+        annual_proof=verify_annual_release(v,draft,roots,segments,annual_year)
     numbers={r.source_row for r in roots if r.source_kind=='catalog'}
     if {p.row_number for p in command.profiles}!=numbers:raise HTTPException(422,'Нужны инструкции, безопасность и чек-листы для каждой корневой строки выбранного состава')
     report,facts=checked(v,snapshot,roots,segments,capture=True)
@@ -158,6 +234,8 @@ def prepare(v,identity,command):
         months=sorted({i['start_at'].astimezone(ZoneInfo(current['timezone'])).strftime('%Y-%m') for i in items if i['start_at']}))
     if isinstance(generation,PortfolioInput):summary['regulation_occurrences']=sum(r.source_kind=='regulation' for r in roots)
     private=clean(dict(source=current,occurrences=draft['occurrences'],segments=draft['segments'],resources=facts,policy=generation.policy.model_dump(mode='json')))
+    private['workbook_evidence_sha256']=proof
+    if annual_proof is not None:private['annual_assembly_release']=annual_proof
     items=clean(items)
     consent=consent_digest(dict(site_id=v.principal.site_id,draft_id=identity,base_revision=draft['revision'],proposal_id=identity_proposal,
         source_digest=snapshot['source_digest'],resource_digest=report.resource_sha256,items=items,obligation_keys=keys,expires_at=expires,
@@ -175,6 +253,19 @@ def prepare(v,identity,command):
             blockers=json.dumps(blockers),count=count,key=command.idempotency_key,request=request_sha))
     _audit(v,'draft_publication_proposals',identity_proposal,'prepare',dict(digest=consent,revision=draft['revision'],blockers=count))
     return public(get(v,identity_proposal))
+
+
+def publish_request(v,row,command,*,exact_replay=False):
+    identity=row['proposal_id']
+    request_sha=digest(dict(actor=str(v.principal.user_id),proposal=str(identity),command=command.model_dump(mode='json')))
+    existing=v.session.execute(text('SELECT proposal_id,request_sha256 FROM draft_publications WHERE site_id=:site AND idempotency_key=:key'),
+        dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
+    if existing and existing['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
+    if row['state'] not in ('approved','published') or row['approval_token']!=command.approval_token or row['proposal_digest']!=command.expected_digest:
+        raise HTTPException(409,'Требуется явное утверждение этого предложения главным инженером')
+    if exact_replay and row['state']=='published' and (not existing or existing['proposal_id']!=identity):
+        raise HTTPException(409,'Введите исходный ключ повтора или откройте квитанцию предложения')
+    return request_sha
 
 
 def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
@@ -336,7 +427,8 @@ def register_routes(app,views):
     @app.post(BASE+'/{identity}/publication-proposals',response_model=PublicationProposal,status_code=201)
     def create(identity:UUID,command:PreparePublication|PreparePortfolioPublication,response:Response,v=Depends(views)):
         response.headers['Cache-Control']='private, no-store'
-        with _edit(v,roles=EDIT_ROLES,exact_roles=True,permission='edit_plan'):_lock_catalog(v);result=prepare(v,identity,command)
+        with _edit(v,roles=EDIT_ROLES,exact_roles=True,permission='edit_plan'):
+            result=prepare(v,identity,command,annual_release_grant=getattr(app.state,'synthetic_annual_release_grant',None))
         return result
 
     @app.get(BASE+'/{identity}/publication-proposals',response_model=PublicationProposalList)
@@ -367,11 +459,24 @@ def register_routes(app,views):
         response.headers['Cache-Control']='private, no-store';initial=get(v,identity,full=True)
         workers={UUID(w) for item in initial['items'] for w in item['worker_ids']}
         with _edit(v,workers=workers,roles=('chief_engineer',),exact_roles=True):
+            annual_year=require_releasable_draft(v,initial['draft_id'],initial['base_revision'],
+                getattr(app.state,'synthetic_annual_release_grant',None))
+            row=get(v,identity,full=True)
+            if row['proposal_digest']!=command.expected_digest:raise HTTPException(409,'PLAN_STALE: состав предложения не совпадает')
+            if row['state'] in ('approved','published'):return public(row)
+            try:
+                lock_evidence(v,get_version(v,row['draft_id'],row['base_revision']))
+            except HTTPException as error:
+                if error.status_code==404:
+                    row=get(v,identity,full=True)
+                    if row['proposal_digest']==command.expected_digest and row['state'] in ('approved','published'):
+                        return public(row)
+                raise
             lock_facts(v,initial);row=get(v,identity,full=True,lock=True)
             if row['proposal_digest']!=command.expected_digest:raise HTTPException(409,'PLAN_STALE: состав предложения не совпадает')
             if row['state'] in ('approved','published'):return public(row)
             if row['state']!='prepared' or row['blocker_count']:raise HTTPException(409,'Предложение отклонено или содержит блокирующие замечания')
-            fresh(v,row)
+            fresh(v,row,annual_year=annual_year)
             v.session.execute(text("UPDATE draft_publication_proposals SET state='approved',decided_by=:actor,decided_at=now(),decision_reason=:reason,approval_token=:token WHERE proposal_id=:id AND site_id=:site"),dict(actor=v.principal.user_id,reason=command.reason,token=uuid4(),id=identity,site=v.principal.site_id))
             _audit(v,'draft_publication_proposals',identity,'approve',dict(digest=row['proposal_digest'],reason=command.reason))
             return public(get(v,identity))
@@ -392,17 +497,33 @@ def register_routes(app,views):
     def publish(identity:UUID,command:PublishApproved,response:Response,v=Depends(views)):
         _guard(v,'chief_engineer')
         response.headers['Cache-Control']='private, no-store';initial=get(v,identity,full=True)
+        if initial['state']=='published':
+            with _edit(v,roles=('chief_engineer',),exact_roles=True):
+                annual_year=require_releasable_draft(v,initial['draft_id'],initial['base_revision'],
+                    getattr(app.state,'synthetic_annual_release_grant',None))
+                publish_request(v,initial,command,exact_replay=annual_year is not None)
+                return public(initial)
         workers={UUID(w) for item in initial['items'] for w in item['worker_ids']}
         with _edit(v,workers=workers,roles=('chief_engineer',),exact_roles=True):
+            annual_year=require_releasable_draft(v,initial['draft_id'],initial['base_revision'],
+                getattr(app.state,'synthetic_annual_release_grant',None))
+            row=get(v,identity,full=True)
+            publish_request(v,row,command,exact_replay=annual_year is not None)
+            if row['state']=='published':return public(row)
+            try:
+                lock_evidence(v,get_version(v,row['draft_id'],row['base_revision']))
+            except HTTPException as error:
+                if error.status_code==404:
+                    row=get(v,identity,full=True)
+                    if row['state']=='published':
+                        publish_request(v,row,command,exact_replay=annual_year is not None)
+                        return public(row)
+                raise
             lock_facts(v,initial);row=get(v,identity,full=True,lock=True)
-            request_sha=digest(dict(actor=str(v.principal.user_id),proposal=str(identity),command=command.model_dump(mode='json')))
-            existing=v.session.execute(text('SELECT proposal_id,request_sha256 FROM draft_publications WHERE site_id=:site AND idempotency_key=:key'),dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
-            if existing and existing['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
-            if row['state'] not in ('approved','published') or row['approval_token']!=command.approval_token or row['proposal_digest']!=command.expected_digest:
-                raise HTTPException(409,'Требуется явное утверждение этого предложения главным инженером')
+            request_sha=publish_request(v,row,command,exact_replay=annual_year is not None)
             if row['state']=='published':return public(row)
             # Serialize unique monthly revisions with the existing generator.
-            draft,roots,segments,facts=fresh(v,row);publication_id=uuid4()
+            draft,roots,segments,facts=fresh(v,row,annual_year=annual_year);publication_id=uuid4()
             v.session.execute(text('''INSERT INTO draft_publications(publication_id,site_id,proposal_id,draft_id,revision,published_by,proposal_digest,idempotency_key,request_sha256)
                 VALUES (:id,:site,:proposal,:draft,:revision,:actor,:digest,:key,:request)'''),dict(id=publication_id,site=v.principal.site_id,proposal=identity,draft=row['draft_id'],revision=row['base_revision'],actor=v.principal.user_id,digest=row['proposal_digest'],key=command.idempotency_key,request=request_sha))
             v.session.execute(text('INSERT INTO published_catalog_obligations(site_id,obligation_key,publication_id,occurrence_id,equipment_id) VALUES (:site,:key,:pub,:root,:asset)'),

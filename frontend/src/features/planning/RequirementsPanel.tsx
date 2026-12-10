@@ -2,7 +2,7 @@ import { useDeferredValue,useEffect,useRef,useState } from 'react';
 import { Link } from 'react-router-dom';
 import { requirementsApi,type RequirementsRequest,type Requirement,type RequirementState,type RequirementsMonth } from '@/shared/api/requirements';
 import { catalogImportsApi } from '@/shared/api/catalogImports';
-import { draftPlansApi,type DraftPolicy } from '@/shared/api/draftPlans';
+import { draftPlansApi,type CatalogCompositionAxis,type DraftPolicy } from '@/shared/api/draftPlans';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
 import { todayAt,formatDate,formatDateTime,formatMonth,formatPersonHours } from '@/shared/lib/format';
 import { Button,buttonClassName } from '@/shared/ui/Button';
@@ -10,6 +10,7 @@ import { FieldCaption,Input,Select } from '@/shared/ui/Form';
 import { Callout } from '@/shared/ui/Callout';
 import { LoadingState,ErrorState } from '@/shared/ui/States';
 import { PlanningPages } from './PlanningChoices';
+import { CatalogCompositionField } from './CatalogCompositionField';
 import { newPolicy,clock } from './PolicyFields';
 import { PortfolioPlans,SavePortfolio } from './PortfolioPlans';
 import type { CatalogWorkspace } from '@/features/equipment/CatalogImports';
@@ -23,10 +24,12 @@ export default function RequirementsPanel({timezone,catalogId,initialStart,initi
   const year=todayAt(timezone).slice(0,4);
   const [start,setStart]=useState(initialStart||`${year}-01-01`),[end,setEnd]=useState(initialEnd||`${year}-12-31`),[regulations,setRegulations]=useState(true),[withCatalog,setWithCatalog]=useState(!!catalogId);
   const [rows,setRows]=useState<number[]>([]),[expansion,setExpansion]=useState<'source_january'|'confirmed_rule'>('confirmed_rule'),[policy,setPolicy]=useState<DraftPolicy>(newPolicy);
+  const [compositionAxis,setCompositionAxis]=useState<CatalogCompositionAxis>('window');
   const [submitted,setSubmitted]=useState<{body:RequirementsRequest;generation:number}|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [savePending,setSavePending]=useState(false);
   const [picked,setPicked]=useState<Requirement|null>(null);
-  const body:RequirementsRequest={starts_on:start,ends_on:end,include_regulations:regulations,catalog:withCatalog&&catalogId?{import_id:catalogId,starts_on:start,ends_on:end,row_numbers:rows,expansion,policy}:null};
+  const body:RequirementsRequest={starts_on:start,ends_on:end,include_regulations:regulations,catalog:withCatalog&&catalogId?{import_id:catalogId,starts_on:start,ends_on:end,row_numbers:rows,expansion,policy,
+    composition_axis:expansion==='confirmed_rule'&&compositionAxis==='source'?'source':undefined}:null};
   const stale=submitted&&JSON.stringify(body)!==JSON.stringify(submitted.body);
   return <section className="space-y-5" aria-label="Обязательные работы из регламентов и Excel">
     {workspace&&<PortfolioPlans workspace={workspace} timezone={timezone} mayEdit={mayEdit} mayApprove={mayApprove} maySources={maySources}/>}
@@ -38,6 +41,7 @@ export default function RequirementsPanel({timezone,catalogId,initialStart,initi
       <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={withCatalog} onChange={e=>setWithCatalog(e.target.checked)}/>Добавить подготовленные строки Excel</label>
       {withCatalog&&<div className="space-y-3 border-t border-line pt-4"><CatalogPicker selected={catalogId} onSelect={id=>{setRows([]);onCatalog(id);}}/>
         {catalogId&&<><label className="block"><FieldCaption>Даты из Excel</FieldCaption><Select aria-label="Даты из Excel" value={expansion} onChange={e=>setExpansion(e.target.value as typeof expansion)}><option value="confirmed_rule">Подтверждённое правило на выбранный период</option><option value="source_january">Только подтверждённые отметки исходного января</option></Select></label>
+          {expansion==='confirmed_rule'&&<CatalogCompositionField value={compositionAxis} onChange={setCompositionAxis}/>}
           <SourceRows id={catalogId} selected={rows} onChange={setRows}/>
           <Button variant="secondary" disabled={busy} onClick={async()=>{setBusy(true);setError('');try{const data=await catalogImportsApi.preparation(catalogId);setRows(data.items.filter(x=>x.prepared).map(x=>x.row_number));}catch(e){setError(e instanceof Error?e.message:'Не удалось получить подготовленные строки');}finally{setBusy(false);}}}>Выбрать все подготовленные строки Excel</Button>
           <p className="text-sm">Выбрано строк: {rows.length}. <Button variant="ghost" onClick={onPrepare}>Подготовить или проверить строки →</Button></p>

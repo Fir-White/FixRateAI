@@ -1,4 +1,4 @@
-import { lazy,Suspense,useDeferredValue,useRef,useState } from 'react';
+import { lazy,Suspense,useDeferredValue,useRef,useState,type ReactNode } from 'react';
 import { draftPlansApi as api,type DraftMonthAxis,type DraftRecord,type GenerationInput,type GenerationPreview,type PlanValidation,type WorkOccurrence,type WorkSegment } from '@/shared/api/draftPlans';
 import { catalogImportsApi } from '@/shared/api/catalogImports';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
@@ -10,6 +10,7 @@ import { LoadingState,ErrorState } from '@/shared/ui/States';
 import { Callout } from '@/shared/ui/Callout';
 import { Drawer } from '@/shared/ui/Drawer';
 import { PlanningChoices,PlanningPages } from './PlanningChoices';
+import { CatalogCompositionField } from './CatalogCompositionField';
 import { splitPersonHours } from './segmentHours';
 import './draft-plans.css';
 import { JourneySteps } from '@/shared/ui/JourneySteps';
@@ -67,13 +68,14 @@ function CreateDraft({id,timezone,onSaved}:{id:string;timezone:string;onSaved:(r
   const choices=useApiQuery(()=>api.sources(id,needle,offset),[id,needle,offset],undefined,`draft-source-choices:${JSON.stringify([id,needle,offset])}`);
   const writer=usePlanningSave(api.create,onSaved),parsed=serializePolicyForm(form),locked=busy||writer.busy||writer.pending;
   const change=(next:GenerationInput)=>{setInput(next);setPreview(null);setError('');writer.clearError();key.current=crypto.randomUUID();};
-  const command:GenerationInput|null=parsed.policy?{...input,policy:parsed.policy}:null;
+  const command:GenerationInput|null=parsed.policy?{...input,policy:parsed.policy,composition_axis:input.expansion==='confirmed_rule'?input.composition_axis:undefined}:null;
   const formChange=(next:PolicyFormState)=>{setForm(next);change(input);};
   const setPolicy=(part:Partial<GenerationInput['policy']>)=>formChange({...form,policy:{...form.policy,...part}});
   return <section className="space-y-4 rounded-xl border border-line p-4" aria-label="Подготовка черновика плана">
     <fieldset disabled={locked} className="min-w-0 space-y-4"><legend className="mb-3 font-semibold">Исходные данные и горизонт</legend>
       <div className="grid gap-3 sm:grid-cols-2"><label><FieldCaption>Начало горизонта</FieldCaption><Input aria-label="Начало горизонта" type="date" value={input.starts_on} onChange={e=>change({...input,starts_on:e.target.value})}/></label><label><FieldCaption>Конец горизонта</FieldCaption><Input aria-label="Конец горизонта" type="date" value={input.ends_on} onChange={e=>change({...input,ends_on:e.target.value})}/></label></div>
       <label className="block"><FieldCaption>Основание дат</FieldCaption><Select aria-label="Основание дат" value={input.expansion} onChange={e=>change({...input,expansion:e.target.value as GenerationInput['expansion']})}><option value="source_january">Подтверждённые отметки исходного января</option><option value="confirmed_rule">Подтверждённые календарные правила с опорной датой</option></Select></label>
+      {input.expansion==='confirmed_rule'&&<CatalogCompositionField value={input.composition_axis??'window'} onChange={composition_axis=>change({...input,composition_axis})}/>}
       <p className="text-sm text-muted">Выбираются только подготовленные строки. Для включённой операции выберите также родительскую работу. Полнота оценивается в пределах выбранных строк.</p>
       <Button variant="secondary" onClick={async()=>{setBusy(true);setError('');try{const progress=await catalogImportsApi.preparation(id);change({...input,row_numbers:progress.items.filter(r=>r.prepared).map(r=>r.row_number)});}catch(e){setError(failure(e));}finally{setBusy(false);}}}>Выбрать все подготовленные строки</Button>
       <label className="block"><FieldCaption>Поиск подготовленных операций</FieldCaption><Input aria-label="Поиск подготовленных операций" value={search} onChange={e=>{setSearch(e.target.value);setOffset(0);}}/></label>
@@ -93,7 +95,7 @@ function CreateDraft({id,timezone,onSaved}:{id:string;timezone:string;onSaved:(r
   </section>;
 }
 
-export function SavedPlan({record,timezone,mayEdit:editAllowed,mayEditLatest,mayApprove:approveAllowed,readAvailable=true,onPickVersion,onSaved,workspace}:{record:DraftRecord;timezone:string;mayEdit:boolean;mayEditLatest?:boolean;mayApprove:boolean;readAvailable?:boolean;onPickVersion:(r:DraftRecord)=>void;onSaved:(r:DraftRecord)=>void;workspace?:CatalogWorkspace}) {
+export function SavedPlan({record,timezone,mayEdit:editAllowed,mayEditLatest,mayApprove:approveAllowed,readAvailable=true,onPickVersion,onSaved,workspace,annualCheck}:{record:DraftRecord;timezone:string;mayEdit:boolean;mayEditLatest?:boolean;mayApprove:boolean;readAvailable?:boolean;onPickVersion:(r:DraftRecord)=>void;onSaved:(r:DraftRecord)=>void;workspace?:CatalogWorkspace;annualCheck?:ReactNode}) {
   const mayEdit=editAllowed&&readAvailable,mayApprove=approveAllowed&&readAvailable;
   const [undoOpen,setUndoOpen]=useState(false),[undoVisited,setUndoVisited]=useState(false),[loadVisited,setLoadVisited]=useState(false);
   const [period,setPeriod]=useState(''),[search,setSearch]=useState(''),[offset,setOffset]=useState(0),[root,setRoot]=useState<string|null>(null),[history,setHistory]=useState(false);
@@ -102,6 +104,7 @@ export function SavedPlan({record,timezone,mayEdit:editAllowed,mayEditLatest,may
   const needle=useDeferredValue(search);
   const overview=useApiQuery(()=>api.overview(record.draft_id,record.revision),[record.draft_id,record.revision],undefined,`draft-overview:${record.draft_id}:${record.revision}`);
   const activeAxis=period?axis:'window';
+  const releaseAvailable=!record.monthly_assembly||record.synthetic_annual_release_available===true;
   const rows=useApiQuery(()=>api.occurrences(record.draft_id,record.revision,offset,needle,period,activeAxis),
     [record.draft_id,record.revision,offset,needle,period,activeAxis],undefined,
     `draft-occurrences:${JSON.stringify([record.draft_id,record.revision,offset,needle,period,activeAxis])}`);
@@ -131,16 +134,17 @@ export function SavedPlan({record,timezone,mayEdit:editAllowed,mayEditLatest,may
       <p className="mt-2 text-sm text-muted">Для закупочной заявки используется выбранная версия графика с объектами, оборудованием и плановыми датами. Для расчёта количества и стоимости понадобятся нормы расхода, остатки, сроки поставки и цены.</p>
       <p className="mt-2 text-sm">Расчёт закупок для версии графика пока недоступен.</p>
     </details>
-    <div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('schedule')}>← Даты и бригады</Button><Button onClick={()=>workspace.selectPlanView('publish')}>К утверждению и выпуску →</Button></div>
+    <div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('schedule')}>← Даты и бригады</Button>{releaseAvailable&&<Button onClick={()=>workspace.selectPlanView('publish')}>К утверждению и выпуску →</Button>}</div>
   </>}</Suspense>;
   return <section className="space-y-5" aria-label="Сохранённая версия плана"><header className="journey-panel-heading"><h3 className="font-semibold">{record.title} · версия {record.revision}</h3><p className="text-sm">{formatDate(record.starts_on)} — {formatDate(record.ends_on)} · {record.author_name} · Работ: {record.occurrence_count} · {formatPersonHours(record.total_person_hours)} чел.-ч</p></header>
     {!mayEdit&&<p className="text-sm text-muted">Открыта версия для просмотра. {mayEditLatest===false?'У вас нет права изменять планы.':!readAvailable?'Актуальность версии не подтверждена: новые изменения временно недоступны.':mayEditLatest===true?'Это историческая версия. Чтобы внести изменения, откройте последнюю версию плана.':'Изменять можно последнюю версию при наличии прав.'}</p>}
+    {annualCheck}
     {workspace?<JourneySteps label="Этапы работы с планом" value={workspace.planView} onChange={workspace.selectPlanView} steps={[
       {id:'work',title:'Состав работ',content:()=>work},
       {id:'schedule',title:'Даты и бригады',description:'Рассчитайте варианты, проверьте назначения и примените выбранный вариант в новую версию.',content:()=>optimization},
       {id:'load',title:'Нагрузка',content:()=>load},
-      {id:'publish',title:'Утверждение и выпуск',content:()=>publication},
-    ]}/>:<>{work}{optimization}<details onToggle={e=>{if(e.currentTarget.open)setLoadVisited(true);}}><summary>Нагрузка выбранной версии</summary>{loadVisited&&load}</details>{publication}</>}
+      ...(releaseAvailable?[{id:'publish',title:'Утверждение и выпуск',content:()=>publication}]:[]),
+    ]}/>:<>{work}{optimization}<details onToggle={e=>{if(e.currentTarget.open)setLoadVisited(true);}}><summary>Нагрузка выбранной версии</summary>{loadVisited&&load}</details>{releaseAvailable&&publication}</>}
     {record.change_kind==='undo'&&<div role="status"><Callout>Изменение версии {record.undone_revision} отменено. Восстановлено содержимое версии {record.restored_revision}; история сохранена.</Callout></div>}
     {mayEdit&&record.revision>1&&record.change_kind!=='undo'&&<><Button variant="ghost" aria-expanded={undoOpen} onClick={()=>{setUndoOpen(v=>!v);setUndoVisited(true);}}>Отменить последнее своё изменение</Button>{undoVisited&&<div hidden={!undoOpen} inert={!undoOpen}><Suspense fallback={<LoadingState/>}><UndoPlanPanel record={record} onSaved={onSaved}/></Suspense></div>}</>}
     <Button variant="ghost" aria-expanded={history} onClick={()=>setHistory(v=>!v)}>История версий плана</Button>{history&&<PlanVersions id={record.draft_id} onPick={onPickVersion}/>}

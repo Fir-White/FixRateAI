@@ -26,8 +26,13 @@ from scripts.verify import unused_port
 
 def verification_app():
     from app.main import create_app
+    from uuid import UUID
 
-    return create_app(frontend_dist=Path(os.environ["FIXRATE_VERIFY_WEB_DIST"]))
+    app = create_app(frontend_dist=Path(os.environ["FIXRATE_VERIFY_WEB_DIST"]))
+    if raw := os.environ.get("FIXRATE_VERIFY_ANNUAL_GRANT"):
+        site,assembly,year=json.loads(raw)
+        app.state.synthetic_annual_release_grant=(UUID(site),UUID(assembly),int(year))
+    return app
 
 
 def shift_source_state():
@@ -56,7 +61,14 @@ def main():
                         help="Prepare common requirements and portfolio fixtures and run the real solver")
     parser.add_argument("--common-planning-publish", action="store_true",
                         help="Publish exactly one synthetic regulation occurrence and verify its persisted receipt")
+    parser.add_argument("--monthly-check", action="store_true", help="Verify saved monthly revisions without publishing")
     parser.add_argument("--monthly-execution", action="store_true", help="Verify one disposable current-month release through acceptance")
+    parser.add_argument("--monthly-assembly", action="store_true", help="Save a synthetic yearly draft without publishing")
+    parser.add_argument("--catalog-source-months", action="store_true", help="Check catalog month composition without saving")
+    parser.add_argument("--annual-release", type=int, choices=(1440,390), metavar="WIDTH",
+                         help="Verify one synthetic 730-task release at the selected viewport")
+    parser.add_argument("--mixed-year", type=int, choices=(1440,390), metavar="WIDTH",
+                        help="Upload twelve synthetic XLSX and assemble a mixed year using only UI writes")
     parser.add_argument("--documentation", action="store_true", help="Capture the release gallery on a new local test database")
     parser.add_argument("--readme", action="store_true", help="Capture the public README walkthrough with pinned local Ollama")
     parser.add_argument("--documentation-local-ai", action="store_true",
@@ -83,6 +95,17 @@ def main():
     shift_source=shift_source_state() if args.shift_budget_ui or args.shift_policy_editor or args.monthly_execution else None
     if shift_source is not None:
         (output/"source-state.json").write_text(json.dumps(shift_source,indent=2)+"\n",encoding="utf-8")
+    if args.mixed_year:
+        # Record the effective code slice without copying the dirty diff or any
+        # workbook content into the verification report.
+        scope=["backend","frontend","database","scripts","tests"]
+        tracked=subprocess.check_output(["git","diff","HEAD","--no-ext-diff","--binary","--",*scope],cwd=ROOT)
+        untracked=subprocess.check_output(["git","ls-files","--others","--exclude-standard","--",*scope],cwd=ROOT,
+                                          encoding="utf-8").splitlines()
+        state=dict(head=subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,encoding="utf-8").strip(),
+                   tracked_diff_sha256=sha256(tracked).hexdigest(),
+                   untracked_sha256={path:sha256((ROOT/path).read_bytes()).hexdigest() for path in untracked})
+        (output/"source-state.json").write_text(json.dumps(state,indent=2)+"\n",encoding="utf-8")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "backend"), str(ROOT)]), PYTHONUTF8="1")
     for key in ("DATABASE_URL", "TEST_DATABASE_URL", "INTEGRATION_DATABASE_URL", "VITE_DEMO_MODE"):
         env.pop(key, None)
@@ -92,6 +115,14 @@ def main():
     env.pop("FIXRATE_COMMON_PLANNING_FIXTURE", None)
     env.pop("FIXRATE_SHIFT_BUDGET_FIXTURE", None)
     env.pop("FIXRATE_SHIFT_POLICY_EDITOR_FIXTURE", None)
+    env.pop("FIXRATE_MONTHLY_CHECK_FIXTURE", None)
+    env.pop("FIXRATE_ANNUAL_RELEASE_FIXTURE", None)
+    env.pop("FIXRATE_MIXED_YEAR_FIXTURE", None)
+    env.pop("FIXRATE_MIXED_YEAR_TEST_DB", None)
+    env.pop("FIXRATE_MIXED_YEAR_PYTHON", None)
+    env.pop("FIXRATE_VERIFY_ANNUAL_GRANT", None)
+    env.pop("FIXRATE_TEST_ASSEMBLY", None)
+    env.pop("FIXRATE_TEST_SOURCE_MONTHS", None)
     env.pop("FIXRATE_TEST_PUBLISH", None)
     env.pop("FIXRATE_COMMON_PLANNING_TEST_DB", None)
     env.pop("FIXRATE_COMMON_PLANNING_TEST_PYTHON", None)
@@ -146,10 +177,40 @@ def main():
         args.grep = args.grep or "real common"
         env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor", FIXRATE_PERMISSION_PROFILE="legacy",
                    FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_AGENT_LIVE="0", MAINTENANCE_SCHEDULER="false",
-                   OPTIMIZATION_WORKER="true")
+                    OPTIMIZATION_WORKER="true")
     if args.procurement_ui:
         env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor,director",OPTIMIZATION_WORKER="false",
                    AITUNNEL_API_KEY="",AI_TUNNEL_API_KEY="")
+    if args.monthly_check or args.monthly_assembly or args.catalog_source_months:
+        if args.common_planning or args.documentation or args.workbook_order or args.order_table:
+            parser.error("Monthly check uses its own non-publishing fixture")
+        args.grep = ("catalog composition by source date" if args.catalog_source_months else
+                     "annual monthly assembly" if args.monthly_assembly else "annual monthly reconciliation")
+        if args.catalog_source_months:
+            if args.monthly_check or args.monthly_assembly:
+                parser.error("Choose either a monthly reconciliation gate or the catalog composition gate")
+            env["FIXRATE_TEST_SOURCE_MONTHS"] = "1"
+        if args.monthly_assembly:
+            env["FIXRATE_TEST_ASSEMBLY"] = "1"
+        env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor", FIXRATE_PERMISSION_PROFILE="legacy",
+                   FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_AGENT_LIVE="0", AITUNNEL_API_KEY="", AI_TUNNEL_API_KEY="",
+                   MAINTENANCE_SCHEDULER="false", OPTIMIZATION_WORKER="false")
+    if args.annual_release:
+        if args.grep or args.common_planning or args.documentation or args.monthly_check or args.monthly_assembly \
+                or args.catalog_source_months or args.workbook_order or args.order_table:
+            parser.error("Annual release uses a separate synthetic fixture and a fixed test selection")
+        args.grep = "annual regulation release"
+        env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor",FIXRATE_PERMISSION_PROFILE="legacy",
+                   FIXRATE_LLM_LOCAL_ONLY="1",FIXRATE_AGENT_LIVE="0",AITUNNEL_API_KEY="",AI_TUNNEL_API_KEY="",
+                    MAINTENANCE_SCHEDULER="false",OPTIMIZATION_WORKER="true")
+    if args.mixed_year:
+        if args.annual_release or args.grep or args.common_planning or args.documentation or args.monthly_check \
+                or args.monthly_assembly or args.catalog_source_months or args.workbook_order or args.order_table:
+            parser.error("Mixed year uses its own empty site and a fixed UI-only scenario")
+        args.grep="mixed year from twelve XLSX"
+        env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor",FIXRATE_PERMISSION_PROFILE="legacy",
+                   FIXRATE_LLM_LOCAL_ONLY="1",FIXRATE_AGENT_LIVE="0",AITUNNEL_API_KEY="",AI_TUNNEL_API_KEY="",
+                   MAINTENANCE_SCHEDULER="false",OPTIMIZATION_WORKER="true")
     if args.shift_budget_ui or args.shift_policy_editor:
         args.grep="shift policy editor" if args.shift_policy_editor else "shift budget read"
         for key in ("FIXRATE_UNDO_LOAD_E2E","FIXRATE_CUSTOMER_XLSX_DIR","FIXRATE_CUSTOMER_XLSX_TEST_DB"):
@@ -243,22 +304,25 @@ def main():
             finally:
                 engine.dispose()
             api_port = unused_port()
-            api = subprocess.Popen(
-                [sys.executable, "-m", "uvicorn", "scripts.verify_web:verification_app", "--factory",
-                 "--host", "127.0.0.1", "--port", str(api_port)], cwd=ROOT,
-                env=dict(env, DATABASE_URL=url, PHOTO_STORAGE_ROOT=str(scratch / "photos"),
-                         FIXRATE_VERIFY_WEB_DIST=str(dist)), stdout=api_log, stderr=subprocess.STDOUT, **hidden)
-            for _ in range(100):
-                try:
-                    with urllib.request.urlopen(f"http://127.0.0.1:{api_port}/api/health", timeout=1):
-                        break
-                except Exception:
-                    if api.poll() is not None:
-                        raise RuntimeError("API failed to start")
-                    time.sleep(0.2)
-            else:
-                raise RuntimeError("API readiness timeout")
             base_url = f"http://127.0.0.1:{api_port}"
+            def start_api(**local_options):
+                nonlocal api
+                api = subprocess.Popen(
+                    [sys.executable, "-m", "uvicorn", "scripts.verify_web:verification_app", "--factory",
+                     "--host","127.0.0.1","--port",str(api_port)],cwd=ROOT,
+                    env=dict(env,DATABASE_URL=url,PHOTO_STORAGE_ROOT=str(scratch / "photos"),
+                             FIXRATE_VERIFY_WEB_DIST=str(dist),**local_options),
+                    stdout=api_log,stderr=subprocess.STDOUT,**hidden)
+                for _ in range(100):
+                    try:
+                        with urllib.request.urlopen(base_url+"/api/health",timeout=1):
+                            return
+                    except Exception:
+                        if api.poll() is not None:
+                            raise RuntimeError("API failed to start")
+                        time.sleep(0.2)
+                raise RuntimeError("API readiness timeout")
+            start_api()
             if args.shift_budget_ui:
                 from tests.fixtures.shift_budget_e2e import prepare_shift_budget
 
@@ -278,7 +342,35 @@ def main():
                         key:value for key,value in shift_policy_editor.items() if key!="baseline"})
                 finally:
                     engine.dispose()
+            mixed_year = None
+            if args.mixed_year:
+                from tests.fixtures.mixed_year_e2e import prepare_mixed_year
+
+                engine=make_engine(url)
+                try:
+                    mixed_year,fixture_path=prepare_mixed_year(engine,base_url,password,scratch/"mixed-year")
+                    mixed_year["width"]=args.mixed_year
+                    fixture_path.write_text(json.dumps(mixed_year),encoding="utf-8")
+                    env["FIXRATE_MIXED_YEAR_FIXTURE"]=str(fixture_path)
+                finally:
+                    engine.dispose()
+            annual_release = None
+            if args.annual_release:
+                from tests.fixtures.annual_release_e2e import prepare_annual_release
+
+                print("prepare_annual_release",flush=True)
+                with_engine=make_engine(url)
+                try:
+                    annual_release=prepare_annual_release(with_engine,base_url,password)
+                finally:
+                    with_engine.dispose()
+                api.terminate()
+                api.wait(timeout=10)
+                start_api(FIXRATE_VERIFY_ANNUAL_GRANT=json.dumps([
+                    annual_release["siteId"],annual_release["assembly"],annual_release["year"]]))
+                env["FIXRATE_ANNUAL_RELEASE_FIXTURE"]=json.dumps(dict(annual_release,width=args.annual_release))
             common_planning = None
+            monthly_check = None
             monthly_execution = None
             if args.monthly_execution:
                 from tests.fixtures.monthly_execution_e2e import prepare_monthly_execution
@@ -287,6 +379,17 @@ def main():
                 try:
                     monthly_execution = prepare_monthly_execution(engine, base_url, password)
                     env["FIXRATE_MONTHLY_EXECUTION_FIXTURE"] = json.dumps(monthly_execution)
+                finally:
+                    engine.dispose()
+            if args.monthly_check or args.monthly_assembly or args.catalog_source_months:
+                from tests.fixtures.monthly_check_e2e import prepare_monthly_check
+
+                engine = make_engine(url)
+                try:
+                    monthly_check = prepare_monthly_check(engine, base_url, password,
+                        source_months=args.catalog_source_months)
+                    env["FIXRATE_MONTHLY_CHECK_FIXTURE"] = json.dumps(
+                        {key: value for key, value in monthly_check.items() if key != "baseline"})
                 finally:
                     engine.dispose()
             if args.workbook_order or args.common_planning:
@@ -317,6 +420,8 @@ def main():
                 browser_env.update(FIXRATE_REMINDER_TEST_DB=url,FIXRATE_REMINDER_TEST_PYTHON=sys.executable)
             if args.monthly_execution:
                 browser_env.update(FIXRATE_MONTHLY_EXECUTION_TEST_DB=url, FIXRATE_MONTHLY_EXECUTION_PYTHON=sys.executable)
+            if mixed_year:
+                browser_env.update(FIXRATE_MIXED_YEAR_TEST_DB=url,FIXRATE_MIXED_YEAR_PYTHON=sys.executable)
             try:
                 run("browser_e2e", command, browser_env, ROOT / "frontend")
             finally:
@@ -377,6 +482,48 @@ def main():
                 if shift_source_state() != shift_source:
                     raise RuntimeError("Monthly execution sources changed during verification")
                 results.append(dict(check="monthly_execution_source_unchanged", exit_code=0))
+            if mixed_year:
+                from tests.fixtures.mixed_year_e2e import check_mixed_year
+
+                print("mixed_year_postgres",flush=True)
+                engine=make_engine(url)
+                try:
+                    outcome=check_mixed_year(engine,mixed_year)
+                    (output/"mixed-year-postgres.json").write_text(json.dumps(outcome,indent=2)+"\n",encoding="utf-8")
+                    results.append(dict(check="mixed_year_postgres",exit_code=0))
+                except Exception:
+                    results.append(dict(check="mixed_year_postgres",exit_code=1))
+                    raise
+                finally:
+                    engine.dispose()
+            if annual_release:
+                from tests.fixtures.annual_release_e2e import check_browser_release
+
+                print("annual_release_postgres",flush=True)
+                engine=make_engine(url)
+                try:
+                    outcome=check_browser_release(engine,annual_release)
+                    (output/"annual-release-postgres.json").write_text(json.dumps(outcome,indent=2)+"\n",encoding="utf-8")
+                    results.append(dict(check="annual_release_postgres",exit_code=0))
+                finally:
+                    engine.dispose()
+            if monthly_check:
+                from tests.fixtures.monthly_check_e2e import check_browser_assemblies, snapshot_monthly_check
+
+                engine = make_engine(url)
+                try:
+                    print("monthly_check_postgres", flush=True)
+                    after = snapshot_monthly_check(engine, monthly_check["siteId"], without_assembly=args.monthly_assembly)
+                    same = monthly_check["baseline"] == after
+                    assembled = check_browser_assemblies(engine, monthly_check) if args.monthly_assembly and same else None
+                    (output / "monthly-check-postgres.json").write_text(json.dumps(
+                        dict(unchanged=same, before=monthly_check["baseline"], after=after, assemblies=assembled),
+                        indent=2)+"\n", encoding="utf-8")
+                    results.append(dict(check="monthly_check_postgres", exit_code=int(not same)))
+                    if not same:
+                        raise RuntimeError("Monthly check changed PostgreSQL rows")
+                finally:
+                    engine.dispose()
             if common_planning:
                 from tests.fixtures.common_planning_e2e import read_common_planning_outcome
 

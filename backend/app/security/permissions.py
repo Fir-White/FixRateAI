@@ -32,7 +32,7 @@ TOOL_PERMISSIONS = {
     **dict.fromkeys(("order_table_read", "order_table_bindings", "order_table_preview",
                      "order_table_apply", "order_table_export"), "order_table"),
     "report_review": "review_report",
-    **dict.fromkeys(("portfolio_save", "draft_policy_edit", "draft_place", "draft_undo_preview", "draft_undo",
+    **dict.fromkeys(("portfolio_save", "portfolio_monthly_assembly", "draft_policy_edit", "draft_place", "draft_undo_preview", "draft_undo",
                      "draft_save", "draft_split", "optimization_start", "optimization_apply", "optimization_cancel",
                      "publication_prepare"), "edit_plan"),
     **dict.fromkeys(("equipment_create", "equipment_edit", "equipment_retire", "component_install",

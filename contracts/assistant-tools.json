@@ -411,6 +411,7 @@
         ],
         "path": [],
         "query": [
+          "monthly_year",
           "offset"
         ]
       },
@@ -2690,6 +2691,110 @@
       "operator": "unavailable"
     },
     {
+      "name": "portfolio_monthly_check",
+      "title": "Проверить точные месячные версии на годовой состав и пересечения без записи",
+      "method": "GET",
+      "path": "/api/v1/maintenance/portfolio-plans/{identity}/monthly-check",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.portfolio_plans:register_routes.<locals>.monthly_check",
+      "operation_id": "monthly_check_api_v1_maintenance_portfolio_plans__identity__monthly_check_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "identity"
+        ],
+        "query": [
+          "annual_revision",
+          "months"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/MonthlyDraftCheck"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "read"
+    },
+    {
+      "name": "portfolio_monthly_assembly",
+      "title": "Сохранить новый годовой черновик из точных месячных версий без выпуска",
+      "method": "POST",
+      "path": "/api/v1/maintenance/portfolio-plans/{identity}/monthly-assembly",
+      "roles": [
+        "chief_engineer",
+        "dispatcher",
+        "admin"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.portfolio_plans:register_routes.<locals>.monthly_assembly",
+      "operation_id": "monthly_assembly_api_v1_maintenance_portfolio_plans__identity__monthly_assembly_post",
+      "argument_fields": {
+        "path": [
+          "identity"
+        ],
+        "query": [],
+        "body": [
+          "annual_revision",
+          "idempotency_key",
+          "months",
+          "reason",
+          "title"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {
+            "$ref": "#/components/schemas/DraftRecord"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
       "name": "portfolio_workbook_evidence",
       "title": "Сводка подтверждённых ссылок Excel в точной версии общего плана",
       "method": "GET",
@@ -3356,6 +3461,7 @@
         "path": [],
         "query": [],
         "body": [
+          "composition_axis",
           "ends_on",
           "expansion",
           "import_id",

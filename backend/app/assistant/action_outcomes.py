@@ -21,7 +21,7 @@ TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_subm
 SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'component_install', 'component_replace', 'procurement_line_save', 'procurement_reminder_save', 'component_reminder_save', 'catalog_decision', 'instruction_generate',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
                                   'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
-                                  'workbook_row_links_save','workbook_norm_decide'}
+                                   'workbook_row_links_save','workbook_norm_decide','portfolio_monthly_assembly'}
 _SUMMARIES = {
     'confirmed': 'Изменение проверено по сохранённому состоянию.',
     'failed': 'Сохранённое состояние не подтверждает запрошенное изменение.',
@@ -85,7 +85,7 @@ def _facts(value):
     task = value.get('task') if isinstance(value.get('task'), dict) else value
     execution = value.get('execution') if isinstance(value.get('execution'), dict) else {}
     decision = value.get('decision') if isinstance(value.get('decision'), dict) else {}
-    facts = {'id': _uuid(task.get('document_id') or task.get('component_id') or task.get('equipment_id') or task.get('id') or task.get('user_id')),
+    facts = {'id': _uuid(task.get('document_id') or task.get('component_id') or task.get('equipment_id') or task.get('id') or task.get('user_id') or task.get('draft_id')),
              'revision': _revision(task.get('revision'))}
     states = {'active', 'under_repair', 'retired', 'draft', 'assigned', 'in_progress',
               'submitted', 'accepted', 'rework_required', 'cancelled'}
@@ -230,6 +230,33 @@ def _task_checks(name, body, before, value):
     if name == 'task_cancel':
         checks.append(task.get('assignees') == [])
     return checks
+
+
+def _assembly_postcondition(arguments, receipt, after):
+    after = after.get('record') or {}
+    def result(status, reason, checks=()):
+        return _outcome(status, reason, None, receipt, after, checks)
+    body = arguments['body']
+    identity = _uuid(receipt.get('draft_id'))
+    annual = arguments.get('path', {}).get('identity')
+
+    def ref(value):
+        return _uuid(value.get('draft_id')), _revision(value.get('revision'))
+
+    origin = receipt.get('monthly_assembly') or {}
+    requested = {ref(row) for row in body.get('months', [])}
+    actual = {ref(row) for row in origin.get('months', [])}
+    checks = [bool(identity) and identity != _uuid(annual), receipt == after, receipt.get('revision') == 1,
+              receipt.get('parent_revision') is None, receipt.get('status') == 'draft',
+              receipt.get('title') == body.get('title'), receipt.get('reason') == body.get('reason'),
+              ref(origin.get('annual') or {}) == (_uuid(annual), _revision(body.get('annual_revision'))),
+              actual == requested and bool(actual) and all(a and r for a,r in actual),
+              receipt.get('ready_for_real_plan') is False]
+    outcome = result('confirmed' if all(checks) else 'failed',
+                     'assembly_readback' if all(checks) else 'postcondition_mismatch', checks)
+    if outcome['status'] == 'confirmed':
+        outcome['summary'] = 'Годовой черновик сохранён. Выпуск недоступен; календарь не изменён.'
+    return outcome
 
 
 def _staff_postcondition(arguments, receipt, before, after):
@@ -466,6 +493,8 @@ def verify_postcondition(tool_name, arguments, receipt, before=None, after=None)
         return _procurement_postcondition(arguments,receipt,before,after)
     if tool_name in ('procurement_reminder_save','component_reminder_save'):
         return _reminder_postcondition(tool_name,arguments,receipt,before,after)
+    if tool_name == 'portfolio_monthly_assembly':
+        return _assembly_postcondition(arguments, receipt, after)
     body = arguments['body']
     if tool_name in ('started_instruction_propose', 'started_instruction_confirm'):
         proposing = tool_name == 'started_instruction_propose'
@@ -653,6 +682,16 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
                 'path':arguments['path'],'query':{'source_key':value['line']['source_key'],'offset':0,'limit':1},
             }),headers)
             return verify_postcondition(tool.name,arguments,receipt,before,after)
+        if tool.name == 'portfolio_monthly_assembly':
+            value = _unwrap(receipt) or {}
+            identity = _uuid(value.get('draft_id'))
+            if not identity:
+                return _outcome('unverified', 'missing_assembly_receipt', before, receipt, None)
+            read = next(item for item in TOOLS if item.name == 'draft_read')
+            after = await invoke(app, read, validate_arguments(app, read, {
+                'path': {'identity': identity}, 'query': {'revision': 1},
+            }), headers)
+            return verify_postcondition(tool.name, arguments, receipt, before, after)
         if tool.name == 'workbook_norm_decide':
             value = _unwrap(receipt) or {}
             body = arguments['body']

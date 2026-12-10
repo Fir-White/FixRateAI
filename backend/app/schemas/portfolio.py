@@ -3,7 +3,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 from pydantic import Field,model_validator
-from app.schemas.draft_plans import Model,DraftPolicy,GenerationPreview,SaveDraft
+from app.schemas.draft_plans import Model,DraftPolicy,GenerationPreview,SaveDraft,AllowedInterval
 from app.schemas.maintenance import ExecutionSlot
 from app.schemas.requirements import RequirementsRequest
 
@@ -79,7 +79,59 @@ class PortfolioPreview(GenerationPreview):
 class SavePortfolio(SaveDraft):
     input: PortfolioInput
 
-PORTFOLIO_CONTRACTS=(PortfolioInput,PortfolioPreview,SavePortfolio)
+
+class DraftRevisionRef(Model):
+    draft_id: UUID
+    revision: int = Field(strict=True,ge=1,le=2_147_483_647)
+
+
+class AssembleMonthlyDraft(Model):
+    annual_revision: int = Field(strict=True,ge=1,le=2_147_483_647)
+    months: list[DraftRevisionRef] = Field(min_length=1,max_length=12)
+    idempotency_key: UUID
+    title: str = Field(min_length=1,max_length=256)
+    reason: str = Field(min_length=1,max_length=2000)
+
+
+class MonthlySegmentRef(DraftRevisionRef):
+    occurrence_id: UUID
+    segment_id: UUID
+
+
+class MonthlyCheckIssue(Model):
+    code: Literal['MISSING_OCCURRENCE','DUPLICATE_OCCURRENCE','UNEXPECTED_OCCURRENCE',
+                  'OCCURRENCE_CHANGED','OUTSIDE_SOURCE_PERIOD','UNPLACED_OCCURRENCE',
+                  'INVALID_SEGMENTS','WORKER_OVERLAP','EQUIPMENT_OVERLAP']
+    occurrence_id: UUID | None = None
+    drafts: list[DraftRevisionRef] | None = None
+    resource_id: UUID | None = None
+    previous_segment: MonthlySegmentRef | None = None
+    segment: MonthlySegmentRef | None = None
+    overlap: AllowedInterval | None = None
+
+
+class MonthlySourceObservations(Model):
+    year: int = Field(ge=1,le=9999)
+    months: list[str] = Field(max_length=12)
+    undated_facts: int = Field(ge=0)
+    outside_year_facts: int = Field(ge=0)
+    invalid_versions: int = Field(ge=0,le=12)
+
+
+class MonthlyDraftCheck(Model):
+    annual: DraftRevisionRef
+    months: list[DraftRevisionRef]
+    consistent: bool
+    release_readiness: Literal['not_checked'] = 'not_checked'
+    expected_occurrences: int
+    accounted_once: int
+    total_issues: int
+    issue_counts: dict[str,int]
+    issues: list[MonthlyCheckIssue] = Field(max_length=25)
+    source_observations: MonthlySourceObservations | None = None
+
+
+PORTFOLIO_CONTRACTS=(PortfolioInput,PortfolioPreview,SavePortfolio,MonthlyDraftCheck,AssembleMonthlyDraft)
 
 def planning_input(value):
     from app.schemas.draft_plans import GenerationInput

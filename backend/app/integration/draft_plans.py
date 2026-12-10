@@ -25,9 +25,15 @@ from .assignment import local_time
 
 EDIT_ROLES=('chief_engineer','dispatcher','admin')
 BASE=PREFIX+'/draft-plans'
+MAX_DRAFT_SEGMENTS=10_000
+MAX_DRAFT_DEPENDENCIES=100_000
 
 
 def clean(value): return json.loads(json.dumps(value,default=str))
+
+def check_segment_budget(segments):
+    if len(segments)>MAX_DRAFT_SEGMENTS or sum(len(s.depends_on_segment_ids) for s in segments)>MAX_DRAFT_DEPENDENCIES:
+        raise HTTPException(422,'Превышен лимит сегментов или зависимостей версии')
 
 
 def generator_version(request):
@@ -124,6 +130,7 @@ def persist(v,*,draft_id,revision,title,reason,snapshot,sha,occurrences,segments
     summary=dict(occurrence_count=len(occurrences),segment_count=len(segments),total_person_hours=str(sum((o.total_person_hours for o in occurrences),Decimal(0))))
     if isinstance(request,PortfolioInput):summary['source_kind']='portfolio'
     if change_metadata:summary.update(change_metadata)
+    if 'monthly_assembly' in snapshot:summary['monthly_assembly']=snapshot['monthly_assembly']
     due=defaultdict(Decimal);planned=defaultdict(Decimal)
     for o in occurrences: due[o.latest_date.isoformat()[:7]]+=o.total_person_hours
     for day in report.days: planned[day.date.isoformat()[:7]]+=day.planned_person_hours
@@ -254,7 +261,22 @@ def register_routes(app,views):
     def overview(identity:UUID,response:Response,revision:int|None=Query(None,ge=1),v=Depends(views)):
         _guard(v,*READ_ROLES);row=get_version(v,identity,revision,full='overview')
         response.headers['Cache-Control']='private, no-store'
-        return dict(record=metadata(row),months=row['month_summary'],validation=row['validation_snapshot'])
+        record=metadata(row)
+        grant=getattr(app.state,'synthetic_annual_release_grant',None)
+        if record.get('monthly_assembly') and grant:
+            from .publication import require_releasable_draft
+            from .synthetic_annual_release import verify_annual_release
+            try:
+                _guard(v,*EDIT_ROLES,permission='edit_plan',exact=True)
+                year=require_releasable_draft(v,identity,row['revision'],grant)
+                draft=get_version(v,identity)
+                if draft['revision']==row['revision'] and year is not None:
+                    verify_annual_release(v,draft,[WorkOccurrence.model_validate(o) for o in draft['occurrences']],
+                        [WorkSegment.model_validate(s) for s in draft['segments']],year)
+                    record['synthetic_annual_release_available']=True
+            except HTTPException:
+                pass
+        return dict(record=record,months=row['month_summary'],validation=row['validation_snapshot'])
 
     @app.get(BASE+'/{identity}/versions',response_model=DraftList)
     def versions(identity:UUID,response:Response,offset:int=Query(0,ge=0,le=1000000),v=Depends(views)):
@@ -351,8 +373,7 @@ def register_routes(app,views):
             if not owned or not replaced.issubset(owned) or any(s.occurrence_id!=command.occurrence_id for s in command.segments):
                 raise HTTPException(422,'Выберите сегменты только указанной работы этой версии')
             segments=[s for s in previous if s.segment_id not in replaced]+command.segments
-            if len(segments)>10000 or sum(len(s.depends_on_segment_ids) for s in segments)>100000:
-                raise HTTPException(422,'Превышен лимит сегментов или зависимостей версии')
+            check_segment_budget(segments)
             report,facts=checked(v,snapshot,occurrences,segments,previous=previous,unlock=command.unlock,capture=True)
             if report.status=='invalid':
                 raise HTTPException(422,'Изменение нарушает ограничения: '+'; '.join(i.message for i in report.issues if i.code not in ('UNPLACED','QUALIFICATIONS_UNCONFIRMED','CAPACITY_UNCONFIRMED')))

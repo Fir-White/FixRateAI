@@ -1,4 +1,5 @@
 from hashlib import sha256
+import json
 from time import monotonic
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -88,6 +89,31 @@ def lock_book(v, book_id):
     return v.session.scalar(text("""
         SELECT max(version) FROM source_workbook_versions WHERE site_id=:site AND book_id=:book
     """), where)
+
+
+def record_catalog_source(v, book, import_id, data):
+    """Append one explicit historical relation; never infer it from matching SHA."""
+    catalog = v.session.execute(text("""SELECT source_sha256,parser_version,source_file,catalog_data
+        FROM regulation_catalog_imports WHERE site_id=:site AND import_id=:catalog FOR SHARE"""),
+        dict(site=v.principal.site_id, catalog=import_id)).mappings().first()
+    checksum = sha256(bytes(book["content"])).hexdigest()
+    if (catalog is None or checksum != book["sha256"] or checksum != data["source_sha256"]
+            or checksum != catalog["source_sha256"] or data["parser_version"] != catalog["parser_version"]
+            or bytes(catalog["source_file"]) != bytes(book["content"])
+            or catalog["catalog_data"] != json.loads(json.dumps(data))):
+        raise HTTPException(409, "Каталог не соответствует точной версии книги. Повторите проверку.")
+    scope = dict(site=v.principal.site_id, catalog=import_id, book=book["book_id"],
+                 version=book["version"], sha=checksum, actor=v.principal.user_id)
+    inserted = v.session.scalar(text("""INSERT INTO workbook_catalog_sources
+        (site_id,import_id,book_id,version,source_sha256,recorded_by)
+        VALUES (:site,:catalog,:book,:version,:sha,:actor) ON CONFLICT DO NOTHING RETURNING version"""), scope)
+    if inserted is not None:
+        _audit(v, "regulation_catalog_imports", import_id, "link_workbook_source", dict(
+            book_id=str(book["book_id"]), version=book["version"], sha256=checksum,
+            parser_version=catalog["parser_version"]))
+    elif v.session.scalar(text("""SELECT source_sha256 FROM workbook_catalog_sources
+            WHERE site_id=:site AND import_id=:catalog AND book_id=:book AND version=:version"""), scope) != checksum:
+        raise HTTPException(409, "Сохранённое происхождение каталога не совпадает с версией книги.")
 
 
 def change_type(v, book, kind):
@@ -516,7 +542,12 @@ def register_routes(app, views):
         data = inspect_catalog(content)
         with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
             lock_book(v, book_id)
-            result = persist_draft(v, row["filename"], content, data)
+            exact = read_version(v, book_id, version, include_content=True)
+            if (bytes(exact["content"]) != content or exact["sha256"] != sha256(content).hexdigest()
+                    or data["source_sha256"] != exact["sha256"]):
+                raise HTTPException(409, "Версия книги изменилась. Повторите проверку каталога.")
+            result = persist_draft(v, exact["filename"], content, data)
+            record_catalog_source(v, exact, result["import_id"], data)
         response.headers.update(CACHE)
         if result["already_saved"]:
             response.status_code = 200

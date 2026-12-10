@@ -7,12 +7,49 @@ from time import monotonic
 
 from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
+from pydantic import ValidationError
 from sqlalchemy import text
 
 from app.catalog_excel import check_workbook_deadline
+from app.schemas.portfolio import WorkbookEvidenceClaim, WorkbookEvidenceFact
 from app.schemas.workbook_preparation import PreparationManualMapping
 from .workbook_preparation_source import inspect_mark_evidence
 from .workbooks import read_version, require_editor
+
+
+def frozen_evidence(claims, facts, roots):
+    key = lambda item: (item.book_id, item.version, item.sheet, item.address)
+    regulations = {row.occurrence_id: row for row in roots if row.source_kind == "regulation"}
+    try:
+        parsed_claims = [WorkbookEvidenceClaim.model_validate(row) for row in claims]
+        parsed_facts = [WorkbookEvidenceFact.model_validate(row) for row in facts]
+        by_address = {key(fact): fact for fact in parsed_facts}
+        if (len(by_address) == len(parsed_facts) == len(parsed_claims)
+                and len({key(claim) for claim in parsed_claims}) == len(parsed_claims)
+                and all(claim.requirement_id in regulations and key(claim) in by_address
+                        and claim == WorkbookEvidenceClaim.model_validate(
+                            by_address[key(claim)].model_dump(include=set(WorkbookEvidenceClaim.model_fields)))
+                        and by_address[key(claim)].normative_source_date == regulations[claim.requirement_id].source_date
+                        and by_address[key(claim)].normative_execution_slot == regulations[claim.requirement_id].execution_slot
+                        for claim in parsed_claims)):
+            return {key(fact): raw for fact, raw in zip(parsed_facts, facts)}
+    except ValidationError:
+        pass
+    raise HTTPException(422, 'Сохранённые ссылки Excel не соответствуют составу и подтверждённым отметкам')
+
+
+def verify_frozen_evidence(v, *, claims, facts, roots, source):
+    frozen_evidence(claims, facts, roots)
+    if not claims and not facts:
+        return
+    verified = verify_evidence(v, [WorkbookEvidenceClaim.model_validate(row) for row in claims],
+                               source, {str(root.occurrence_id) for root in roots})
+    def comparable(rows):
+        return {(fact.book_id, fact.version, fact.sheet, fact.address):
+            fact.model_dump(mode="json", exclude={"confirmed_by"})
+            for fact in (WorkbookEvidenceFact.model_validate(row) for row in rows)}
+    if comparable(verified) != comparable(facts):
+        raise HTTPException(409, 'Сохранённые отметки Excel изменились. Повторите сверку.')
 
 
 def verify_evidence(v, claims, source, root_ids):

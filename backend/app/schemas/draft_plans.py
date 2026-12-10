@@ -110,6 +110,8 @@ class GenerationInput(Model):
     ends_on: date
     row_numbers: list[int] = Field(min_length=1,max_length=1000)
     expansion: Literal['source_january','confirmed_rule'] = 'source_january'
+    composition_axis: Literal['window','source'] = Field(default='window',exclude_if=lambda value:value=='window',
+        description='Отбор по пересечению окна (прежний) или по исходной дате подтверждённого правила. Не меняет допустимые интервалы.')
     policy: DraftPolicy
 
     @model_validator(mode='after')
@@ -118,6 +120,8 @@ class GenerationInput(Model):
             raise ValueError('Горизонт должен покрывать от одного дня до 366 дней')
         if len(set(self.row_numbers))!=len(self.row_numbers) or any(n<1 or n>1048576 for n in self.row_numbers):
             raise ValueError('Выберите неповторяющиеся строки исходника')
+        if self.composition_axis=='source' and self.expansion!='confirmed_rule':
+            raise ValueError('Для состава по исходной дате выберите подтверждённое календарное правило')
         return self
 
 class PlanIssue(Model):
@@ -296,6 +300,21 @@ class PlanValidation(Model):
     shift_budget_summary: ShiftBudgetSummary | None = Field(default=None,exclude_if=lambda value:value is None)
     ready_for_real_plan: Literal[False] = False
 
+class MonthlyAssemblySource(Model):
+    draft_id: UUID
+    revision: int = Field(ge=1)
+    title: str
+    starts_on: date
+    ends_on: date | None = Field(default=None,exclude_if=lambda value:value is None)
+    import_id: UUID | None
+    snapshot_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+
+
+class MonthlyAssemblyOrigin(Model):
+    annual: MonthlyAssemblySource
+    months: list[MonthlyAssemblySource] = Field(min_length=1,max_length=12)
+
+
 class DraftRecord(Model):
     draft_id: UUID
     revision: int
@@ -318,6 +337,8 @@ class DraftRecord(Model):
     change_kind: Literal['undo'] | None = None
     undone_revision: int | None = None
     restored_revision: int | None = None
+    monthly_assembly: MonthlyAssemblyOrigin | None = Field(default=None,exclude_if=lambda value:value is None)
+    synthetic_annual_release_available: bool = Field(default=False,exclude_if=lambda value:not value)
 
 class UndoDraft(Model):
     expected_revision: int = Field(ge=2)

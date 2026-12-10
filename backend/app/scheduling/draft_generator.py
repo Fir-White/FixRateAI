@@ -70,11 +70,14 @@ def expand(source,request:GenerationInput):
             if d.calendar_pattern is None:
                 issue('CALENDAR_ANCHOR_REQUIRED','Для других месяцев подтвердите календарное правило и опорную дату',number);continue
             try:
-                first=max(date(2000,1,1),request.starts_on-timedelta(days=7))
-                last=min(date(2200,12,31),request.ends_on+timedelta(days=d.allowed_lead_days+7))
+                by_source=request.composition_axis=='source'
+                first,last=request.starts_on,request.ends_on
+                if not by_source:
+                    first=max(date(2000,1,1),first-timedelta(days=7))
+                    last=min(date(2200,12,31),last+timedelta(days=d.allowed_lead_days+7))
                 for original,due in occurrence_pairs(d.calendar_pattern,first,last):
                     earliest=due-timedelta(days=d.allowed_lead_days)
-                    if due>=request.starts_on and earliest<=request.ends_on:
+                    if by_source or (due>=request.starts_on and earliest<=request.ends_on):
                         events.append((original,[earliest+timedelta(days=i) for i in range((due-earliest).days+1)]))
             except ValueError as error:
                 issue('CALENDAR_UNSATISFIABLE',str(error),number);continue

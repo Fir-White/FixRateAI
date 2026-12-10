@@ -197,6 +197,16 @@
           "title": "Expansion",
           "type": "string"
         },
+        "composition_axis": {
+          "default": "window",
+          "description": "Отбор по пересечению окна (прежний) или по исходной дате подтверждённого правила. Не меняет допустимые интервалы.",
+          "enum": [
+            "window",
+            "source"
+          ],
+          "title": "Composition Axis",
+          "type": "string"
+        },
         "policy": {
           "$ref": "#/$defs/DraftPolicy"
         }

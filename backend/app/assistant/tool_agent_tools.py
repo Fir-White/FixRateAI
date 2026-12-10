@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from app.schemas.assistant import ReportAttachAndSubmit
 from app.schemas.catalog_decisions import DecisionPatch
+from app.schemas.portfolio import DraftRevisionRef
 from app.schemas.workbook_preparation import SourceRowLinksPreview, WorkbookNormReviewCommand
 from app.integration.order_table import Preview as WorksheetPreview
 from app.security.permissions import has_role, permission_profile, permits
@@ -25,6 +26,17 @@ from .tools import available, invoke, validate_arguments
 
 class Arguments(BaseModel):
     model_config = ConfigDict(extra='forbid')
+
+
+class MonthlyAssemblySelection(Arguments):
+    identity: UUID
+    annual_revision: int = Field(strict=True,ge=1,le=2_147_483_647)
+    months: list[DraftRevisionRef] = Field(min_length=1,max_length=12)
+
+
+class ProposedMonthlyAssembly(MonthlyAssemblySelection):
+    title: str = Field(min_length=1,max_length=256)
+    reason: str = Field(min_length=1,max_length=2000)
 
 
 class WorksheetSearch(Arguments):
@@ -518,6 +530,13 @@ class ToolSession:
         self.registry = available(app, principal.role, 'assistant')
         engineer = has_role(principal.role, ('engineer',), exact=True)
         self.definition = dict(COMMON) if engineer or principal.role == 'executor' else {}
+        if 'portfolio_monthly_check' in self.registry:
+            self.definition['check_monthly_plan_versions'] = (MonthlyAssemblySelection,
+                'Сверить точную ревизию годового плана и 1–12 точных месячных ревизий. Не подставляйте последнюю версию. Без записи.')
+        if 'portfolio_monthly_assembly' in self.registry:
+            self.definition['propose_monthly_plan_assembly'] = (ProposedMonthlyAssembly,
+                'Только по явной просьбе подготовить подтверждение сохранения нового годового черновика из точных версий. '
+                'Не угадывайте версии или причину. Не выпускает план и не меняет календарь.')
         if 'components_read' in self.registry:
             self.definition['read_equipment_components'] = (Equipment,
                 'Читать установленные и снятые детали выбранного оборудования, остаток подтверждённого ресурса '
@@ -815,6 +834,17 @@ class ToolSession:
             path=args.model_dump(mode='json', include={'book_id','version','row'}),
             query=args.model_dump(mode='json', include={'sheet','link_revision'}),
             body=dict(args.decision.model_dump(mode='json'), request_id=str(uuid4()))))
+
+    async def check_monthly_plan_versions(self, args):
+        return await self.backend('portfolio_monthly_check', path={'identity': str(args.identity)},
+            query=dict(annual_revision=args.annual_revision, months=[f'{r.draft_id}:{r.revision}' for r in args.months]))
+
+    async def propose_monthly_plan_assembly(self, args):
+        report = await self.check_monthly_plan_versions(args)
+        if not report['consistent']:
+            return report
+        return await self._propose_change('portfolio_monthly_assembly', dict(path={'identity': str(args.identity)},
+            body=dict(args.model_dump(mode='json',exclude={'identity'}),idempotency_key=str(uuid4()))))
 
     async def _propose_change(self, name, arguments, note=''):
         if self.proposal:

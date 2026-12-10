@@ -9,6 +9,7 @@ import {ApiError} from '@/shared/api/request';
 import {ApiQueryProvider} from '@/shared/lib/ApiQueryProvider';
 import {invalidateApiQueries} from '@/shared/lib/apiQueryCache';
 import {newPolicy} from '@/features/planning/PolicyFields';
+import {MemoryRouter} from 'react-router-dom';
 
 const requirements:RequirementsRequest={starts_on:'2027-01-01',ends_on:'2027-12-31',include_regulations:true,catalog:null};
 const preview:PortfolioPreview={input_sha256:'a'.repeat(64),generator_version:'portfolio-occurrences-v1',total_occurrences:2,total_segments:2,total_person_hours:'5',selected_rows:1,unselected_rows:216,can_save:true,total_issues:0,issues:[],items:[],ready_for_real_plan:false,excluded_occurrences:3,requirements_sha256:'b'.repeat(64)};
@@ -118,4 +119,35 @@ it('retains the exact policy attempt when reading the linked portfolio head fail
   expect(vi.mocked(drafts.changePolicy).mock.calls[1]).toEqual(vi.mocked(drafts.changePolicy).mock.calls[0]);
   expect(screen.getByRole('button',{name:'Сохранить условия новой версией'})).toBeDisabled();
   expect(screen.getByText(/Актуальность версии не подтверждена/)).toBeVisible();
+});
+
+it('does not allow annual assembly through a retained head whose freshness is unknown',async()=>{
+  const annual={...record,draft_id:'00000000-0000-4000-8000-000000000101'};
+  const month={...annual,draft_id:'00000000-0000-4000-8000-000000000102',ends_on:'2027-01-31'};
+  const validation:PlanValidation={validator_version:'TEST',status:'incomplete',checked_at:record.created_at,
+    input_sha256:'a',resource_sha256:'b',total_issues:0,issue_counts:{},issues:[],
+    total_person_hours:'5',placed_person_hours:'0',unplaced_segments:2,days:[],ready_for_real_plan:false};
+  vi.spyOn(api,'list').mockResolvedValue({items:[annual],total:1});
+  vi.spyOn(drafts,'versions').mockResolvedValue({items:[annual],total:1});
+  vi.spyOn(drafts,'overview').mockResolvedValue({record:annual,months:[],validation});
+  vi.spyOn(drafts,'occurrences').mockResolvedValue({items:[],total:0});
+  vi.spyOn(drafts,'policy').mockResolvedValue({record:annual,policy:newPolicy()});
+  vi.spyOn(api,'monthlyVersions').mockResolvedValue({items:[month],total:1});
+  vi.spyOn(api,'monthlyCheck').mockResolvedValue({annual,months:[month],consistent:true,release_readiness:'not_checked',
+    expected_occurrences:2,accounted_once:2,total_issues:0,issue_counts:{},issues:[]});
+  vi.spyOn(api,'assemble').mockResolvedValue(annual);
+  const url=`/planning?mode=requirements&portfolio=${annual.draft_id}&portfolio_revision=1&monthly_annual=${annual.draft_id}:1&monthly_open=1&monthly_revision=${month.draft_id}:1&monthly_report=1`;
+  const user=userEvent.setup();
+  render(<MemoryRouter initialEntries={[url]}><ApiQueryProvider scope="TEST annual freshness"><PortfolioPlans timezone="UTC" mayEdit workspace={{
+    catalogId:'',stage:'plan',draftId:annual.draft_id,draftRevision:1,planView:'work',
+    selectCatalog:vi.fn(),selectStage:vi.fn(),selectDraft:vi.fn(),selectPlanView:vi.fn(),
+  }}/></ApiQueryProvider></MemoryRouter>);
+  await user.type(await screen.findByLabelText('Основание сборки'),'TEST ONLY do not write under a stale head');
+  vi.mocked(drafts.versions).mockRejectedValueOnce(new ApiError(503,'TEST ONLY annual head unavailable'));
+  act(()=>{invalidateApiQueries();window.dispatchEvent(new Event('focus'));});
+  await screen.findByText('TEST ONLY annual head unavailable');
+  await screen.findByText('Сохранённые версии согласуются');
+  const save=screen.queryByRole('button',{name:'Сохранить годовой черновик'});
+  if(save)await user.click(save);
+  expect(api.assemble).not.toHaveBeenCalled();
 });

@@ -86,6 +86,8 @@ TOOLS=(
  Tool('portfolio_list','Сохранённые общие планы','GET',P+'/portfolio-plans',(*PLAN,'director')),
  Tool('portfolio_preview','Рассчитать общий состав без записи','POST',P+'/portfolio-plans/preview',PLAN),
  Tool('portfolio_save','Сохранить рассчитанный общий план','POST',P+'/portfolio-plans',EDIT,'write'),
+ Tool('portfolio_monthly_check','Проверить точные месячные версии на годовой состав и пересечения без записи','GET',P+'/portfolio-plans/{identity}/monthly-check',(*PLAN,'director')),
+ Tool('portfolio_monthly_assembly','Сохранить новый годовой черновик из точных месячных версий без выпуска','POST',P+'/portfolio-plans/{identity}/monthly-assembly',EDIT,'write'),
  Tool('portfolio_workbook_evidence','Сводка подтверждённых ссылок Excel в точной версии общего плана','GET',P+'/portfolio-plans/{identity}/workbook-evidence',('chief_engineer',)),
  Tool('draft_list','Планы из каталога','GET',P+'/draft-plans',(*PLAN,'director')),
  Tool('draft_read','Выбранная версия и сводка плана','GET',P+'/draft-plans/{identity}',(*PLAN,'director')),
@@ -426,6 +428,9 @@ async def invoke(app,tool,args,headers):
     if tool.name == 'portfolio_workbook_evidence':
         payload=dict(evidence_count=len(payload.get('items',[])),navigate_to='/planning?'+urlencode(dict(
             mode='requirements',portfolio=args['path']['identity'],portfolio_revision=args['query']['revision'])))
+    if tool.name == 'portfolio_monthly_assembly' and isinstance(payload,dict) and payload.get('draft_id'):
+        payload=dict(data=payload,navigate_to='/planning?'+urlencode(dict(
+            mode='requirements',portfolio=payload['draft_id'],portfolio_revision=payload['revision'])))
     if tool.name == 'optimization_placements' and isinstance(payload,dict):
         for item in payload.get('comparison',{}).values():
             item.pop('workbook_evidence',None)

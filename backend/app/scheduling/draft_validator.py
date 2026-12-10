@@ -26,6 +26,16 @@ def digest(value):
 
 
 def _utc(value): return value.astimezone(UTC)
+
+
+def overlap_witnesses(intervals):
+    """One deterministic preceding witness per overlapping half-open interval."""
+    furthest=None
+    for current in sorted(intervals,key=lambda item:(item[0],item[1])):
+        if furthest is not None and current[0]<furthest[1]:
+            yield furthest,current
+        if furthest is None or current[1]>furthest[1]:
+            furthest=current
 def _hours(start,end): return Decimal(str((_utc(end)-_utc(start)).total_seconds()))/Decimal(3600)
 
 
@@ -185,10 +195,8 @@ def validate(occurrences,segments,workers,policy,starts_on,ends_on,timezone_name
                 add('CONTINUITY_BROKEN','Непрерывная работа требует смежных сегментов с одной бригадой',root)
     for groups,code,message in ((worker_intervals,'WORKER_OVERLAP','Сотрудник назначен на пересекающиеся сегменты'),(asset_intervals,'EQUIPMENT_OVERLAP','Оборудование обслуживается одновременно в нескольких сегментах')):
         for values in groups.values():
-            furthest=None
-            for left,right,root,segment in sorted(values,key=lambda x:(x[0],x[1])):
-                if furthest and left<furthest: add(code,message,root,segment)
-                furthest=max(furthest,right) if furthest else right
+            for _,(_,_,root,segment) in overlap_witnesses(values):
+                add(code,message,root,segment)
     shift_summary=None
     if shift_mode:
         base=draft_shift_ledger(workers,policy,site_id)

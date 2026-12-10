@@ -225,7 +225,7 @@ def preview(v,request,now=None,*,capture=False):
         for row in saved:by_key[row['obligation_key']].append(dict(row))
         facts['catalog_tasks']=list(map(dict,saved))
         # Reuse catalog diagnostics without reinterpreting marks, units or hours.
-        for row in catalog_issues:issue('catalog',row['code'],row['message'],import_id=request.catalog.import_id,source_row=row['row_number'])
+        for row in catalog_issues:issue('catalog',row['code'],row['message'],import_id=request.catalog.import_id,source_row=row.get('row_number'))
         for root in roots:
             root_keys=keys_by_root[str(root.occurrence_id)];matched=[key for key in root_keys if key in by_key]
             state,tasks,flags=_existing([row for key in matched for row in by_key[key]],catalog=True)

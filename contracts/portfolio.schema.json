@@ -21,6 +21,52 @@
       "title": "AllowedInterval",
       "type": "object"
     },
+    "AssembleMonthlyDraft": {
+      "additionalProperties": false,
+      "properties": {
+        "annual_revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Annual Revision",
+          "type": "integer"
+        },
+        "months": {
+          "items": {
+            "$ref": "#/$defs/DraftRevisionRef"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "title": "Months",
+          "type": "array"
+        },
+        "idempotency_key": {
+          "format": "uuid",
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "annual_revision",
+        "months",
+        "idempotency_key",
+        "title",
+        "reason"
+      ],
+      "title": "AssembleMonthlyDraft",
+      "type": "object"
+    },
     "DraftPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -161,6 +207,28 @@
       "title": "DraftPolicy",
       "type": "object"
     },
+    "DraftRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "format": "uuid",
+          "title": "Draft Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "draft_id",
+        "revision"
+      ],
+      "title": "DraftRevisionRef",
+      "type": "object"
+    },
     "GenerationInput": {
       "additionalProperties": false,
       "properties": {
@@ -197,6 +265,16 @@
           "title": "Expansion",
           "type": "string"
         },
+        "composition_axis": {
+          "default": "window",
+          "description": "Отбор по пересечению окна (прежний) или по исходной дате подтверждённого правила. Не меняет допустимые интервалы.",
+          "enum": [
+            "window",
+            "source"
+          ],
+          "title": "Composition Axis",
+          "type": "string"
+        },
         "policy": {
           "$ref": "#/$defs/DraftPolicy"
         }
@@ -209,6 +287,258 @@
         "policy"
       ],
       "title": "GenerationInput",
+      "type": "object"
+    },
+    "MonthlyCheckIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "MISSING_OCCURRENCE",
+            "DUPLICATE_OCCURRENCE",
+            "UNEXPECTED_OCCURRENCE",
+            "OCCURRENCE_CHANGED",
+            "OUTSIDE_SOURCE_PERIOD",
+            "UNPLACED_OCCURRENCE",
+            "INVALID_SEGMENTS",
+            "WORKER_OVERLAP",
+            "EQUIPMENT_OVERLAP"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "occurrence_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Occurrence Id"
+        },
+        "drafts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/DraftRevisionRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drafts"
+        },
+        "resource_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resource Id"
+        },
+        "previous_segment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonthlySegmentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "segment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonthlySegmentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "overlap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AllowedInterval"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "MonthlyCheckIssue",
+      "type": "object"
+    },
+    "MonthlyDraftCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "annual": {
+          "$ref": "#/$defs/DraftRevisionRef"
+        },
+        "months": {
+          "items": {
+            "$ref": "#/$defs/DraftRevisionRef"
+          },
+          "title": "Months",
+          "type": "array"
+        },
+        "consistent": {
+          "title": "Consistent",
+          "type": "boolean"
+        },
+        "release_readiness": {
+          "const": "not_checked",
+          "default": "not_checked",
+          "title": "Release Readiness",
+          "type": "string"
+        },
+        "expected_occurrences": {
+          "title": "Expected Occurrences",
+          "type": "integer"
+        },
+        "accounted_once": {
+          "title": "Accounted Once",
+          "type": "integer"
+        },
+        "total_issues": {
+          "title": "Total Issues",
+          "type": "integer"
+        },
+        "issue_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Issue Counts",
+          "type": "object"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/MonthlyCheckIssue"
+          },
+          "maxItems": 25,
+          "title": "Issues",
+          "type": "array"
+        },
+        "source_observations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonthlySourceObservations"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "annual",
+        "months",
+        "consistent",
+        "expected_occurrences",
+        "accounted_once",
+        "total_issues",
+        "issue_counts",
+        "issues"
+      ],
+      "title": "MonthlyDraftCheck",
+      "type": "object"
+    },
+    "MonthlySegmentRef": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "format": "uuid",
+          "title": "Draft Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "occurrence_id": {
+          "format": "uuid",
+          "title": "Occurrence Id",
+          "type": "string"
+        },
+        "segment_id": {
+          "format": "uuid",
+          "title": "Segment Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "revision",
+        "occurrence_id",
+        "segment_id"
+      ],
+      "title": "MonthlySegmentRef",
+      "type": "object"
+    },
+    "MonthlySourceObservations": {
+      "additionalProperties": false,
+      "properties": {
+        "year": {
+          "maximum": 9999,
+          "minimum": 1,
+          "title": "Year",
+          "type": "integer"
+        },
+        "months": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "title": "Months",
+          "type": "array"
+        },
+        "undated_facts": {
+          "minimum": 0,
+          "title": "Undated Facts",
+          "type": "integer"
+        },
+        "outside_year_facts": {
+          "minimum": 0,
+          "title": "Outside Year Facts",
+          "type": "integer"
+        },
+        "invalid_versions": {
+          "maximum": 12,
+          "minimum": 0,
+          "title": "Invalid Versions",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "year",
+        "months",
+        "undated_facts",
+        "outside_year_facts",
+        "invalid_versions"
+      ],
+      "title": "MonthlySourceObservations",
       "type": "object"
     },
     "PlanIssue": {

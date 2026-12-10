@@ -1,4 +1,4 @@
-import { useEffect,useRef,useState } from 'react';
+import { lazy,Suspense,useEffect,useRef,useState } from 'react';
 import { draftPlansApi,type DraftRecord } from '@/shared/api/draftPlans';
 import { portfolioPlansApi as api,type PortfolioPreview } from '@/shared/api/portfolioPlans';
 import type { Requirement, RequirementsRequest } from '@/shared/api/requirements';
@@ -16,6 +16,8 @@ import {policyForm,serializePolicyForm} from './policyForm';
 import {usePlanningSave} from './usePlanningSave';
 import {useRetainedPlanningRead} from './useRetainedPlanningRead';
 import {EvidenceEditor,EvidenceFacts,SavedEvidence,type EvidenceSelection} from './PortfolioWorkbookEvidence';
+const AnnualMonthlyCheck=lazy(()=>import('./AnnualMonthlyCheck'));
+const AssemblyOrigin=lazy(()=>import('./AnnualMonthlyCheck').then(module=>({default:module.AssemblyOrigin})));
 
 export function PortfolioPlans({workspace,timezone,mayEdit,mayApprove=false,maySources=false}:{workspace:CatalogWorkspace;timezone:string;
   mayEdit:boolean;mayApprove?:boolean;maySources?:boolean}) {
@@ -30,17 +32,23 @@ function LinkedPortfolio({workspace,timezone,mayEdit,mayApprove=false,maySources
   const query=useApiQuery(async()=>{
     const versions=await draftPlansApi.versions(workspace.draftId,0),head=versions.items[0];
     if(!head||head.source_kind!=='portfolio')throw new Error('Общий план не найден. Вернитесь к списку.');
-    const record=workspace.draftRevision&&workspace.draftRevision!==head.revision?(await draftPlansApi.overview(workspace.draftId,workspace.draftRevision)).record:head;
+    const record=head.monthly_assembly||workspace.draftRevision&&workspace.draftRevision!==head.revision?(await draftPlansApi.overview(workspace.draftId,workspace.draftRevision??head.revision)).record:head;
     return {record,head:head.revision};
   },[workspace.draftId,workspace.draftRevision],undefined,`linked-portfolio:${workspace.draftId}:${workspace.draftRevision}`);
   const retained=useRetainedPlanningRead(query,JSON.stringify([workspace.draftId,workspace.draftRevision]));
   if(!retained)return query.status==='error'?<ErrorState description={query.error}/>:<LoadingState label="Открытие общего плана"/>;
   const record=retained.record;
+  const year=record.starts_on.slice(0,4);
+  const fullYear=record.starts_on===`${year}-01-01`&&record.ends_on===`${year}-12-31`;
   return <div key={`${record.draft_id}:${record.revision}`} className="space-y-4">
     {query.status==='error'&&<ErrorState description={query.error}/>}
     {maySources&&<SavedEvidence id={record.draft_id} revision={record.revision}/>}
     <SavedPlan record={record} timezone={timezone} mayEditLatest={mayEdit} readAvailable={query.status==='success'} mayEdit={mayEdit&&record.revision===retained.head} mayApprove={mayApprove}
-      onSaved={workspace.selectDraft} onPickVersion={workspace.selectDraft} workspace={workspace}/>
+      onSaved={workspace.selectDraft} onPickVersion={workspace.selectDraft} workspace={workspace}
+      annualCheck={fullYear&&<Suspense fallback={<LoadingState label="Открытие годовой сверки"/>}>
+        {record.monthly_assembly?<AssemblyOrigin origin={record.monthly_assembly} releaseAvailable={record.synthetic_annual_release_available}/>:
+          <AnnualMonthlyCheck record={record} timezone={timezone} mayAssemble={mayEdit&&query.status==='success'}/>}
+      </Suspense>}/>
   </div>;
 }
 

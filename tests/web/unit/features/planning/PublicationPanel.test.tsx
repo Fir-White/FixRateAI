@@ -81,3 +81,80 @@ it('uses the frozen regulation procedure and sends only human safety supplements
   expect(vi.mocked(api.prepare).mock.calls[0][1]).toEqual(expect.objectContaining({kind:'portfolio',profiles:[],regulations:[{binding_id:'binding',safety_notes:'Проверить снятие напряжения по утверждённой процедуре',engineer_note:'Сначала проверить маркировку'}]}));
   expect(api.approve).not.toHaveBeenCalled();expect(api.publish).not.toHaveBeenCalled();
 });
+
+it('blocks another publish after an unknown result until exact readback confirms the receipt',async()=>{
+  vi.mocked(api.publish).mockRejectedValue(new Error('Ответ потерян'));
+  const user=userEvent.setup(),panel=await opened(user,'approved');
+  await user.click(within(panel).getByRole('checkbox',{name:/Создать утверждённые задания/}));
+  const publish=within(panel).getByRole('button',{name:'Опубликовать утверждённый план'});
+  await user.click(publish);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Ответ потерян');
+  expect(publish).toBeDisabled();
+  vi.mocked(api.get).mockResolvedValue(proposal('published'));
+  await user.click(within(panel).getByRole('button',{name:'Проверить, состоялся ли выпуск'}));
+  expect(await within(panel).findByRole('status',{name:'Состояние предложения'})).toHaveTextContent('Опубликовано');
+  expect(api.publish).toHaveBeenCalledTimes(1);
+});
+
+it('does not trust readback for a different immutable proposal',async()=>{
+  vi.mocked(api.publish).mockRejectedValue(new Error('Ответ потерян'));
+  const user=userEvent.setup(),panel=await opened(user,'approved');
+  await user.click(within(panel).getByRole('checkbox',{name:/Создать утверждённые задания/}));
+  await user.click(within(panel).getByRole('button',{name:'Опубликовать утверждённый план'}));
+  await screen.findByRole('alert');
+  vi.mocked(api.get).mockResolvedValue({...proposal('published'),proposal_digest:'b'.repeat(64)});
+  await user.click(within(panel).getByRole('button',{name:'Проверить, состоялся ли выпуск'}));
+  await waitFor(()=>expect(screen.getByRole('alert')).toHaveTextContent('не совпадает'));
+  expect(within(panel).getByRole('status',{name:'Состояние предложения'})).toHaveTextContent('Утверждено');
+  expect(within(panel).getByRole('button',{name:'Опубликовать утверждённый план'})).toBeDisabled();
+  expect(api.publish).toHaveBeenCalledTimes(1);
+});
+
+it('keeps publication blocked while readback is unavailable',async()=>{
+  vi.mocked(api.publish).mockRejectedValue(new Error('Ответ потерян'));
+  const user=userEvent.setup(),panel=await opened(user,'approved');
+  await user.click(within(panel).getByRole('checkbox',{name:/Создать утверждённые задания/}));
+  await user.click(within(panel).getByRole('button',{name:'Опубликовать утверждённый план'}));
+  await screen.findByRole('alert');
+  vi.mocked(api.get).mockRejectedValue(new Error('Нет доступа'));
+  await user.click(within(panel).getByRole('button',{name:'Проверить, состоялся ли выпуск'}));
+  await waitFor(()=>expect(screen.getByRole('alert')).toHaveTextContent('Нет доступа'));
+  expect(within(panel).getByRole('button',{name:'Опубликовать утверждённый план'})).toBeDisabled();
+  expect(api.publish).toHaveBeenCalledTimes(1);
+});
+
+it('requires new consent after readback confirms an uncommitted attempt and reuses the key',async()=>{
+  vi.mocked(api.publish).mockRejectedValueOnce(new Error('Ответ потерян')).mockResolvedValue(proposal('published'));
+  const user=userEvent.setup(),panel=await opened(user,'approved');
+  const consent=within(panel).getByRole('checkbox',{name:/Создать утверждённые задания/});
+  await user.click(consent);
+  const publish=within(panel).getByRole('button',{name:'Опубликовать утверждённый план'});
+  await user.click(publish);
+  await screen.findByRole('alert');
+  await user.click(within(panel).getByRole('button',{name:'Проверить, состоялся ли выпуск'}));
+  await waitFor(()=>expect(consent).toBeEnabled());
+  expect(publish).toBeDisabled();
+  await user.click(consent);
+  await user.click(publish);
+  await waitFor(()=>expect(api.publish).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(api.publish).mock.calls[0]).toEqual(vi.mocked(api.publish).mock.calls[1]);
+});
+
+it('blocks preparation and switching history until the unknown publication is read back',async()=>{
+  vi.mocked(api.publish).mockRejectedValue(new Error('Ответ потерян'));
+  const user=userEvent.setup(),panel=await opened(user,'approved');
+  await user.click(screen.getByRole('button',{name:'Подготовить предложение к публикации'}));
+  await user.type(screen.getByLabelText('Состав и границы публикации'),'Новое предложение');
+  await user.type(screen.getByLabelText('Основание предложения'),'Проверить позже');
+  await user.click(within(panel).getByRole('checkbox',{name:/Создать утверждённые задания/}));
+  await user.click(within(panel).getByRole('button',{name:'Опубликовать утверждённый план'}));
+  await screen.findByRole('alert');
+  expect(screen.getByRole('button',{name:'Подготовить предложение к публикации'})).toBeDisabled();
+  const save=screen.getByRole('button',{name:'Сохранить предложение на утверждение'});
+  expect(save).toBeDisabled();
+  await user.click(save);
+  expect(api.prepare).not.toHaveBeenCalled();
+  expect(screen.getByRole('button',{name:/версия 3 · Утверждено/})).toBeDisabled();
+  expect(within(panel).getByRole('button',{name:'Проверить, состоялся ли выпуск'})).toBeEnabled();
+  expect(api.publish).toHaveBeenCalledTimes(1);
+});

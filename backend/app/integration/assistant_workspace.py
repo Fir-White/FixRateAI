@@ -309,11 +309,24 @@ def register_routes(app,views):
         return dict(items=selected,total=len(changed),offset=offset,limit=25,worker_labels={str(u['user_id']):u['full_name'] for u in users})
 
     @app.get(BASE+'/drafts')
-    def drafts(offset:int=Query(0,ge=0),v=Depends(views)):
+    def drafts(response:Response,offset:int=Query(0,ge=0),
+               monthly_year:int|None=Query(None,ge=2000,le=2200),v=Depends(views)):
         from sqlalchemy import text
         from .management import _guard
         _guard(v,'director','chief_engineer','engineer','dispatcher','admin')
         params=dict(site=v.principal.site_id,offset=offset)
+        response.headers['Cache-Control']='private, no-store'
+        if monthly_year is not None:
+            params.update(start=date(monthly_year,1,1),end=date(monthly_year,12,31))
+            scope="""FROM planning_draft_versions d WHERE d.site_id=:site
+                AND d.starts_on>=:start AND d.ends_on<=:end
+                AND d.ends_on<date_trunc('month',d.starts_on::timestamp)+interval '1 month'
+                AND NOT EXISTS (SELECT 1 FROM draft_publications p
+                                WHERE p.site_id=d.site_id AND p.draft_id=d.draft_id AND p.revision=d.revision)"""
+            rows=v.session.execute(text("""SELECT d.draft_id,d.revision,d.title,d.starts_on,d.ends_on,d.import_id """
+                +scope+" ORDER BY d.starts_on,d.draft_id,d.revision DESC LIMIT 25 OFFSET :offset"),params).mappings().all()
+            total=v.session.scalar(text("SELECT count(*) "+scope),params)
+            return dict(items=[dict(r) for r in rows],total=total,offset=offset,limit=25)
         rows=v.session.execute(text('''SELECT d.draft_id,d.revision,d.title,d.starts_on,d.ends_on,d.import_id FROM
             (SELECT DISTINCT ON (draft_id) * FROM planning_draft_versions WHERE site_id=:site ORDER BY draft_id,revision DESC) d
             ORDER BY d.created_at DESC,d.draft_id LIMIT 25 OFFSET :offset'''),params).mappings().all()

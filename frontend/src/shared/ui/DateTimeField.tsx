@@ -163,7 +163,7 @@ export function DateTimeField({ label, value, onChange, disabled = false, mode =
       {mode === "datetime-local" && <span className="fr-datetime-time"><Icon name="clock" size={14} />{current ? `${current.hour}:${current.minute}` : "Время"}</span>}
     </button>
     {open && !disabled && <Modal open instant className="fr-datetime-dialog" title={label}
-      portalTarget={trigger.current?.closest<HTMLElement>("[data-control-portal]")}
+      portalTarget={trigger.current?.closest<HTMLElement>('[data-control-portal], [role="dialog"]')}
       description={description ?? (mode === "datetime-local" ? "Выберите дату и укажите время в часовом поясе устройства." : mode === "time" ? "Укажите часы и минуты." : mode === "month" ? "Выберите месяц и год." : "Выберите дату в календаре.")} onClose={() => setOpen(false)} footer={<>
       {value && !required && <Button type="button" variant="ghost" onClick={() => { onChange(""); setOpen(false); }}>Очистить</Button>}
       <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Отмена</Button>
