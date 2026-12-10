@@ -21,7 +21,7 @@ const access: Record<string, Role[]> = {
   assistant: roles, more: roles,
   director:["director"], "chief-engineer":["chief_engineer"], engineer:["engineer"], admin:["admin"],
   planning:["director","chief_engineer","admin","dispatcher","engineer"],
-  procurement:["director"], statistics:["director"],
+  procurement:["director","chief_engineer"], statistics:["director"],
   dispatcher: ["director", "chief_engineer", "admin", "dispatcher","engineer"], equipment: roles,
   calendar: ["director", "chief_engineer", "dispatcher", "engineer", "executor"], tasks: ["director", "chief_engineer", "dispatcher", "engineer"],
   comparisons: ["director", "chief_engineer", "dispatcher", "engineer"], reports: ["director", "chief_engineer", "dispatcher", "engineer"], quality: ["chief_engineer", "engineer"], executor: ["executor"],

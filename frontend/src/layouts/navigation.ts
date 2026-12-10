@@ -37,7 +37,7 @@ type Section = keyof typeof sections;
 
 const navigationByRole = {
   director: { primary: ["procurement", "statistics", "calendar"], more: ["tasks", "equipment", "forecasts"] },
-  chief_engineer: { primary: ["planning", "tasks", "quality"], more: ["equipment", "workforce", "reports"] },
+  chief_engineer: { primary: ["planning", "tasks", "quality"], more: ["procurement", "equipment", "workforce", "reports"] },
   engineer: { primary: ["tasks", "quality", "calendar"], more: ["scheduleFiles", "equipment", "reports"] },
   dispatcher: { primary: ["tasks", "calendar"], more: ["equipment", "workforce"] },
   admin: { primary: ["equipment", "workforce"], more: ["regulations", "catalogFiles"] },

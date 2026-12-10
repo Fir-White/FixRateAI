@@ -25,6 +25,8 @@
 
 Основные локальные артефакты: `reports/excel-end-to-end/spec11-policy-editor-ux-independent`, `…-web`, `…-read`; первичные browser/SQL logs — в соответствующих каталогах `logs/excel-end-to-end/`. Диагностика router — `spec11-router-target-diagnostic.log`, `reports/excel-end-to-end/spec11-router-cpu/`. Отменённый scoped-query эксперимент не входит в сохраняемый код; router-тесты восстановлены без изменения assertions.
 
+10.12, UI ведомости: независимый full891PASS/94файла/170,56с, type0,4productionPASS320–1440; QA-01 не возник, но причинное устранение не доказано. Оба P2 identity-edit/pending replacement и P3 wire-restore воспроизведены RED и исправлены до этого набора. Lead просмотрел фактические кадры; live Penpot/независимый визуальный повтор и общие SLO остаются UX-01/02. Плотность карточек/отступы ведомости — к финальной шлифовке, без изменения данных и сценария.
+
 ## Подтверждённые критерии календарного ресурса
 
 | Критерий | Состояние / доказательство |

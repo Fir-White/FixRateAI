@@ -27,7 +27,7 @@ const moduleLoad = { timeout: 8000 };
 describe("phone workspace navigation", () => {
   it.each([
     ["executor", "/executor", ["/executor", "/executor/tasks", "/calendar"], ["/equipment", "/executor/reports", "/my-shifts", "/assistant", "/profile"]],
-    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/planning", "/tasks", "/quality"], ["/equipment", "/settings/workforce", "/reports", "/assistant", "/profile"]],
+    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/planning", "/tasks", "/quality"], ["/procurement", "/equipment", "/settings/workforce", "/reports", "/assistant", "/profile"]],
     ["engineer", "/engineer", ["/engineer", "/tasks", "/quality", "/calendar"], ["/planning", "/equipment", "/reports", "/assistant", "/profile"]],
     ["director", "/director", ["/director", "/procurement", "/statistics", "/calendar"], ["/tasks", "/equipment", "/comparisons", "/assistant", "/profile"]],
     ["dispatcher", "/dispatcher", ["/dispatcher", "/tasks", "/calendar"], ["/equipment", "/settings/workforce", "/assistant", "/profile"]],

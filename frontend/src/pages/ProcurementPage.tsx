@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect,useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { DEMO_MODE } from '@/shared/api/request';
 import { procurementPlansQuery, workbooks } from '@/shared/api/workbooks';
@@ -9,6 +9,7 @@ import { Card } from '@/shared/ui/Card';
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '@/shared/ui/States';
 import { ProcurementMonths } from '@/features/planning/ProcurementMonths';
+import { DemandWorkspace } from '@/features/planning/DemandWorkspace';
 import '@/features/planning/workbook-workspace.css';
 import './director-sections.css';
 
@@ -25,7 +26,9 @@ function ProcurementPlans() {
   const selected = files.data?.items.find(item => item.book_id === book && item.version === version);
 
   function select(bookId: string | null, nextVersion: number | null) {
-    if (bookId && nextVersion != null) setParams({ book: bookId, version: String(nextVersion) });
+    if (bookId && nextVersion != null) setParams(old=>{
+      const next=new URLSearchParams(old);next.set('section','xlsx');next.set('book',bookId);next.set('version',String(nextVersion));return next;
+    });
   }
 
   const retryButton = <Button variant="secondary" onClick={() => retry(count => count + 1)}>Повторить</Button>;
@@ -64,9 +67,23 @@ function ProcurementPlans() {
 
 export function ProcurementPage() {
   const {profile} = useSession();
+  const [params,setParams]=useSearchParams();
+  const section=params.get('section')??(params.has('book')?'xlsx':'demand');
+  const [visited,setVisited]=useState({demand:section!=='xlsx',xlsx:section==='xlsx'});
+  useEffect(()=>setVisited(current=>({...current,[section==='xlsx'?'xlsx':'demand']:true})),[section]);
+  const scope=`${profile?.userId}:${profile?.siteId}:${profile?.role}`;
   return <div className="space-y-6">
     <PageHeader title="Закупки" description={profile?.siteName}/>
     {DEMO_MODE ? <EmptyState title="Нет сохранённых планов" description="Планы закупок доступны на рабочем сервере."/>
-      : <ProcurementPlans key={profile?.siteId}/>}
+      : <div key={scope} className="space-y-4">
+        <nav aria-label="Виды потребности" className="flex flex-wrap gap-2">
+          <Button variant="secondary" aria-pressed={section!=='xlsx'} onClick={()=>setParams(old=>{const next=new URLSearchParams(old);next.set('section','demand');return next;})}>Потребность по версии плана</Button>
+          <Button variant="secondary" aria-pressed={section==='xlsx'} onClick={()=>setParams(old=>{const next=new URLSearchParams(old);next.set('section','xlsx');return next;})}>Сводки из XLSX</Button>
+        </nav>
+        {(visited.demand||section!=='xlsx')&&<div hidden={section==='xlsx'} inert={section==='xlsx'}>
+          <DemandWorkspace role={profile?.role??'director'} scope={scope}/>
+        </div>}
+        {(visited.xlsx||section==='xlsx')&&<div hidden={section!=='xlsx'} inert={section!=='xlsx'}><ProcurementPlans/></div>}
+      </div>}
   </div>;
 }

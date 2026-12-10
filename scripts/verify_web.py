@@ -49,6 +49,7 @@ def main():
     parser.add_argument("--grep", help="Optional Playwright test name filter")
     parser.add_argument("--shift-budget-ui",action="store_true",help="Read synthetic whole-shift versions without business writes")
     parser.add_argument("--shift-policy-editor",action="store_true",help="Edit and create synthetic shift policies with a separate SQL mutation oracle")
+    parser.add_argument("--procurement-ui",action="store_true",help="Check confirmed demand with chief/director using the isolated common-planning fixture")
     parser.add_argument("--order-table", action="store_true", help="Enable the synthetic one-time order fixture and worksheet E2E")
     parser.add_argument("--workbook-order", action="store_true", help="Publish a disposable order for the Excel review flow")
     parser.add_argument("--common-planning", action="store_true",
@@ -61,6 +62,13 @@ def main():
                         help="Also capture grounded v4 replies using an already pinned local Ollama model")
     parser.add_argument("--documentation-video", action="store_true", help="Also record the two main role journeys")
     args = parser.parse_args()
+    if args.procurement_ui:
+        if any(getattr(args,name,False) for name in ("shift_budget_ui","shift_policy_editor","common_planning_publish",
+            "order_table","workbook_order","monthly_check","monthly_assembly","catalog_source_months",
+            "annual_release","mixed_year","documentation","readme","documentation_local_ai","documentation_video")):
+            parser.error("Procurement UI uses its own non-publishing common-planning fixture")
+        args.common_planning=True
+        args.grep=args.grep or "confirmed demand quantities"
     if (args.shift_budget_ui or args.shift_policy_editor) and (args.shift_budget_ui and args.shift_policy_editor or any(getattr(args,name,False) for name in (
         "grep","order_table","workbook_order","common_planning","common_planning_publish",
         "monthly_check","monthly_assembly","catalog_source_months","annual_release","mixed_year",
@@ -126,6 +134,9 @@ def main():
         env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor", FIXRATE_PERMISSION_PROFILE="legacy",
                    FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_AGENT_LIVE="0", MAINTENANCE_SCHEDULER="false",
                    OPTIMIZATION_WORKER="true")
+    if args.procurement_ui:
+        env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor,director",OPTIMIZATION_WORKER="false",
+                   AITUNNEL_API_KEY="",AI_TUNNEL_API_KEY="")
     if args.shift_budget_ui or args.shift_policy_editor:
         args.grep="shift policy editor" if args.shift_policy_editor else "shift budget read"
         for key in ("FIXRATE_UNDO_LOAD_E2E","FIXRATE_CUSTOMER_XLSX_DIR","FIXRATE_CUSTOMER_XLSX_TEST_DB"):

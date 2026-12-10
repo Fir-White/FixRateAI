@@ -8,7 +8,7 @@ export const SECTION_ROLES: Record<string, Role[]> = {
   tasks: ["director", "chief_engineer", "dispatcher", "engineer"],
   comparisons: ["director", "chief_engineer", "dispatcher", "engineer"],
   reports: ["director", "chief_engineer", "dispatcher", "engineer"],
-  procurement: ["director"],
+  procurement: ["director","chief_engineer"],
   statistics: ["director"],
   quality: ["chief_engineer", "engineer"],
   executor: ["executor"],
