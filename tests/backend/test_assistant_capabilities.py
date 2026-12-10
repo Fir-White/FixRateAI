@@ -220,6 +220,7 @@ def test_switch_site_and_logout_forward_real_session_cookies(assistant_case):
         c.execute(text('DELETE FROM assistant_conversations WHERE conversation_id=:id'),dict(id=new_chat))
         c.execute(text('DELETE FROM audit_events WHERE site_id=:id'),dict(id=site))
         c.execute(text('DELETE FROM site_memberships WHERE site_id=:id'),dict(id=site))
+        c.execute(text('DELETE FROM engineering_systems WHERE site_id=:id'),dict(id=site))
         c.execute(text('DELETE FROM sites WHERE site_id=:id'),dict(id=site))
 
 def test_tool_responses_remain_valid_bounded_json():

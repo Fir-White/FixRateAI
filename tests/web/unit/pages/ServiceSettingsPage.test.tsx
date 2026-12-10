@@ -29,6 +29,42 @@ async function open() {
   return user;
 }
 
+it.each([null, "type-id"])("preserves the optional equipment type %s when editing without touching the select", async equipmentType => {
+  vi.spyOn(managementApi, "catalog").mockResolvedValue({
+    systems: [{ id: "sys", code: "AIR", name: "Воздух" }],
+    equipment_types: equipmentType ? [{ id: equipmentType, code: "UNIT", name: "Установка" }] : [],
+    skills: [], operations: [],
+  });
+  vi.spyOn(managementApi, "getEquipment").mockResolvedValue({
+    equipment_id: "eq", system_id: "sys", equipment_type_id: equipmentType,
+    parent_equipment_id: null, name: "Установка", asset_code: "UNIT-1", serial_number: null,
+    commissioned_on: null, location: null, status: "active", revision: 3, properties: {},
+  } as EquipmentRecord);
+  const save = vi.spyOn(managementApi, "saveEquipment").mockRejectedValue(new Error("Проверка запроса"));
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={["/settings/equipment?equipment=eq"]}><ServiceSettingsPage /></MemoryRouter>);
+  await user.click(await screen.findByText("Паспорт оборудования", {exact: true}));
+  await user.click(screen.getByRole("button", {name: "Сохранить оборудование"}));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({equipment_type_id: equipmentType, expected_revision: 3}), "eq"));
+  expect(screen.getByLabelText("Инвентарный номер")).toHaveValue("UNIT-1");
+});
+
+it("creates equipment without a type when the type catalog is empty", async () => {
+  vi.spyOn(managementApi, "catalog").mockResolvedValue({
+    systems: [{id: "sys", code: "AIR", name: "Воздух"}], equipment_types: [], skills: [], operations: [],
+  });
+  const save = vi.spyOn(managementApi, "saveEquipment").mockRejectedValue(new Error("Проверка запроса"));
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={["/settings/equipment"]}><ServiceSettingsPage /></MemoryRouter>);
+  await user.type(await screen.findByLabelText("Инвентарный номер"), "UNIT-1");
+  await user.type(screen.getByLabelText("Название оборудования"), "Установка");
+  await user.click(screen.getByRole("button", {name: "Сохранить оборудование"}));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({system_id: "sys", equipment_type_id: null, asset_code: "UNIT-1"}), undefined));
+  expect(screen.getByLabelText("Название оборудования")).toHaveValue("Установка");
+});
+
 it("supports a saved TO3 service without replacing its recurrence", async () => {
   service.maintenance_type = "ТО3";
   service.pattern = patternDefaults("2026-11-06", "quarter");

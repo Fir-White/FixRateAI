@@ -204,6 +204,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
             with app.state.engine.connect() as conn:
                 if not conn.scalar(text("SELECT to_regclass('public.maintenance_notifications')")):
                     raise RuntimeError("Apply migrations through 009 before starting the API")
+            from app.default_systems import initialize_site_systems
+            initialize_site_systems(app.state.engine)
             app.state.factory = make_session_factory(app.state.engine)
             app.state.optimizer = None
             if engine is None and os.environ.get('OPTIMIZATION_WORKER','true').lower()=='true':

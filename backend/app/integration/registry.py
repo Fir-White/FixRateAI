@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import null, text
 from sqlalchemy.orm import joinedload
 from app.db.session import service_transaction
+from app.default_systems import ensure_site_systems
 from app.files import MAX_BYTES, validate_upload
 from app.schemas.registry import BuildingCreate, ComponentCreate, ComponentMetadata, ComponentReplacement, SiteSelection, SystemEdit, UsageReading
 from app.security.sessions import COOKIE, Principal, SQL_ROLES, create_session, digest, role_is_enabled
@@ -271,6 +272,7 @@ def register_routes(app, views, storage, runtime_settings):
     def create_building(command: BuildingCreate, v=Depends(views)):
         with _edit(v, roles=('chief_engineer', 'admin'), exact_roles=True):
             row = v.repo.add('sites', **command.model_dump())
+            ensure_site_systems(v.session, row.site_id)
             v.repo.add('site_memberships', site_id=row.site_id, user_id=v.principal.user_id, role=v.principal.role)
             admins=[m.user_id for m in v.rows('site_memberships') if m.role=='admin' and m.is_active and m.user_id!=v.principal.user_id and v.one('users',user_id=m.user_id).is_active]
             for identity in admins:v.repo.add('site_memberships',site_id=row.site_id,user_id=identity,role='admin')

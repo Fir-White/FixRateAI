@@ -297,4 +297,6 @@ def test_building_switch_checks_membership_rotates_session_and_changes_scope(man
         with engine.begin() as c:
             c.execute(text('DELETE FROM fixrate_sessions WHERE site_id=:s'), dict(s=site))
             c.execute(text('DELETE FROM site_memberships WHERE site_id=:s'), dict(s=site))
+            c.execute(text('DELETE FROM audit_events WHERE site_id=:s'), dict(s=site))
+            c.execute(text('DELETE FROM engineering_systems WHERE site_id=:s'), dict(s=site))
             c.execute(text('DELETE FROM sites WHERE site_id=:s'), dict(s=site))

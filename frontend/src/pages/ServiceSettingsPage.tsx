@@ -68,10 +68,10 @@ function EquipmentSettings({equipmentId,catalog,mayEdit,onSaved}: {equipmentId:s
 
 function EquipmentEditor({initial,catalog,mayEdit,onSaved}: {initial:EquipmentRecord|null;catalog:ManagementCatalog;mayEdit:boolean;onSaved:(key:string)=>void}) {
   const [value,setValue]=useState<EquipmentInput>(initial ? {
-    system_id:initial.system_id,equipment_type_id:initial.equipment_type_id??"",asset_code:initial.asset_code,name:initial.name,
+    system_id:initial.system_id,equipment_type_id:initial.equipment_type_id??null,asset_code:initial.asset_code,name:initial.name,
     parent_equipment_id:initial.parent_equipment_id,serial_number:initial.serial_number,commissioned_on:initial.commissioned_on,
     location:initial.location,status:initial.status,data_origin:initial.properties.data_origin==="synthetic_demo" ? "synthetic_demo" : "customer",expected_revision:initial.revision,
-  } : {system_id:catalog.systems[0]?.id??"",equipment_type_id:catalog.equipment_types[0]?.id??"",asset_code:"",name:"",parent_equipment_id:null,serial_number:null,commissioned_on:null,location:null,status:"active",data_origin:"customer"});
+  } : {system_id:catalog.systems[0]?.id??"",equipment_type_id:catalog.equipment_types[0]?.id??null,asset_code:"",name:"",parent_equipment_id:null,serial_number:null,commissioned_on:null,location:null,status:"active",data_origin:"customer"});
   const [busy,setBusy]=useState(false);const [error,setError]=useState("");
   const set=(part:Partial<EquipmentInput>)=>setValue({...value,...part});
   return <Card><CardHeader title={initial ? "Параметры оборудования" : "Добавить оборудование"}/><form className="space-y-4 p-5" onSubmit={async event=>{

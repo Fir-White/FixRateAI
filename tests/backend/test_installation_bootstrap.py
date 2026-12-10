@@ -79,6 +79,139 @@ def test_first_admin_and_repeat_are_atomic_and_preserve_data(installation):
         assert conn.scalar(text('SELECT bootstrap_token_hash FROM fixrate_installation')) is None
 
 
+DEFAULT_SYSTEMS = {('Вода', 'water'), ('Воздух', 'air'), ('Электрика', 'electricity')}
+
+
+def test_first_install_has_three_classified_systems_without_equipment(installation):
+    engine, token = installation
+    create_first_administrator(engine, command(), token)
+    with engine.connect() as conn:
+        rows = conn.execute(text('SELECT name,system_group FROM engineering_systems WHERE is_active')).all()
+        assert set(rows) == DEFAULT_SYSTEMS
+        assert conn.scalar(text('SELECT count(*) FROM equipment')) == 0
+        assert conn.scalar(text('SELECT count(*) FROM maintenance_rules')) == 0
+
+
+def test_new_building_immediately_has_three_systems(installation):
+    engine, token = installation
+    create_first_administrator(engine, command(), token)
+    with TestClient(create_app(engine)) as client:
+        login = client.post('/api/v1/auth/login', json={
+            'email': 'admin@example.test', 'password': 'Test-only-Secret-2026'})
+        assert login.status_code == 200
+        client.headers['X-CSRF-Token'] = login.json()['csrfToken']
+        created = client.post('/api/v1/maintenance/registry/buildings', json={
+            'name': 'Second building', 'timezone': 'UTC'})
+        assert created.status_code == 201, created.text
+        with engine.connect() as conn:
+            rows = conn.execute(text('SELECT name,system_group FROM engineering_systems WHERE site_id=:site'),
+                                {'site': created.json()['site_id']}).all()
+            assert set(rows) == DEFAULT_SYSTEMS
+
+
+def test_startup_adds_missing_systems_without_changing_manual_records(installation):
+    engine, _ = installation
+    site, system = uuid4(), uuid4()
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO sites(site_id,name) VALUES (:site,'Existing building')"), {'site': site})
+        conn.execute(text("""INSERT INTO engineering_systems(system_id,site_id,code,name,notes,revision)
+            VALUES (:system,:site,'MANUAL-AIR','Воздух','Keep this record',4)"""), {'site': site, 'system': system})
+    for _ in range(2):
+        with TestClient(create_app(engine)):
+            pass
+        with engine.connect() as conn:
+            rows = conn.execute(text('SELECT * FROM engineering_systems WHERE site_id=:site'), {'site': site}).mappings().all()
+            assert len(rows) == 3
+            original = next(row for row in rows if row['system_id'] == system)
+            assert original['code'] == 'MANUAL-AIR' and original['system_group'] is None
+            assert original['revision'] == 4 and original['notes'] == 'Keep this record'
+            snapshot = [dict(row) for row in sorted(rows, key=lambda row: row['code'])]
+        if _ == 0:
+            first = snapshot
+        else:
+            assert snapshot == first
+
+
+def test_parallel_default_initialization_is_idempotent_and_audited(installation):
+    from app.default_systems import initialize_site_systems
+    engine, _ = installation
+    with engine.begin() as conn:
+        site = conn.scalar(text("INSERT INTO sites(name) VALUES ('Concurrent building') RETURNING site_id"))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: initialize_site_systems(engine), range(2)))
+    with engine.connect() as conn:
+        assert conn.scalar(text('SELECT count(*) FROM engineering_systems WHERE site_id=:site'), {'site': site}) == 3
+        assert conn.scalar(text("SELECT count(*) FROM audit_events WHERE site_id=:site AND action='initialize_default'"),
+                           {'site': site}) == 3
+        snapshot = conn.execute(text('SELECT * FROM engineering_systems ORDER BY system_id')).all()
+    initialize_site_systems(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text('SELECT * FROM engineering_systems ORDER BY system_id')).all() == snapshot
+        assert conn.scalar(text("SELECT count(*) FROM audit_events WHERE action='initialize_default'")) == 3
+
+
+def test_defaults_preserve_inactive_and_conflicting_catalog_decisions(installation):
+    from app.default_systems import initialize_site_systems
+    engine, _ = installation
+    with engine.begin() as conn:
+        site = conn.scalar(text("INSERT INTO sites(name) VALUES ('Existing decisions') RETURNING site_id"))
+        for code, name, group, active in (
+            ('AIR', 'Different purpose', 'water', True),
+            ('OLD-ELECTRIC', 'Электрика', None, False),
+        ):
+            conn.execute(text("""INSERT INTO engineering_systems(site_id,code,name,system_group,is_active)
+                VALUES (:site,:code,:name,:group,:active)"""),
+                dict(site=site, code=code, name=name, group=group, active=active))
+        before = conn.execute(text('SELECT * FROM engineering_systems ORDER BY system_id')).all()
+    initialize_site_systems(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text('SELECT * FROM engineering_systems ORDER BY system_id')).all() == before
+        assert conn.scalar(text("SELECT count(*) FROM audit_events WHERE action='initialize_default'")) == 0
+
+
+def test_defaults_preserve_existing_duplicate_names(installation):
+    from app.default_systems import initialize_site_systems
+    engine, _ = installation
+    with engine.begin() as conn:
+        site = conn.scalar(text("INSERT INTO sites(name) VALUES ('Duplicate manual names') RETURNING site_id"))
+        for code in ('MANUAL-A', 'MANUAL-B'):
+            conn.execute(text("INSERT INTO engineering_systems(site_id,code,name) VALUES (:site,:code,'Воздух')"),
+                         dict(site=site, code=code))
+        before = conn.execute(text("SELECT * FROM engineering_systems WHERE site_id=:site ORDER BY code"),
+                              {'site': site}).all()
+    initialize_site_systems(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT * FROM engineering_systems WHERE site_id=:site AND name='Воздух' ORDER BY code"),
+                            {'site': site}).all() == before
+        assert conn.scalar(text('SELECT count(*) FROM engineering_systems WHERE site_id=:site'), {'site': site}) == 4
+
+
+def test_building_failure_rolls_back_its_default_systems(installation):
+    from sqlalchemy import event
+    engine, token = installation
+    create_first_administrator(engine, command(), token)
+    with TestClient(create_app(engine)) as client:
+        login = client.post('/api/v1/auth/login', json={
+            'email': 'admin@example.test', 'password': 'Test-only-Secret-2026'})
+        client.headers['X-CSRF-Token'] = login.json()['csrfToken']
+        injected = []
+        def fail_membership(conn, cursor, statement, parameters, context, many):
+            if statement.startswith('INSERT INTO site_memberships'):
+                injected.append(True)
+                raise RuntimeError('Injected membership failure')
+        event.listen(engine, 'before_cursor_execute', fail_membership)
+        try:
+            failed = client.post('/api/v1/maintenance/registry/buildings', json={
+                'name': 'Must roll back', 'timezone': 'UTC'})
+            assert injected and failed.status_code == 500
+        finally:
+            event.remove(engine, 'before_cursor_execute', fail_membership)
+    with engine.connect() as conn:
+        assert conn.scalar(text('SELECT count(*) FROM sites')) == 1
+        assert conn.scalar(text('SELECT count(*) FROM engineering_systems')) == 3
+        assert conn.scalar(text("SELECT count(*) FROM audit_events WHERE action='initialize_default'")) == 3
+
+
 def test_parallel_bootstrap_creates_exactly_one_admin(installation):
     engine,token=installation
     def submit(_):
@@ -95,7 +228,8 @@ def test_failed_bootstrap_rolls_back_every_row_and_keeps_token(installation):
     from sqlalchemy import event
     engine,token=installation
     def fail_audit(conn,cursor,statement,parameters,context,many):
-        if statement.startswith('INSERT INTO audit_events'):raise RuntimeError('Injected failure')
+        if statement.startswith('INSERT INTO audit_events') and 'bootstrap_completed' in statement:
+            raise RuntimeError('Injected failure')
     event.listen(engine,'before_cursor_execute',fail_audit)
     try:
         with pytest.raises(RuntimeError):create_first_administrator(engine,command(),token)
@@ -104,6 +238,8 @@ def test_failed_bootstrap_rolls_back_every_row_and_keeps_token(installation):
         assert not conn.connection.driver_connection.autocommit
         assert conn.scalar(text('SELECT count(*) FROM users'))==0
         assert conn.scalar(text('SELECT count(*) FROM sites'))==0
+        assert conn.scalar(text('SELECT count(*) FROM engineering_systems'))==0
+        assert conn.scalar(text('SELECT count(*) FROM audit_events'))==0
         assert conn.scalar(text('SELECT completed_at FROM fixrate_installation')) is None
     assert create_first_administrator(engine,command(),token)['status']=='created'
 
