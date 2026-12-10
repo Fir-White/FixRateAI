@@ -32,11 +32,14 @@ for(const width of [1440,390])test(`calendar component resource ${width}px`,asyn
     usage_unit:'hour',initial_usage:'100',resource_limit:null,resource_basis:null,
   }});
   expect(sibling.status()).toBe(201);
-  const commands:unknown[]=[],errors:string[]=[],badResponses:string[]=[],consoleErrors:{url:string;text:string}[]=[];
+  const commands:unknown[]=[],replacementCommands:unknown[]=[],errors:string[]=[],badResponses:string[]=[],consoleErrors:{url:string;text:string}[]=[];
   let lost:Request|null=null,allowed408=0;
   page.on('pageerror',error=>errors.push(error.message));
   page.on('console',message=>{if(message.type()==='error')consoleErrors.push({url:message.location().url,text:message.text()});});
-  page.on('request',request=>{if(new URL(request.url()).pathname===path&&request.method()==='PATCH')commands.push(request.postDataJSON());});
+  page.on('request',request=>{
+    if(new URL(request.url()).pathname===path&&request.method()==='PATCH')commands.push(request.postDataJSON());
+    if(new URL(request.url()).pathname===path+'/replace'&&request.method()==='POST')replacementCommands.push(request.postDataJSON());
+  });
   page.on('response',response=>{
     if(response.status()<400)return;
     if(response.status()===408&&response.request()===lost&&allowed408===0){allowed408++;return;}
@@ -48,8 +51,14 @@ for(const width of [1440,390])test(`calendar component resource ${width}px`,asyn
   await expect(card).toContainText('560 ч');
   await expect(card).toContainText('Нужно два показания');
   await expect(card.locator('time')).toHaveCount(0);
+  if(width===1440) {
+    await card.getByRole('button',{name:'Заменить деталь',exact:true}).click();
+    await card.getByLabel('Причина замены',{exact:true}).fill('TESTONLY saved replacement draft before resource');
+    await card.getByLabel('Наработка при установке',{exact:true}).fill('0');
+    await card.getByRole('button',{name:'Закрыть, сохранив ввод',exact:true}).click();
+  }
   await card.getByRole('button',{name:'Параметры ресурса',exact:true}).click();
-  await card.getByLabel('Учёт ресурса').selectOption('calendar');
+  await card.getByLabel('Учёт ресурса',{exact:true}).selectOption('calendar');
   await expect(card.getByLabel('Срок календарного ресурса')).toHaveValue('');
   const save=card.getByRole('button',{name:'Сохранить ресурс',exact:true});
   await expect(save).toBeDisabled();
@@ -77,7 +86,15 @@ for(const width of [1440,390])test(`calendar component resource ${width}px`,asyn
   await save.click();
   if(width===1440){
     await expect(card.getByRole('alert')).toContainText('TESTONLY calendar lost after commit');
-    await expect(card.getByLabel('Учёт ресурса')).toBeDisabled();
+    await expect(card.getByLabel('Учёт ресурса',{exact:true})).toBeDisabled();
+    await page.reload();
+    await expect(card.getByLabel('Учёт ресурса',{exact:true})).toBeDisabled();
+    await expect(card.getByRole('button',{name:'Повторить сохранение ресурса',exact:true})).toBeVisible();
+    const otherSave=card.getByRole('button',{name:'Сохранить деталь',exact:true,includeHidden:true});
+    await expect(otherSave).toBeDisabled();
+    await expect(card.getByRole('button',{name:'Перечитать исходную деталь',exact:true,includeHidden:true})).toBeDisabled();
+    await otherSave.evaluate(button=>button.closest('form')?.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
+    expect(replacementCommands).toEqual([]);
     // Saving B refreshes A to its already committed r2. A must retain its r1
     // uncertain command rather than remount or silently rebase its input.
     const other=panel.locator('.ui-card').filter({has:page.getByRole('heading',{name:'TESTONLY sibling motor',exact:true})});
@@ -104,7 +121,7 @@ for(const width of [1440,390])test(`calendar component resource ${width}px`,asyn
   await expect(card.locator('time')).toHaveAttribute('datetime','2026-07-15');
   await card.scrollIntoViewIfNeeded();
   await page.screenshot({path:info.outputPath(`calendar-resource-${width}-saved.png`),animations:'disabled'});
-  expect(errors).toEqual([]);expect(badResponses).toEqual([]);
+  expect(errors).toEqual([]);expect(badResponses).toEqual([]);expect(replacementCommands).toEqual([]);
   if(width===1440){
     expect(allowed408).toBe(1);expect(consoleErrors).toHaveLength(1);
     expect(consoleErrors[0].url).toBe(new URL(path,baseURL).href);

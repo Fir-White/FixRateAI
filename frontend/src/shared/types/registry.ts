@@ -9,6 +9,11 @@ export interface Building { site_id: string; name: string; address: string | nul
 export interface ComponentInput {
   position_code: string; name: string; part_number: string | null; serial_number: string | null;
   installed_on: string; usage_unit: UsageUnit; initial_usage: string; resource_limit: string | null; resource_basis: string | null;
+  calendar_resource?:CalendarResourcePolicy|null;
+}
+export type ComponentInstallCommand=ComponentInput & {idempotency_key?:string};
+export interface ComponentReplacementCommand {
+  expected_revision:number;removed_on:string;reason:string;replacement:ComponentInput|null;idempotency_key?:string;
 }
 export interface CalendarResourcePolicy {
   format_version:1;unit:'month'|'year';count:number;anchor_on:string|null;month_end_rule:'clip'|'same_day';
