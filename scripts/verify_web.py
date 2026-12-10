@@ -56,12 +56,17 @@ def main():
                         help="Prepare common requirements and portfolio fixtures and run the real solver")
     parser.add_argument("--common-planning-publish", action="store_true",
                         help="Publish exactly one synthetic regulation occurrence and verify its persisted receipt")
+    parser.add_argument("--monthly-execution", action="store_true", help="Verify one disposable current-month release through acceptance")
     parser.add_argument("--documentation", action="store_true", help="Capture the release gallery on a new local test database")
     parser.add_argument("--readme", action="store_true", help="Capture the public README walkthrough with pinned local Ollama")
     parser.add_argument("--documentation-local-ai", action="store_true",
                         help="Also capture grounded v4 replies using an already pinned local Ollama model")
     parser.add_argument("--documentation-video", action="store_true", help="Also record the two main role journeys")
     args = parser.parse_args()
+    if args.monthly_execution:
+        if any(value for name, value in vars(args).items() if name not in ("pg_bin", "output", "monthly_execution")):
+            parser.error("Monthly execution uses a separate fixture and fixed test selection")
+        args.grep = "current monthly source to the same accepted task"
     if args.procurement_ui:
         if any(getattr(args,name,False) for name in ("shift_budget_ui","shift_policy_editor","common_planning_publish",
             "order_table","workbook_order","monthly_check","monthly_assembly","catalog_source_months",
@@ -75,7 +80,7 @@ def main():
         "documentation","readme","documentation_local_ai","documentation_video"))):
         parser.error("Choose one isolated shift UI fixture with its own fixed test selection")
     output, logs = prepare_run(args.output)
-    shift_source=shift_source_state() if args.shift_budget_ui or args.shift_policy_editor else None
+    shift_source=shift_source_state() if args.shift_budget_ui or args.shift_policy_editor or args.monthly_execution else None
     if shift_source is not None:
         (output/"source-state.json").write_text(json.dumps(shift_source,indent=2)+"\n",encoding="utf-8")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "backend"), str(ROOT)]), PYTHONUTF8="1")
@@ -92,6 +97,14 @@ def main():
     env.pop("FIXRATE_COMMON_PLANNING_TEST_PYTHON", None)
     env.pop("FIXRATE_DOCUMENTATION_CAPTURE", None)
     env.pop("FIXRATE_README_CAPTURE", None)
+    for key in ("FIXRATE_MONTHLY_EXECUTION_FIXTURE", "FIXRATE_MONTHLY_EXECUTION_TEST_DB", "FIXRATE_MONTHLY_EXECUTION_PYTHON"):
+        env.pop(key, None)
+    if args.monthly_execution:
+        for key in ("FIXRATE_UNDO_LOAD_E2E", "FIXRATE_CUSTOMER_XLSX_DIR", "FIXRATE_CUSTOMER_XLSX_TEST_DB"):
+            env.pop(key, None)
+        env.update(FIXRATE_ACTIVE_ROLES="admin,chief_engineer,executor,director",
+                   FIXRATE_PERMISSION_PROFILE="legacy", FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_AGENT_LIVE="0",
+                   AITUNNEL_API_KEY="", AI_TUNNEL_API_KEY="", MAINTENANCE_SCHEDULER="false", OPTIMIZATION_WORKER="true")
     if args.readme:
         args.documentation = args.documentation_local_ai = True
         args.grep = args.grep or "README product walkthrough"
@@ -266,6 +279,16 @@ def main():
                 finally:
                     engine.dispose()
             common_planning = None
+            monthly_execution = None
+            if args.monthly_execution:
+                from tests.fixtures.monthly_execution_e2e import prepare_monthly_execution
+
+                engine = make_engine(url)
+                try:
+                    monthly_execution = prepare_monthly_execution(engine, base_url, password)
+                    env["FIXRATE_MONTHLY_EXECUTION_FIXTURE"] = json.dumps(monthly_execution)
+                finally:
+                    engine.dispose()
             if args.workbook_order or args.common_planning:
                 from tests.fixtures.workbook_order_e2e import prepare_order
                 from tests.fixtures.common_planning_e2e import prepare_common_planning
@@ -292,6 +315,8 @@ def main():
                 browser_env.update(FIXRATE_COMMON_PLANNING_TEST_DB=url, FIXRATE_COMMON_PLANNING_TEST_PYTHON=sys.executable)
             if args.procurement_ui:
                 browser_env.update(FIXRATE_REMINDER_TEST_DB=url,FIXRATE_REMINDER_TEST_PYTHON=sys.executable)
+            if args.monthly_execution:
+                browser_env.update(FIXRATE_MONTHLY_EXECUTION_TEST_DB=url, FIXRATE_MONTHLY_EXECUTION_PYTHON=sys.executable)
             try:
                 run("browser_e2e", command, browser_env, ROOT / "frontend")
             finally:
@@ -339,6 +364,19 @@ def main():
                         results.append(dict(check="shift_budget_source_unchanged",exit_code=int(not same_source)))
                         if not same_source:
                             raise RuntimeError("Shift-budget browser sources changed during verification")
+            if monthly_execution:
+                from tests.fixtures.monthly_execution_e2e import check_monthly_execution
+
+                engine = make_engine(url)
+                try:
+                    outcome = check_monthly_execution(engine, monthly_execution)
+                    (output/"monthly-execution-postgres.json").write_text(json.dumps(outcome, indent=2)+"\n", encoding="utf-8")
+                    results.append(dict(check="monthly_execution_postgres", exit_code=0))
+                finally:
+                    engine.dispose()
+                if shift_source_state() != shift_source:
+                    raise RuntimeError("Monthly execution sources changed during verification")
+                results.append(dict(check="monthly_execution_source_unchanged", exit_code=0))
             if common_planning:
                 from tests.fixtures.common_planning_e2e import read_common_planning_outcome
 
