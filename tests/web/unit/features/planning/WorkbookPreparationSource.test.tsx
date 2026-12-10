@@ -90,6 +90,8 @@ it('passes the explicitly selected source row to equipment and keeps unsaved inp
   render(<MemoryRouter><WorkbookPreparation id={source.book_id} version={1} sheet="Лист1" open portalTarget={null}
     onClose={()=>{}} onApplied={()=>{}} onIssue={()=>{}}/></MemoryRouter>);
   const add=await screen.findByRole('button',{name:'Добавить оборудование · строка 4'});
+  expect(screen.getByRole('group',{name:'Работы и привязки'}).compareDocumentPosition(
+    screen.getByRole('group',{name:'Лист и правила календаря'}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await user.click(add);
   expect(await screen.findByLabelText('Помещение или место установки')).toHaveValue('Кроссовая 1');
   await user.type(screen.getByLabelText('Название оборудования'),'Подтверждённое название');

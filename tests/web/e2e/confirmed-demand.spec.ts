@@ -48,7 +48,13 @@ for(const width of [1440,768,390,320])test(`confirmed demand quantities prices l
     if(response.status()===408&&response.request()===lost&&allowed408===0){allowed408++;return;}
     badResponses.push(`${response.status()} ${path}`);
   });
-  await page.goto(`/procurement?draft=${record.draft_id}&plan_revision=1`);
+  // Prepared synthetic fixture: this is a navigation regression, not clean first-run acceptance.
+  await page.goto(`/planning?mode=requirements&portfolio=${record.draft_id}&portfolio_revision=1&portfolio_view=load`);
+  const demandLink=page.getByRole('link',{name:'Открыть потребность по этой версии',exact:true});
+  await expect(demandLink).toHaveAttribute('href',`/procurement?section=demand&draft=${record.draft_id}&plan_revision=1`);
+  await demandLink.scrollIntoViewIfNeeded();
+  await page.screenshot({path:info.outputPath(`demand-${width}-navigation.png`),animations:'disabled'});
+  await demandLink.click();
   await expect(page.getByRole('heading',{name:`TESTONLY demand ${width} · версия 1`})).toBeVisible();
   await expect(page.getByText('Потребность этой версии ещё не подтверждена',{exact:true})).toBeVisible();
   const panel=page.getByRole('region',{name:'Ведомость выбранной версии'}),sources=panel.getByRole('region',{name:'Источник потребности'});

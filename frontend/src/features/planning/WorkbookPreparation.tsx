@@ -598,65 +598,10 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
           <div><dt>Групп в источнике</dt><dd>{groups.length}</dd></div>
           <div><dt>Календарных отметок</dt><dd>{markCount}</dd></div>
         </dl>
-        <fieldset disabled={locked||stale} className="workbook-preparation__block">
-          <legend>Лист и правила календаря</legend>
-          <div className="workbook-preparation__fields">
-            <FormField label="Лист"><Select value={sheetName} onChange={event=>void selectSheet(event.target.value)}>
-              {data.source_sheets.map(name=><option key={name} value={name}>{name}</option>)}</Select></FormField>
-            <FormField label="Год графика"><Input type="number" min={2000} max={2099} value={draft.year}
-              onChange={event=>setField('year',event.target.value)}/></FormField>
-            {missingMonth&&<FormField label="Месяц для дневных отметок"><Select value={draft.month}
-              onChange={event=>setField('month',event.target.value)}><option value="">Выберите месяц</option>
-              {months.map((month,index)=><option key={month} value={index+1}>{month}</option>)}
-            </Select></FormField>}
-            <PreparationTimes label="Начало обычной работы" role="Обычная работа" values={draft.regularTimes}
-              onChange={times=>setStarts('regularTimes',times)}/>
-            <PreparationTimes label="Начало дневной смены" role="Дневная смена" values={draft.dayTimes}
-              onChange={times=>setStarts('dayTimes',times)}/>
-            <PreparationTimes label="Начало ночной смены" role="Ночная смена" values={draft.nightTimes}
-              onChange={times=>setStarts('nightTimes',times)}/>
-            {hasMonths&&<FormField label="День месяца" hint="Для каждой выбранной отметки по месяцам">
-              <Input type="number" min={1} max={31} value={draft.monthDay} onChange={event=>setField('monthDay',event.target.value)}/>
-            </FormField>}
-            {hasCombined&&<FormField label="Отметка «день/ночь»"><Select value={draft.combinedShift}
-              onChange={event=>changeDraft(current=>({...current,combinedShift:event.target.value as Draft['combinedShift'],confirmMarks:false}))}>
-              <option value="">Требует уточнения</option>
-              <option value="day">Дневная смена</option>
-              <option value="night">Ночная смена</option>
-              <option value="both">Обе смены</option>
-            </Select></FormField>}
-            <FormField label="Крайний срок через, календарных дней"
-              hint={draft.nightTimes.some(Boolean)?'Для работы через полночь укажите срок со следующего дня.':undefined}>
-              <Input type="number" min={1} max={31}
-              value={draft.deadlineDays} disabled={draft.confirmDeadline} onChange={event=>setField('deadlineDays',event.target.value)}/></FormField>
-          </div>
-          <p className="text-xs text-muted">Каждое выбранное время начала создаёт отдельное выполнение для подтверждённой отметки.</p>
-          <PreparationNightAfterMidnight key={'night:'+sheetName} values={draft.nightAfterMidnightTimes}
-            onChange={times=>setStarts('nightAfterMidnightTimes',times)}/>
-          <PreparationQuantities key={'quantity:'+sheetName} sections={activeSheet.sections} rules={draft.quantityRules} onChange={changeQuantityRule}/>
-          <label className="workbook-preparation__check"><input type="checkbox" checked={draft.confirmMarks}
-            onChange={event=>setField('confirmMarks',event.target.checked)}/>
-            {explicitRules?'Подтверждаю выбранные правила обработки отметок и количеств':'Одна поддерживаемая отметка означает одно выполнение'}</label>
-          <label className="workbook-preparation__check"><input type="checkbox" checked={draft.confirmDeadline}
-            onChange={event=>changeDraft(current=>({...current,confirmDeadline:event.target.checked,
-              deadlineDays:event.target.checked?'':current.deadlineDays}))}/>Крайний срок совпадает с датой работы</label>
-          {suggested&&<Button variant="secondary" size="sm" onClick={applySuggestion}>Заполнить по совместимой схеме</Button>}
-          {data.source_sheets.length>1&&<div>
-            <Button variant="secondary" size="sm" onClick={()=>{
-              const {year:sharedYear,month,monthDay,regularTimes,dayTimes,nightTimes,nightAfterMidnightTimes,
-                combinedShift,confirmMarks,confirmDeadline,deadlineDays}=draft;
-              setDrafts(current=>Object.fromEntries(data.source_sheets.map(name=>[name,{
-                ...bySheet(current,name)??initialDraft(null,year),year:sharedYear,month,monthDay,regularTimes,dayTimes,nightTimes,nightAfterMidnightTimes,
-                combinedShift,confirmMarks:name===sheetName&&confirmMarks,confirmDeadline:name===sheetName&&confirmDeadline,deadlineDays,
-              }])));
-              invalidatePreview();
-              setNotice(`Календарные правила скопированы в черновики ${data.source_sheets.length} листов. Сохраните нужные листы после проверки.`);
-            }}>Скопировать календарные правила на все листы ({data.source_sheets.length})</Button>
-          </div>}
-        </fieldset>
+        <p className="text-sm text-muted">Сначала сопоставьте исходные строки. Здесь переносится расписание из Excel в календарь ППР, а не рассчитывается новый месячный черновик.</p>
         <fieldset disabled={locked||stale} className="workbook-preparation__block">
           <legend>Работы и привязки</legend>
-          {!choiceMaps.size&&<Callout tone="warning">Выберите для объекта оборудование с действующим регламентом в разделе «Оборудование». После этого можно сопоставить строки графика.</Callout>}
+          {!choiceMaps.size&&<Callout tone="warning">Для сопоставления нужны реальные единицы оборудования с утверждёнными регламентами. У нужной исходной строки выберите «Добавить оборудование»: известные сведения будут предложены, недостающее нужно подтвердить.</Callout>}
           <div className="workbook-preparation__fields">
             <FormField label="Группа работ"><Select value={groupKey} onChange={event=>{
               setGroupKey(event.target.value);setGroupAsset('');setGroupOperation('');setRowPage(0);
@@ -730,6 +675,62 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
             })}
           </ul>
           <PreparationPager label="Страницы исходных строк" page={rowPage} total={visibleRows.length} onChange={setRowPage}/>
+        </fieldset>
+        <fieldset disabled={locked||stale} className="workbook-preparation__block">
+          <legend>Лист и правила календаря</legend>
+          <div className="workbook-preparation__fields">
+            <FormField label="Лист"><Select value={sheetName} onChange={event=>void selectSheet(event.target.value)}>
+              {data.source_sheets.map(name=><option key={name} value={name}>{name}</option>)}</Select></FormField>
+            <FormField label="Год графика"><Input type="number" min={2000} max={2099} value={draft.year}
+              onChange={event=>setField('year',event.target.value)}/></FormField>
+            {missingMonth&&<FormField label="Месяц для дневных отметок"><Select value={draft.month}
+              onChange={event=>setField('month',event.target.value)}><option value="">Выберите месяц</option>
+              {months.map((month,index)=><option key={month} value={index+1}>{month}</option>)}
+            </Select></FormField>}
+            <PreparationTimes label="Начало обычной работы" role="Обычная работа" values={draft.regularTimes}
+              onChange={times=>setStarts('regularTimes',times)}/>
+            <PreparationTimes label="Начало дневной смены" role="Дневная смена" values={draft.dayTimes}
+              onChange={times=>setStarts('dayTimes',times)}/>
+            <PreparationTimes label="Начало ночной смены" role="Ночная смена" values={draft.nightTimes}
+              onChange={times=>setStarts('nightTimes',times)}/>
+            {hasMonths&&<FormField label="День месяца" hint="Для каждой выбранной отметки по месяцам">
+              <Input type="number" min={1} max={31} value={draft.monthDay} onChange={event=>setField('monthDay',event.target.value)}/>
+            </FormField>}
+            {hasCombined&&<FormField label="Отметка «день/ночь»"><Select value={draft.combinedShift}
+              onChange={event=>changeDraft(current=>({...current,combinedShift:event.target.value as Draft['combinedShift'],confirmMarks:false}))}>
+              <option value="">Требует уточнения</option>
+              <option value="day">Дневная смена</option>
+              <option value="night">Ночная смена</option>
+              <option value="both">Обе смены</option>
+            </Select></FormField>}
+            <FormField label="Крайний срок через, календарных дней"
+              hint={draft.nightTimes.some(Boolean)?'Для работы через полночь укажите срок со следующего дня.':undefined}>
+              <Input type="number" min={1} max={31}
+              value={draft.deadlineDays} disabled={draft.confirmDeadline} onChange={event=>setField('deadlineDays',event.target.value)}/></FormField>
+          </div>
+          <p className="text-xs text-muted">Каждое выбранное время начала создаёт отдельное выполнение для подтверждённой отметки.</p>
+          <PreparationNightAfterMidnight key={'night:'+sheetName} values={draft.nightAfterMidnightTimes}
+            onChange={times=>setStarts('nightAfterMidnightTimes',times)}/>
+          <PreparationQuantities key={'quantity:'+sheetName} sections={activeSheet.sections} rules={draft.quantityRules} onChange={changeQuantityRule}/>
+          <label className="workbook-preparation__check"><input type="checkbox" checked={draft.confirmMarks}
+            onChange={event=>setField('confirmMarks',event.target.checked)}/>
+            {explicitRules?'Подтверждаю выбранные правила обработки отметок и количеств':'Одна поддерживаемая отметка означает одно выполнение'}</label>
+          <label className="workbook-preparation__check"><input type="checkbox" checked={draft.confirmDeadline}
+            onChange={event=>changeDraft(current=>({...current,confirmDeadline:event.target.checked,
+              deadlineDays:event.target.checked?'':current.deadlineDays}))}/>Крайний срок совпадает с датой работы</label>
+          {suggested&&<Button variant="secondary" size="sm" onClick={applySuggestion}>Заполнить по совместимой схеме</Button>}
+          {data.source_sheets.length>1&&<div>
+            <Button variant="secondary" size="sm" onClick={()=>{
+              const {year:sharedYear,month,monthDay,regularTimes,dayTimes,nightTimes,nightAfterMidnightTimes,
+                combinedShift,confirmMarks,confirmDeadline,deadlineDays}=draft;
+              setDrafts(current=>Object.fromEntries(data.source_sheets.map(name=>[name,{
+                ...bySheet(current,name)??initialDraft(null,year),year:sharedYear,month,monthDay,regularTimes,dayTimes,nightTimes,nightAfterMidnightTimes,
+                combinedShift,confirmMarks:name===sheetName&&confirmMarks,confirmDeadline:name===sheetName&&confirmDeadline,deadlineDays,
+              }])));
+              invalidatePreview();
+              setNotice(`Календарные правила скопированы в черновики ${data.source_sheets.length} листов. Сохраните нужные листы после проверки.`);
+            }}>Скопировать календарные правила на все листы ({data.source_sheets.length})</Button>
+          </div>}
         </fieldset>
       </form>}
       {stage==='preview'&&response&&<>

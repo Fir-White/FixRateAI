@@ -36,6 +36,12 @@ beforeEach(()=>{
   vi.spyOn(plans,'create');vi.spyOn(publicationApi,'prepare');
 });
 
+it('shows the existing procurement destination to the chief engineer',async()=>{
+  mount('/planning?mode=catalog');
+  const navigation=await screen.findByRole('navigation',{name:'Навигация планирования'});
+  expect(within(navigation).getByRole('link',{name:'Закупки'})).toHaveAttribute('href','/procurement');
+});
+
 it('opens the shared obligations view from its URL and retains unsaved input across views',async()=>{
   const user=userEvent.setup();mount('/planning?mode=requirements&requirements_start=2027-01-01&requirements_end=2027-12-31');
   await screen.findByRole('heading',{name:'Что нужно обслужить в выбранном периоде'});

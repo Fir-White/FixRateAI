@@ -4,7 +4,7 @@ import { catalogImportsApi } from '@/shared/api/catalogImports';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
 import { todayAt,formatDate,formatDateTime,formatPersonHours } from '@/shared/lib/format';
 import { dateTimeFormatter } from '@/shared/lib/dateTimeFormatter';
-import { Button } from '@/shared/ui/Button';
+import { Button,buttonClassName } from '@/shared/ui/Button';
 import { FieldCaption,Input,Select,Textarea } from '@/shared/ui/Form';
 import { LoadingState,ErrorState } from '@/shared/ui/States';
 import { Callout } from '@/shared/ui/Callout';
@@ -21,6 +21,9 @@ import {ShiftBudgetSummaryView} from './ShiftBudgetSummary';
 import {policyForm,serializePolicyForm,type PolicyFormState} from './policyForm';
 import {usePlanningSave} from './usePlanningSave';
 import {useRetainedPlanningRead} from './useRetainedPlanningRead';
+import {Link} from 'react-router-dom';
+import {useSession} from '@/shared/session/SessionContext';
+import {canOpenSection} from '@/shared/lib/roles';
 const OptimizationPanel=lazy(()=>import('./OptimizationPanel'));
 const PublicationPanel=lazy(()=>import('./PublicationPanel'));
 const UndoPlanPanel=lazy(()=>import('./UndoPlanPanel'));
@@ -128,12 +131,7 @@ export function SavedPlan({record,timezone,mayEdit:editAllowed,mayEditLatest,may
   </>;
   const optimization=<Suspense fallback={<LoadingState/>}><OptimizationPanel simple={!!workspace} record={record} timezone={timezone} mayEdit={mayEdit} onSaved={onSaved}/>{workspace&&<div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('work')}>← Состав работ</Button><Button onClick={()=>workspace.selectPlanView('load')}>Проверить нагрузку →</Button></div>}</Suspense>;
   const publication=<Suspense fallback={<LoadingState/>}><PublicationPanel record={record} timezone={timezone} mayEdit={mayEdit} mayApprove={mayApprove}/></Suspense>;
-  const load=<Suspense fallback={<LoadingState/>}><PlanLoadPanel record={record} timezone={timezone} month={workspace?.loadMonth} onMonth={workspace?.selectLoadMonth}/>{workspace&&<>
-    <details className="rounded-lg border border-line p-3">
-      <summary className="font-semibold">Материалы, закупки и бюджет</summary>
-      <p className="mt-2 text-sm text-muted">Для закупочной заявки используется выбранная версия графика с объектами, оборудованием и плановыми датами. Для расчёта количества и стоимости понадобятся нормы расхода, остатки, сроки поставки и цены.</p>
-      <p className="mt-2 text-sm">Расчёт закупок для версии графика пока недоступен.</p>
-    </details>
+  const load=<Suspense fallback={<LoadingState/>}><PlanLoadPanel record={record} timezone={timezone} month={workspace?.loadMonth} onMonth={workspace?.selectLoadMonth}/><PlanProcurementLink record={record}/>{workspace&&<>
     <div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('schedule')}>← Даты и бригады</Button>{releaseAvailable&&<Button onClick={()=>workspace.selectPlanView('publish')}>К утверждению и выпуску →</Button>}</div>
   </>}</Suspense>;
   return <section className="space-y-5" aria-label="Сохранённая версия плана"><header className="journey-panel-heading"><h3 className="font-semibold">{record.title} · версия {record.revision}</h3><p className="text-sm">{formatDate(record.starts_on)} — {formatDate(record.ends_on)} · {record.author_name} · Работ: {record.occurrence_count} · {formatPersonHours(record.total_person_hours)} чел.-ч</p></header>
@@ -149,6 +147,17 @@ export function SavedPlan({record,timezone,mayEdit:editAllowed,mayEditLatest,may
     {mayEdit&&record.revision>1&&record.change_kind!=='undo'&&<><Button variant="ghost" aria-expanded={undoOpen} onClick={()=>{setUndoOpen(v=>!v);setUndoVisited(true);}}>Отменить последнее своё изменение</Button>{undoVisited&&<div hidden={!undoOpen} inert={!undoOpen}><Suspense fallback={<LoadingState/>}><UndoPlanPanel record={record} onSaved={onSaved}/></Suspense></div>}</>}
     <Button variant="ghost" aria-expanded={history} onClick={()=>setHistory(v=>!v)}>История версий плана</Button>{history&&<PlanVersions id={record.draft_id} onPick={onPickVersion}/>}
     <Drawer open={root!==null} onClose={()=>setRoot(null)} title="Работа и сегменты плана">{root&&<RootSegments id={record.draft_id} revision={record.revision} rootId={root} timezone={timezone} mayEdit={mayEdit} onSaved={onSaved}/>}</Drawer>
+  </section>;
+}
+
+function PlanProcurementLink({record}:{record:DraftRecord}) {
+  const {profile}=useSession();
+  if(!canOpenSection(profile?.role,'procurement'))return null;
+  const target='/procurement?'+new URLSearchParams({section:'demand',draft:record.draft_id,plan_revision:String(record.revision)});
+  return <section className="space-y-2 rounded-lg border border-line p-3" aria-label="Потребность выбранной версии">
+    <h4 className="font-semibold">Материалы и закупочная потребность</h4>
+    <p className="text-sm text-muted">Ведомость относится только к этой версии плана. Отсутствие ведомости не означает нулевую потребность; неизвестные нормы расхода и цены нужно уточнить отдельно.</p>
+    <Link to={target} className={buttonClassName('secondary')}>Открыть потребность по этой версии</Link>
   </section>;
 }
 

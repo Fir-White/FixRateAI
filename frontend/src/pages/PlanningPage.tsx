@@ -44,7 +44,7 @@ export function PlanningPage() {
   const listSearch=listParams.toString();
   const listPath='/planning'+(listSearch?'?'+listSearch:'');
   const calendar=canOpenSection(profile?.role,'calendar');
-  const mayReadProcurement=profile?.role==='director';
+  const mayReadProcurement=canOpenSection(profile?.role,'procurement');
   const activeMode=uploadPage?'workbooks':mode==='requirements'?'requirements':mode==='orders'&&mayEditOrders?'orders':
     mode==='catalog'||(!mode&&(params.has('catalog')||params.has('draft')))||profile?.role==='admin'?'catalog':mayReadWorkbooks?'workbooks':'home';
   const [visited,setVisited]=useState(()=>new Set([activeMode]));
