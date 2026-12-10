@@ -14,6 +14,7 @@ import {DemandEditor} from './DemandEditor';
 import {DemandPager,DemandSources} from './DemandSources';
 import {editDemandForm,newDemandForm} from './procurementForm';
 import {useDemandDraft} from './useDemandDraft';
+import {ReminderPanel} from './ReminderPanel';
 import './demand-workspace.css';
 
 const money=(value:string)=>`${value.replace('.',',')} ₽`;
@@ -136,6 +137,8 @@ function SelectedSheet({scope,draftId,planRevision,mayWrite}:{scope:string;draft
       </li>)}</ul><DemandPager label="Страницы истории потребности" offset={historyOffset} total={history.data.total}
         onPage={page=>updateParams({history_offset:String(page)})}/></>}
     </section>}
+    {sheet.data&&<ReminderPanel scope={scope} mayWrite={mayWrite} sheetId={sheet.data.sheet.sheet_id}
+      sheetLabel={`${metadata.data?.record.title??'Выбранный план'} · версия ${planRevision}`}/>}
     {mayWrite&&<><hr className="border-line"/>{warning&&<Callout tone="danger">{warning}</Callout>}
       <Button variant="secondary" disabled={!!value.attempt} onClick={()=>select('new')}>Новая потребность</Button>
       {replacement&&<Callout>В форме есть ввод. Он будет заменён выбранной позицией.

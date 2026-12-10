@@ -290,6 +290,8 @@ def main():
                 browser_env["FIXRATE_CUSTOMER_XLSX_TEST_DB"] = url
             if args.common_planning_publish:
                 browser_env.update(FIXRATE_COMMON_PLANNING_TEST_DB=url, FIXRATE_COMMON_PLANNING_TEST_PYTHON=sys.executable)
+            if args.procurement_ui:
+                browser_env.update(FIXRATE_REMINDER_TEST_DB=url,FIXRATE_REMINDER_TEST_PYTHON=sys.executable)
             try:
                 run("browser_e2e", command, browser_env, ROOT / "frontend")
             finally:

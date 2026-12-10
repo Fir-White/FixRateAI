@@ -19,6 +19,16 @@ beforeEach(() => { role = "engineer"; api.mockReset(); api.mockResolvedValue(mes
 afterEach(() => { vi.useRealTimers(); });
 
 describe("notifications", () => {
+  it('opens only a scoped internal reminder target, never arbitrary navigation',async()=>{
+    role='chief_engineer';
+    api.mockResolvedValue([
+      {id:'a',message:'Проверьте потребность',createdAt:'2026-11-05T12:00:00Z',readAt:null,navigateTo:'/procurement?section=demand&draft=22222222-2222-4222-8222-222222222222&plan_revision=1'},
+      {id:'b',message:'Поддельная ссылка',createdAt:'2026-11-05T12:00:00Z',readAt:null,navigateTo:'https://example.test'},
+    ]);
+    setup();await userEvent.click(await screen.findByRole('button',{name:'Уведомления, непрочитанных: 2'}));
+    expect(screen.getAllByRole('link',{name:/Открыть источник/})).toHaveLength(1);
+    expect(screen.getByRole('link',{name:/Открыть источник/})).toHaveAttribute('href',expect.stringContaining('/procurement?section=demand'));
+  });
   it("prepares the hidden portal during idle time without exposing its controls", async () => {
     setup();
     await screen.findByRole("button",{name:"Уведомления, непрочитанных: 2"});

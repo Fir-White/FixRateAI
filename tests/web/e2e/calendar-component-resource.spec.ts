@@ -27,6 +27,11 @@ for(const width of [1440,390])test(`calendar component resource ${width}px`,asyn
   }});
   expect(installed.status()).toBe(201);
   const original=await installed.json(),path=`/api/v1/maintenance/registry/components/${original.component_id}`;
+  const sibling=await context.request.post(components,{headers,data:{
+    position_code:'TESTONLY sibling position',name:'TESTONLY sibling motor',installed_on:day(-2),
+    usage_unit:'hour',initial_usage:'100',resource_limit:null,resource_basis:null,
+  }});
+  expect(sibling.status()).toBe(201);
   const commands:unknown[]=[],errors:string[]=[],badResponses:string[]=[],consoleErrors:{url:string;text:string}[]=[];
   let lost:Request|null=null,allowed408=0;
   page.on('pageerror',error=>errors.push(error.message));
@@ -73,7 +78,15 @@ for(const width of [1440,390])test(`calendar component resource ${width}px`,asyn
   if(width===1440){
     await expect(card.getByRole('alert')).toContainText('TESTONLY calendar lost after commit');
     await expect(card.getByLabel('Учёт ресурса')).toBeDisabled();
+    // Saving B refreshes A to its already committed r2. A must retain its r1
+    // uncertain command rather than remount or silently rebase its input.
+    const other=panel.locator('.ui-card').filter({has:page.getByRole('heading',{name:'TESTONLY sibling motor',exact:true})});
+    await other.getByRole('button',{name:'Внести наработку',exact:true}).click();
+    await other.getByLabel('Суммарная наработка',{exact:true}).fill('101');
+    await other.getByLabel('Примечание к показанию',{exact:true}).fill('TESTONLY sibling refresh');
+    await other.getByRole('button',{name:'Сохранить показание',exact:true}).click();
     const retry=card.getByRole('button',{name:'Повторить сохранение ресурса',exact:true});
+    await expect(retry).toBeEnabled();
     await retry.scrollIntoViewIfNeeded();
     await page.screenshot({path:info.outputPath('calendar-resource-1440-retry.png'),animations:'disabled'});
     await retry.click();
@@ -82,7 +95,7 @@ for(const width of [1440,390])test(`calendar component resource ${width}px`,asyn
   await expect(card.locator('time')).toHaveAttribute('datetime','2026-07-15');
   expect(commands).toHaveLength(width===1440?2:1);
   if(width===1440)expect(commands[1]).toEqual(commands[0]);
-  const current=(await (await context.request.get(components)).json())[0];
+   const current=(await (await context.request.get(components)).json()).find((row:{component_id:string})=>row.component_id===original.component_id);
   expect(current.revision).toBe(2);
   expect(current.calendar_resource).toEqual({format_version:1,unit:'month',count:6,anchor_on:'2026-01-15',month_end_rule:'clip'});
   expect(current.resource_limit).toBeNull();expect(current.remaining_usage).toBeNull();

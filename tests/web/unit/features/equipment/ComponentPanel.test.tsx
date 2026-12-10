@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { fireEvent,render, screen,waitFor } from '@testing-library/react';
+import { act,fireEvent,render, screen,waitFor,within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ComponentPanel } from '@/features/equipment/ComponentPanel';
 import { registryApi } from '@/shared/api/registry';
@@ -95,4 +95,73 @@ it('keeps an unknown anchor and freezes the exact calendar command after an unce
   const calls=vi.mocked(registryApi.updateComponent).mock.calls;
   expect(calls[1]).toEqual(calls[0]);
   expect(calls[0][1]).toHaveProperty('calendar_resource.anchor_on',null);
+});
+
+it('preserves exact uncertain resource A through sibling B save, loading and the committed A revision',async()=>{
+  const sibling={...part,component_id:'part-2',position_code:'motor',name:'Двигатель'};
+  let resolve!: (rows:InstalledComponent[])=>void;
+  const refreshed=new Promise<InstalledComponent[]>(done=>{resolve=done;});
+  vi.spyOn(registryApi,'components').mockResolvedValueOnce([part,sibling]).mockReturnValueOnce(refreshed);
+  vi.spyOn(registryApi,'updateComponent').mockRejectedValueOnce(new ApiError(408,'TESTONLY lost A')).mockResolvedValue({...part,revision:2});
+  vi.spyOn(registryApi,'reading').mockResolvedValue(sibling);
+  const user=userEvent.setup();render(<ComponentPanel equipmentId={part.equipment_id}/>);
+  await user.click((await screen.findAllByRole('button',{name:'Параметры ресурса'}))[0]);
+  fireEvent.change(screen.getByLabelText('Уточнённый норматив ресурса'),{target:{value:'4700'}});
+  await user.click(screen.getByRole('button',{name:'Сохранить ресурс'}));
+  await screen.findByRole('button',{name:'Повторить сохранение ресурса'});
+  const original=structuredClone(vi.mocked(registryApi.updateComponent).mock.calls[0]);
+  await user.click(screen.getAllByRole('button',{name:'Внести наработку'})[1]);
+  fireEvent.change(screen.getByLabelText('Примечание к показанию'),{target:{value:'TESTONLY reading B'}});
+  await user.click(screen.getByRole('button',{name:'Сохранить показание'}));
+  await waitFor(()=>expect(registryApi.components).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('button',{name:'Повторить сохранение ресурса'})).toBeInTheDocument();
+  await act(async()=>resolve([{...part,revision:2,resource_limit:'4700.000'},sibling]));
+  await user.click(await screen.findByRole('button',{name:'Повторить сохранение ресурса'}));
+  await waitFor(()=>expect(registryApi.updateComponent).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(registryApi.updateComponent).mock.calls[1]).toEqual(original);
+  expect(original[1].expected_revision).toBe(1);
+});
+it('does not silently rebase raw resource A onto a concurrently changed revision after B refresh',async()=>{
+  const sibling={...part,component_id:'part-2',position_code:'motor',name:'Двигатель'};
+  vi.spyOn(registryApi,'components').mockResolvedValueOnce([part,sibling])
+    .mockResolvedValue([{...part,revision:2,resource_limit:'4800.000'},sibling]);
+  vi.spyOn(registryApi,'updateComponent').mockRejectedValue(new ApiError(409,'REVISION_CONFLICT'));
+  vi.spyOn(registryApi,'reading').mockResolvedValue(sibling);
+  const user=userEvent.setup();render(<ComponentPanel equipmentId={part.equipment_id}/>);
+  await user.click((await screen.findAllByRole('button',{name:'Параметры ресурса'}))[0]);
+  fireEvent.change(screen.getByLabelText('Уточнённый норматив ресурса'),{target:{value:'4700'}});
+  await user.click(screen.getAllByRole('button',{name:'Внести наработку'})[1]);
+  fireEvent.change(screen.getByLabelText('Примечание к показанию'),{target:{value:'TESTONLY B'}});
+  await user.click(screen.getByRole('button',{name:'Сохранить показание'}));
+  await waitFor(()=>expect(registryApi.components).toHaveBeenCalledTimes(2));
+  await user.click(screen.getByRole('button',{name:'Сохранить ресурс'}));
+  await waitFor(()=>expect(registryApi.updateComponent).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(registryApi.updateComponent).mock.calls[0][1].expected_revision).toBe(1);
+  expect(screen.getByLabelText('Уточнённый норматив ресурса')).toHaveValue(4700);
+});
+it.each(['reading','replacement'] as const)('also pins the base revision of an opened %s form through sibling refresh',async(kind)=>{
+  const sibling={...part,component_id:'part-2',position_code:'motor',name:'Двигатель'};
+  vi.spyOn(registryApi,'components').mockResolvedValueOnce([part,sibling]).mockResolvedValue([{...part,revision:2},sibling]);
+  vi.spyOn(registryApi,'reading').mockImplementation(async identity=>{
+    if(identity===part.component_id)throw new ApiError(409,'REVISION_CONFLICT');
+    return sibling;
+  });
+  vi.spyOn(registryApi,'replace').mockRejectedValue(new ApiError(409,'REVISION_CONFLICT'));
+  const user=userEvent.setup();render(<ComponentPanel equipmentId={part.equipment_id}/>);
+  const a=within((await screen.findByRole('heading',{name:'Фильтр'})).closest('.ui-card') as HTMLElement);
+  const b=within(screen.getByRole('heading',{name:'Двигатель'}).closest('.ui-card') as HTMLElement);
+  await user.click(a.getByRole('button',{name:kind==='reading'?'Внести наработку':'Заменить деталь'}));
+  if(kind==='reading')fireEvent.change(a.getByLabelText('Примечание к показанию'),{target:{value:'TESTONLY A'}});
+  else {
+    fireEvent.change(a.getByLabelText('Причина замены'),{target:{value:'TESTONLY replace A'}});
+    fireEvent.change(a.getByLabelText('Наработка при установке'),{target:{value:'0'}});
+  }
+  await user.click(b.getByRole('button',{name:'Внести наработку'}));
+  fireEvent.change(b.getByLabelText('Примечание к показанию'),{target:{value:'TESTONLY B'}});
+  await user.click(b.getByRole('button',{name:'Сохранить показание'}));
+  await waitFor(()=>expect(registryApi.components).toHaveBeenCalledTimes(2));
+  await user.click(a.getByRole('button',{name:kind==='reading'?'Сохранить показание':'Сохранить деталь'}));
+  await a.findByRole('alert');
+  if(kind==='reading')expect(vi.mocked(registryApi.reading).mock.calls.find(call=>call[0]===part.component_id)?.[1].expected_revision).toBe(1);
+  else expect(vi.mocked(registryApi.replace).mock.calls[0][1].expected_revision).toBe(1);
 });

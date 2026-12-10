@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import {expect,test,type Request} from '@playwright/test';
 
 // Browser plugin not available. Production Playwright uses disposable local PG.
@@ -157,6 +158,105 @@ for(const width of [1440,768,390,320])test(`confirmed demand quantities prices l
     expect(message.text).toMatch(/^Failed to load resource: the server responded with a status of (404|408) /);
   }
   expect(consoleErrors).toHaveLength(width===1440?2:1);
+  const reminderDetails=panel.locator('details').filter({has:page.locator('summary',{hasText:'Напоминания по ведомости'})});
+  const openReminder=async()=>{
+    if(!await reminderDetails.evaluate(node=>node.hasAttribute('open')))await reminderDetails.locator('summary').click();
+  };
+  await openReminder();
+  await reminderDetails.getByRole('checkbox',{name:'Включить напоминания',exact:true}).check();
+  await reminderDetails.getByLabel('Получатель напоминаний',{exact:true}).selectOption(auth.profile.userId);
+  await reminderDetails.getByRole('button',{name:'Выбрать эту ведомость',exact:true}).click();
+  await reminderDetails.getByRole('checkbox',{name:'Подтверждаю настройку и получателя напоминаний',exact:true}).check();
+  const settingsPath=prefix+'/procurement/reminder-settings',settingsCommands:unknown[]=[];
+  page.on('request',request=>{if(new URL(request.url()).pathname===settingsPath&&request.method()==='PUT')settingsCommands.push(request.postDataJSON());});
+  let settingsLost:Request|null=null;
+  if(width===1440)await page.route(`**${settingsPath}`,async route=>{
+    const result=await route.fetch();expect(result.ok()).toBe(true);
+    settingsLost=route.request();
+    await route.fulfill({status:408,contentType:'application/json',body:JSON.stringify({detail:'TESTONLY reminder lost after commit'})});
+  },{times:1});
+  await reminderDetails.getByRole('button',{name:'Сохранить настройку напоминаний',exact:true}).click();
+  if(width===1440) {
+    await expect(reminderDetails.getByRole('alert')).toContainText('TESTONLY reminder lost after commit');
+    await page.reload();await openReminder();
+    await reminderDetails.getByRole('button',{name:'Повторить ту же настройку',exact:true}).click();
+    expect(settingsCommands).toHaveLength(2);expect(settingsCommands[1]).toEqual(settingsCommands[0]);
+  }
+  await expect(reminderDetails.getByRole('status',{name:'Настройка напоминаний сохранена'})).toBeVisible();
+  await expect(reminderDetails).toContainText('Напоминания включены');
+  const dispatch=(now:string)=>{
+    const python=process.env.FIXRATE_REMINDER_TEST_PYTHON;
+    expect(python).toBeTruthy();expect(process.env.FIXRATE_REMINDER_TEST_DB).toBeTruthy();
+    return JSON.parse(execFileSync(python!,['-B','-X','utf8','-m','tests.fixtures.configured_reminder_e2e',now],
+      {cwd:'..',env:process.env,encoding:'utf8'}));
+  };
+  expect(dispatch(`${scenario.year}-02-01T08:00:00+00:00`).delivered).toBe(1);
+  expect(dispatch(`${scenario.year}-02-01T08:00:00+00:00`).delivered).toBe(0);
+  await page.reload();
+  const bell=page.getByRole('button',{name:/^Уведомления, непрочитанных: /});
+  await bell.click();
+  const inbox=page.getByRole('dialog',{name:'Уведомления'});
+  const sourceLink=inbox.locator(`a[href="/procurement?section=demand&draft=${record.draft_id}&plan_revision=1"]`);
+  await expect(sourceLink).toHaveCount(1);
+  await expect(sourceLink).toHaveAttribute('href',`/procurement?section=demand&draft=${record.draft_id}&plan_revision=1`);
+  await sourceLink.click();
+  await expect(page).toHaveURL(new RegExp(`draft=${record.draft_id}.*plan_revision=1`));
+  await expect(summary).toContainText('500,00 ₽');
+  await openReminder();
+  await reminderDetails.scrollIntoViewIfNeeded();
+  await page.screenshot({path:info.outputPath(`demand-${width}-reminders.png`),animations:'disabled'});
+  // Reminder settings do not mutate this sheet or create any orders.
+  const settingsSaved=await context.request.get(settingsPath);
+  expect((await settingsSaved.json()).settings.revision).toBe((settingsCommands[0] as {expected_revision:number}).expected_revision+1);
+  // The injected settings 408 is the only extra permitted browser error.
+  if(width===1440) {
+    const injected=badResponses.findIndex(value=>value===`408 ${settingsPath}`);
+    expect(injected).toBeGreaterThanOrEqual(0);badResponses.splice(injected,1);
+    const consoleIndex=consoleErrors.findIndex(value=>new URL(value.url).pathname===settingsPath&&value.text.includes('408'));
+    expect(consoleIndex).toBeGreaterThanOrEqual(0);consoleErrors.splice(consoleIndex,1);
+    expect(settingsLost).not.toBeNull();
+  }
+  const componentPath=`${prefix}/registry/components/${components[0].component_id}`;
+  const policy=await context.request.patch(componentPath,{headers,data:{expected_revision:1,
+    name:`TESTONLY component ${width}-1`,part_number:null,serial_number:null,resource_limit:null,
+    resource_basis:'TESTONLY explicit calendar reminder basis',idempotency_key:randomUUID(),
+    calendar_resource:{format_version:1,unit:'month',count:6,anchor_on:`${scenario.year}-08-31`,month_end_rule:'clip'},
+  }});
+  expect(policy.ok(),await policy.text()).toBe(true);
+  await page.goto(`/equipment/${assetId}?view=components`);
+  const resource=page.locator('.ui-card').filter({has:page.getByRole('heading',{name:`TESTONLY component ${width}-1`,exact:true})});
+  await resource.getByRole('button',{name:'Напоминание о замене',exact:true}).click();
+  const componentReminder=resource.locator('details').filter({has:page.locator('summary',{hasText:'Напоминания о календарной замене'})});
+  await componentReminder.locator('summary').click();
+  await expect(componentReminder).toContainText('Дата напоминания неизвестна');
+  await expect(componentReminder.getByLabel('Опережение, календарных месяцев')).toHaveValue('');
+  await expect(componentReminder.getByLabel('День месяца напоминания')).toHaveValue('');
+  await componentReminder.getByLabel('Включить напоминания',{exact:true}).check();
+  await componentReminder.getByLabel('Получатель напоминаний',{exact:true}).selectOption(auth.profile.userId);
+  await componentReminder.getByLabel('Опережение, календарных месяцев',{exact:true}).fill('1');
+  await componentReminder.getByLabel('День месяца напоминания',{exact:true}).fill('31');
+  await componentReminder.getByLabel('Конец месяца для напоминания',{exact:true}).selectOption('clip');
+  await componentReminder.getByLabel('Подтверждаю настройку и получателя напоминаний',{exact:true}).check();
+  await componentReminder.getByRole('button',{name:'Сохранить настройку напоминаний',exact:true}).click();
+  await expect(componentReminder.getByRole('status',{name:'Настройка напоминаний сохранена'})).toBeVisible();
+  const componentRead=await context.request.get(componentPath+'/reminder-settings');
+  const leapDay=new Date(Date.UTC(scenario.year+1,2,0)).getUTCDate();
+  expect((await componentRead.json()).estimate).toEqual({target_on:`${scenario.year+1}-02-${leapDay}`,
+    reminder_on:`${scenario.year+1}-01-31`,reason:null});
+  expect(dispatch(`${scenario.year+1}-01-31T08:00:00+00:00`).delivered).toBe(1);
+  expect(dispatch(`${scenario.year+1}-01-31T08:00:00+00:00`).delivered).toBe(0);
+  await page.reload();
+  await page.getByRole('button',{name:/^Уведомления, непрочитанных: /}).click();
+  // Procurement notice remains scoped to its version; select the component URL.
+  const exactComponentLink=page.getByRole('dialog',{name:'Уведомления'}).locator(`a[href="/equipment/${assetId}?view=components&component=${components[0].component_id}"]`);
+  await expect(exactComponentLink).toHaveCount(1);
+  await exactComponentLink.click();
+  await expect(page).toHaveURL(new RegExp(`view=components&component=${components[0].component_id}`));
+  await expect(resource.getByRole('heading',{name:`TESTONLY component ${width}-1`,exact:true})).toBeVisible();
+  await resource.scrollIntoViewIfNeeded();
+  await page.screenshot({path:info.outputPath(`demand-${width}-calendar-reminder.png`),animations:'disabled'});
+  await page.goto(`/procurement?section=demand&draft=${record.draft_id}&plan_revision=1&demand_view=groups`);
+  await expect(summary).toContainText('500,00 ₽');
   // Reuse existing legacy enrollment rights only in this synthetic fixture.
   // This does not grant director any mutation or add an admin bypass.
   expect(auth.profile.permissionProfile??'legacy').toBe('legacy');
@@ -185,6 +285,11 @@ for(const width of [1440,768,390,320])test(`confirmed demand quantities prices l
   const directorRead=await context.request.get(base);
   expect(directorRead.ok()).toBe(true);
   expect((await directorRead.json()).sheet.revision).toBe(5);
+  await openReminder();
+  await expect(reminderDetails).toContainText('Напоминания включены');
+  await expect(reminderDetails.getByRole('button',{name:'Сохранить настройку напоминаний'})).toHaveCount(0);
+  const settingsForbidden=await context.request.put(settingsPath,{headers:{'X-CSRF-Token':director.csrfToken},data:settingsCommands[0]});
+  expect(settingsForbidden.status()).toBe(403);
   await summary.scrollIntoViewIfNeeded();
   await page.screenshot({path:info.outputPath(`demand-${width}-director.png`),animations:'disabled'});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
