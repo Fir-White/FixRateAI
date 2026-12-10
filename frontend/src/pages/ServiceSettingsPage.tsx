@@ -24,6 +24,8 @@ import { Callout } from "@/shared/ui/Callout";
 import { LoadingState, ErrorState } from "@/shared/ui/States";
 import { InstructionWorkspace } from "@/features/instructions/InstructionWorkspace";
 import { OperationXlsxEdit } from "@/features/instructions/InstructionXlsxEdit";
+import type {PreparationSourceContext} from "@/shared/api/workbooks";
+import {sourceProposal,WorkbookPreparationSource} from "@/features/planning/WorkbookPreparationSource";
 
 export function ServiceSettingsPage() {
   return DEMO_MODE ? <ConnectionRequired title="Настройка обслуживания" description="Оборудование, регламенты и правила календаря." capabilities={["Создание оборудования и привязка операций", "Периодичность, нормативы и чек-листы", "Проверка исходных данных перед планированием"]}/> : <LiveServiceSettingsPage/>;
@@ -37,7 +39,7 @@ function LiveServiceSettingsPage() {
   const query=useApiQuery(readQueries.serviceIndex.load,[refresh],undefined,readQueries.serviceIndex.key);
   const mayEdit=hasPermission(profile,"edit_equipment");
   const mayConfigure=hasPermission(profile,"edit_service");
-  const mayPublish=profile?.permissionProfile!=="mvp"||hasPermission(profile,"approve_exception");
+  const mayPublish=hasPermission(profile,"approve_service");
   const today=todayAt(profile?.timezone??"Asia/Yekaterinburg");
 
   if(query.status==="loading") return <LoadingState label="Загрузка настроек обслуживания"/>;
@@ -97,6 +99,7 @@ function ServiceList({equipmentId,catalog,today,mayEdit,mayPublish}: {equipmentI
   const [params,setParams]=useSearchParams();
   const mayReadInstructions=profile?.role==="chief_engineer"||profile?.role==="engineer";
   const mayManageInstructions=hasPermission(profile,"manage_instructions");
+  const mayRevisePublished=profile?.permissionProfile!=="mvp"||mayPublish;
   const mayEditWorkbook=hasPermission(profile,"edit_source_workbook");
   const instructionOperation=params.get("instruction_operation");
   const xlsxBinding=params.get("operation_xlsx");
@@ -128,7 +131,7 @@ function ServiceList({equipmentId,catalog,today,mayEdit,mayPublish}: {equipmentI
   return <section aria-label="Правила обслуживания" className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-xl font-semibold">Правила обслуживания</h2>{mayEdit&&<Button variant="secondary" disabled={!!xlsxRule} onClick={()=>{setEditing(null);setNotice("");}}>Добавить обслуживание</Button>}</div>
     {notice&&<Callout tone="success">{notice}</Callout>}
     {!services.length&&<Callout>Для оборудования ещё не задано обслуживание. Добавьте операцию, длительность и периодичность.</Callout>}
-    <details className="fr-rule-section" open={editing===undefined||undefined}><summary><span>Регламенты оборудования · {services.length}</span><small>{editing===undefined ? "Выберите обслуживание для настройки" : "Другие правила доступны без закрытия редактора"}</small></summary><div className="space-y-3 pb-4">{services.map(item=><Card key={item.binding_id} className="space-y-2 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">{item.code} · {item.title}</h3><div className="flex flex-wrap gap-2">{mayReadInstructions&&item.operation_id&&<Button variant="secondary" disabled={!!xlsxRule} onClick={()=>openInstructions(item.operation_id!)}>Инструкции</Button>}{mayEditWorkbook&&item.binding_id&&item.pattern&&(mayPublish||!item.enabled)&&<Button variant="secondary" disabled={editing!==undefined||!!xlsxRule} onClick={()=>{setNotice("");openOperation(item.binding_id!,true);}}>Описание из XLSX</Button>}{mayEdit&&(mayPublish||!item.enabled)&&<Button variant="ghost" disabled={!!xlsxRule} onClick={()=>{setEditing(item);setNotice("");}}>Настроить</Button>}</div></div><p className="text-sm text-muted">Версия {item.rule_version} · {item.enabled ? "Действует" : "Отключено"} · {item.crew_size} чел. · {item.duration_minutes??"не задано"} мин.</p><p className="text-sm">{item.source_text}</p></Card>)}</div></details>
+    <details className="fr-rule-section" open={editing===undefined||undefined}><summary><span>Регламенты оборудования · {services.length}</span><small>{editing===undefined ? "Выберите обслуживание для настройки" : "Другие правила доступны без закрытия редактора"}</small></summary><div className="space-y-3 pb-4">{services.map(item=><Card key={item.binding_id} className="space-y-2 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">{item.code} · {item.title}</h3><div className="flex flex-wrap gap-2">{mayReadInstructions&&item.operation_id&&<Button variant="secondary" disabled={!!xlsxRule} onClick={()=>openInstructions(item.operation_id!)}>Инструкции</Button>}{mayEditWorkbook&&item.binding_id&&item.pattern&&(mayPublish||!item.enabled)&&<Button variant="secondary" disabled={editing!==undefined||!!xlsxRule} onClick={()=>{setNotice("");openOperation(item.binding_id!,true);}}>Описание из XLSX</Button>}{mayEdit&&(mayRevisePublished||!item.enabled)&&<Button variant="ghost" disabled={!!xlsxRule} onClick={()=>{setEditing(item);setNotice("");}}>Настроить</Button>}</div></div><p className="text-sm text-muted">Версия {item.rule_version} · {item.enabled ? "Действует" : "Отключено"} · {item.crew_size} чел. · {item.duration_minutes??"не задано"} мин.</p><p className="text-sm">{item.source_text}</p></Card>)}</div></details>
     {xlsxRule?.binding_id&&<section aria-label="Правка описания операции" className="space-y-2">
       <h3 className="text-lg font-semibold">{xlsxRule.title} · версия {xlsxRule.rule_version}</h3>
       <OperationXlsxEdit key={xlsxRule.binding_id} equipmentId={equipmentId} bindingId={xlsxRule.binding_id}
@@ -167,21 +170,25 @@ function ServiceList({equipmentId,catalog,today,mayEdit,mayPublish}: {equipmentI
 
 type PhotoMode = "legacy" | "none" | "minimums";
 type ChecklistDraft = ChecklistSetting & { draftPhotoMode?: PhotoMode };
-type ServiceDraft = Omit<ServiceConfiguration,"checklist"> & { checklist: ChecklistDraft[] };
+type ServiceDraft = Omit<ServiceConfiguration,"checklist"|"maintenance_type"> & { checklist: ChecklistDraft[];maintenance_type:ServiceConfiguration["maintenance_type"]|"" };
 
-export function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose,onSave}: {initial:ServiceConfiguration|null;today:string;catalog:ManagementCatalog;systemId:string;mayPublish:boolean;onClose:()=>void;onSave:(value:ServiceConfiguration)=>Promise<void>}) {
+export function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose,onSave,sourceContext}: {initial:ServiceConfiguration|null;today:string;catalog:ManagementCatalog;systemId:string;mayPublish:boolean;onClose:()=>void;onSave:(value:ServiceConfiguration)=>Promise<void>;sourceContext?:PreparationSourceContext}) {
+  const proposedKind=sourceProposal(sourceContext,'kind');
+  const sourceKind=proposedKind==="ТО1"||proposedKind==="ТО2"||proposedKind==="ТО3"?proposedKind:"";
   const [value,setValue]=useState<ServiceDraft>(initial ? {...initial,pattern:initial.pattern??patternDefaults(today),expected_revision:initial.revision} : {
-    code:"",title:"",instructions:"",maintenance_type:"ТО2",pattern:{...patternDefaults(today),quarter_policy:"rolling_months",annual_policy:"from_anchor",weekend_policy:"next_workday"},valid_from:today,valid_until:null,crew_size:1,norm_value:null,norm_unit:"unconfirmed",duration_minutes:null,qualification_ids:[],checklist:[newCheck()],allowed_lead_days:0,enabled:false,methodology_ref:"",measurement_requirements:[],required_acts:[],
+    code:"",title:sourceProposal(sourceContext,'operation'),instructions:"",maintenance_type:sourceContext?sourceKind:"ТО2",pattern:{...patternDefaults(today),quarter_policy:"rolling_months",annual_policy:"from_anchor",weekend_policy:"next_workday"},valid_from:today,valid_until:null,crew_size:1,norm_value:null,norm_unit:"unconfirmed",duration_minutes:null,qualification_ids:[],checklist:[newCheck()],allowed_lead_days:0,enabled:false,methodology_ref:"",measurement_requirements:[],required_acts:[],
   });
   const [busy,setBusy]=useState(false);const [error,setError]=useState("");
   const [errors,setErrors]=useState<FieldError[]>([]);const [dirty,setDirty]=useState(false);
   const formRef=useRef<HTMLFormElement>(null);
   const set=(part:Partial<ServiceDraft>)=>{setDirty(true);setValue(current=>({...current,...part}));};
   const periodSummary = `${value.basis==="after_accepted_completion" ? "От фактического выполнения принятой работы" : "Фиксированный календарь"} · ${value.pattern ? frequencyLabel[value.pattern.frequency] : "Правило не задано"} · с ${formatDate(value.pattern?.anchor_date??null)}`;
-  return <section className="fr-settings-workspace" aria-label="Редактор обслуживания"><h3 className="text-xl font-semibold">{initial ? "Изменить обслуживание" : "Новое обслуживание"}</h3><p className="mt-2 text-sm text-muted">{value.code} · {value.title}</p><form ref={formRef} noValidate className="mt-4" onSubmit={async event=>{
+  return <section className="fr-settings-workspace" aria-label="Редактор обслуживания"><h3 className="text-xl font-semibold">{initial ? "Изменить обслуживание" : "Новое обслуживание"}</h3><p className="mt-2 text-sm text-muted">{value.code} · {value.title}</p>{sourceContext&&<WorkbookPreparationSource source={sourceContext}/>}<form ref={formRef} noValidate className="mt-4" onSubmit={async event=>{
     event.preventDefault();if(busy)return;
     const invalid=sectionErrors(event.currentTarget);setErrors(invalid);
     if(invalid.length){revealField(invalid[0].field);return;}
+    const maintenanceType=value.maintenance_type;
+    if(!maintenanceType){setError("Укажите подтверждённый вид ТО.");return;}
     if(value.pattern?.frequency==="dates"&&!value.pattern.dates.length){setError("Добавьте даты обслуживания.");const input=event.currentTarget.querySelector<HTMLElement>('[aria-label="Даты обслуживания: новая дата"]');if(input)revealField(input);return;}
      const checklist=value.checklist.map(({draftPhotoMode, ...row})=>{
        const policy=row.photo_policy;
@@ -190,7 +197,7 @@ export function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose
          ...(policy.view_note?.trim()?{view_note:policy.view_note.trim()}:{}),
        }} : row;
      });
-     setBusy(true);setError("");try{await onSave({...value,checklist});}catch(failure){setError(failure instanceof Error?failure.message:"Ошибка сохранения");}finally{setBusy(false);}
+     setBusy(true);setError("");try{await onSave({...value,maintenance_type:maintenanceType,checklist});}catch(failure){setError(failure instanceof Error?failure.message:"Ошибка сохранения");}finally{setBusy(false);}
   }}><FormErrors errors={errors}/><fieldset disabled={busy} className="fr-settings-grid"><div className="fr-settings-main">
     {initial&&<Callout>Изменение создаёт новую версию с выбранной даты. Сохранённые задания и история сохраняются; конфликтующие будущие задания нужно сначала отменить.</Callout>}
     <RuleSection title="Основное" summary={value.title||"Операция, название и период действия"} open errors={errors}>
@@ -201,7 +208,7 @@ export function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose
     <div className="grid gap-4 sm:grid-cols-2">
       <label className="space-y-1 text-sm"><FieldCaption>Код операции</FieldCaption><Input aria-label="Код операции" required readOnly={!!initial||!!value.operation_id} value={value.code} onChange={e=>set({code:e.target.value})}/></label>
       <label className="space-y-1 text-sm"><FieldCaption>Название обслуживания</FieldCaption><Input aria-label="Название обслуживания" required value={value.title} onChange={e=>set({title:e.target.value})}/></label>
-      <label className="space-y-1 text-sm"><FieldCaption>Вид ТО</FieldCaption><Select aria-label="Вид ТО" value={value.maintenance_type} onChange={e=>set({maintenance_type:e.target.value as "ТО1"|"ТО2"|"ТО3"})}><option>ТО1</option><option>ТО2</option><option>ТО3</option></Select></label>
+      <label className="space-y-1 text-sm"><FieldCaption>Вид ТО</FieldCaption><Select aria-label="Вид ТО" required value={value.maintenance_type} onChange={e=>set({maintenance_type:e.target.value as "ТО1"|"ТО2"|"ТО3"})}><option value="">Выберите вид ТО</option><option>ТО1</option><option>ТО2</option><option>ТО3</option></Select></label>
       <label className="space-y-1 text-sm"><FieldCaption>Действует с</FieldCaption><Input aria-label="Действует с" type="date" required value={value.valid_from} onChange={e=>set({valid_from:e.target.value})}/></label>
       <label className="space-y-1 text-sm"><FieldCaption>Действует по</FieldCaption><Input aria-label="Действует по" type="date" value={value.valid_until??""} onChange={e=>set({valid_until:e.target.value||null})}/></label>
     </div></RuleSection>
@@ -235,9 +242,9 @@ export function ServiceEditor({initial,today,catalog,systemId,mayPublish,onClose
     <RuleSection title="Допуски работников" summary={`Выбрано: ${value.qualification_ids.length}`} errors={errors}>
     <fieldset className="space-y-2"><legend className="text-sm">Обязательные допуски каждого работника</legend>{catalog.skills.map(skill=><label key={skill.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={value.qualification_ids.includes(skill.id)} onChange={e=>set({qualification_ids:e.target.checked?[...value.qualification_ids,skill.id]:value.qualification_ids.filter(id=>id!==skill.id)})}/>{skill.name}</label>)}</fieldset>
     </RuleSection></div><aside className="fr-settings-rail" aria-label="Резюме правила"><h4 className="text-lg font-semibold">Резюме правила</h4><p>{periodSummary}</p><dl><div><dt>Норма труда</dt><dd>{value.norm_value??"Не задана"} {unitLabel(value.norm_unit)}</dd></div><div><dt>Длительность и состав</dt><dd>{value.duration_minutes??"Не задана"} мин. · {value.crew_size} чел.</dd></div><div><dt>Требования</dt><dd>{value.checklist.length} пунктов · {value.qualification_ids.length} допусков</dd></div></dl><p className="text-sm text-muted">{dirty ? "Изменения не сохранены" : initial ? "Сохранённая версия регламента" : "Новое правило ещё не сохранено"}</p>
-     {mayPublish?<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={value.enabled} onChange={e=>set({enabled:e.target.checked})}/>Утвердить и опубликовать (главный инженер)</label>:<p className="text-sm text-muted">Сохраняется черновик. Публикация требует отдельного согласования.</p>}
+     {mayPublish?<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={value.enabled} onChange={e=>set({enabled:e.target.checked})}/>Утвердить и опубликовать (главный инженер)</label>:<><p className="text-sm text-muted">Сохраняется черновик. Публикация требует отдельного согласования.</p>{initial?.enabled&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!value.enabled} onChange={e=>set({enabled:!e.target.checked})}/>Сохранить новую редакцию как черновик</label>}</>}
     {error&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}
-    <div className="fr-settings-actions"><Button type="submit" disabled={busy}>{busy?"Сохранение…":"Сохранить обслуживание"}</Button><Button variant="ghost" type="button" disabled={busy} onClick={onClose}>Закрыть редактор</Button></div>
+    <div className="fr-settings-actions"><Button type="submit" disabled={busy||(!mayPublish&&value.enabled)}>{busy?"Сохранение…":"Сохранить обслуживание"}</Button><Button variant="ghost" type="button" disabled={busy} onClick={onClose}>Закрыть редактор</Button></div>
   </aside></fieldset></form></section>;
 }
 

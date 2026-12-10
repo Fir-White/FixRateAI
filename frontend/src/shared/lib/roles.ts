@@ -27,6 +27,7 @@ const legacyPermissions = {
   edit_plan: ["chief_engineer","dispatcher","admin"],
   edit_equipment: ["chief_engineer","admin"],
   edit_service: ["chief_engineer","admin"],
+  approve_service: ["chief_engineer"],
   manage_instructions: ["chief_engineer"],
   prepare_catalog: ["chief_engineer","admin"],
   edit_source_workbook: ["chief_engineer"],

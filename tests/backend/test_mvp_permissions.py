@@ -114,8 +114,9 @@ def test_mvp_overdue_acceptance_requires_a_separate_grant_and_audits_actual_revi
         assert conn.scalar(text("SELECT count(*) FROM acceptance_reviews WHERE work_order_id=:task"), params) == 1
 
 
-def test_mvp_cannot_replace_published_regulation_with_a_draft(managed, monkeypatch):
-    engine, _, admin, _, ids = managed
+def test_mvp_non_approvers_cannot_replace_published_regulation_with_a_draft(managed, monkeypatch):
+    engine, _, admin, login_user, ids = managed
+    _, address = join(managed, 'engineer')
     eq = equipment(admin, ids)
     url = f"{API}/equipment/{eq['equipment_id']}/service-configurations"
     body = config(date.today())
@@ -123,12 +124,36 @@ def test_mvp_cannot_replace_published_regulation_with_a_draft(managed, monkeypat
     assert published.status_code == 201, published.text
     binding = published.json()['binding_id']
     monkeypatch.setenv('FIXRATE_PERMISSION_PROFILE', 'mvp')
-    for actor in (admin, admin.chief):
-        denied = actor.put(f'{url}/{binding}', json=body | dict(enabled=False, expected_revision=1))
-        assert denied.status_code == 403, denied.text
+    with closing(login_user(address)) as engineer:
+        for actor in (admin, engineer):
+            denied = actor.put(f'{url}/{binding}', json=body | dict(enabled=False, expected_revision=1))
+            assert denied.status_code == 403, denied.text
     with engine.connect() as conn:
         rows = conn.execute(text("SELECT publication_status FROM maintenance_rules WHERE site_id=:site"), ids).scalars().all()
     assert rows == ['published']
+
+
+def test_mvp_chief_explicitly_approves_a_service_draft_without_other_approval_rights(mvp, managed):
+    _, app, admin, login_user, _ = managed
+    _, address = join(managed, 'engineer')
+    eq = equipment(admin, managed[-1])
+    url = f"{API}/equipment/{eq['equipment_id']}/service-configurations"
+    body = config(date.today())
+    draft = admin.chief.post(url, json=body | dict(enabled=False))
+    assert draft.status_code == 201, draft.text
+    assert draft.json()['enabled'] is False
+    with closing(login_user(address)) as engineer:
+        for actor in (admin, engineer):
+            rejected = actor.put(f"{url}/{draft.json()['binding_id']}", json=body | dict(expected_revision=1))
+            assert rejected.status_code == 403, rejected.text
+    approved = admin.chief.put(f"{url}/{draft.json()['binding_id']}", json=body | dict(expected_revision=1))
+    assert approved.status_code == 200, approved.text
+    assert approved.json()['enabled'] is True
+    permissions = admin.chief.get('/api/v1/auth/session').json()['profile']['permissions']
+    assert 'approve_service' in permissions
+    assert 'approve_exception' not in permissions and 'site_access' not in permissions
+    foreign = admin.chief.post(f"{API}/equipment/{uuid4()}/service-configurations", json=body)
+    assert foreign.status_code == 404
 
 
 def test_mvp_catalog_drafts_work_for_both_engineers_but_confirmation_does_not(managed, monkeypatch):

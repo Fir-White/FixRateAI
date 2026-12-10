@@ -4,7 +4,7 @@ import { ApiError } from '@/shared/api/request';
 import {
   workbooks, type PreparationCandidateField, type PreparationChoice, type PreparationCommand, type PreparationPreview,
   type PreparationManualMapping, type PreparationMarkOverride, type PreparationQuantityRule, type PreparationSettings,
-  type PreparationSheet, type PreparationSourceRow,
+  type PreparationSheet, type PreparationSourceRow, type PreparationSourceContext,
 } from '@/shared/api/workbooks';
 import { formatDate, formatMonth, formatPersonHours } from '@/shared/lib/format';
 import { hasPermission } from '@/shared/lib/roles';
@@ -50,6 +50,8 @@ const candidateLabels:Record<PreparationCandidateField,string>={
 const errorText=(error:unknown)=>error instanceof Error?error.message:'Не удалось выполнить действие.';
 const nonEmpty=(value:string)=>value||undefined;
 const bySheet=<T,>(record:Record<string,T>,name:string)=>Object.hasOwn(record,name)?record[name]:undefined;
+const equipmentContextKey=(context:PreparationSourceContext|undefined)=>context?
+  JSON.stringify([context.sheet,context.header_row,context.row.row,context.row.candidates]):'manual';
 const startTimes=(list?:string[],legacy?:string|null)=>list?.length?list:[legacy?.slice(0,5)??''];
 
 function initialDraft(settings:PreparationSettings|null,year?:number):Draft {
@@ -203,6 +205,8 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
   const [previewMonth,setPreviewMonth]=useState('');
   const [issuePage,setIssuePage]=useState(0);
   const [stage,setStage]=useState<Stage>('settings');
+  const [equipmentOpened,setEquipmentOpened]=useState(false);
+  const [equipmentSource,setEquipmentSource]=useState<PreparationSourceContext>();
   const [preview,setPreview]=useState<Preview|null>(null);
   const [busy,setBusy]=useState(false);
   const [uncertain,setUncertain]=useState<PreparationCommand|null>(null);
@@ -279,6 +283,17 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
     setPreview(null);
     setNotice('');
     setError('');
+  }
+
+  function openEquipment(row?:PreparationSourceRow) {
+    const section=row?activeSheet?.sections.find(section=>section.rows.includes(row)):undefined;
+    if(row&&section) {
+      const next={book_id:id,version,source_sha256:data.source_sha256,sheet:sheetName,header_row:section.header_row,row};
+      if(equipmentOpened&&equipmentContextKey(equipmentSource)!==equipmentContextKey(next)&&
+        !window.confirm('Перейти к другой строке? Незавершённый ввод текущей формы будет сброшен. Уже сохранённое оборудование останется в реестре.'))return;
+      setEquipmentSource(next);
+    }
+    setEquipmentOpened(true);setError('');setStage('equipment');
   }
 
   function changeDraft(update:(current:Draft)=>Draft) {
@@ -519,7 +534,7 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
     <Button variant="secondary" onClick={close}>К таблице</Button>;
 
   return <Modal open={open} title="Подготовить ППР" onClose={close} portalTarget={portalTarget}
-    fitVisualViewport size="wide" className="workbook-preparation" footer={footer}>
+    fitVisualViewport keepMounted={equipmentOpened} size="wide" className="workbook-preparation" footer={footer}>
     <div className="workbook-preparation__body" aria-busy={busy}>
       {error&&<div role="alert" ref={errorSummary} tabIndex={-1}><Callout tone="warning">{error}</Callout></div>}
       {notice&&<p role="status" className="text-sm text-ink-soft">{notice}</p>}
@@ -533,7 +548,7 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
         <Button variant="secondary" size="sm" disabled={locked||stale||!data.source_sheets.length}
           onClick={()=>{setError('');setStage('mapping');}}>Сопоставить столбцы вручную</Button>
         {hasPermission(profile,'edit_equipment')&&<Button variant="secondary" size="sm" disabled={locked||stale}
-          onClick={()=>{setError('');setStage('equipment');}}>Добавить оборудование</Button>}
+          onClick={()=>openEquipment()}>{equipmentOpened?'Продолжить подготовку оборудования':'Добавить оборудование'}</Button>}
       </div>}
       {linksOpened&&activeSheet&&<div hidden={stage!=='row-links'}><WorkbookRowLinks key={activeSheet.name}
         id={id} version={version} sourceSha={data.source_sha256} visible={open&&stage==='row-links'}
@@ -561,14 +576,15 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
             setStage('settings');
           }}/>
       </>}
-      {stage==='equipment'&&<>
-        <h3 ref={stepHeading} tabIndex={-1}>Оборудование для графика</h3>
-        <WorkbookPreparationEquipment onCancel={()=>setStage('settings')} onBusy={setBusy} onSaved={asset=>{
+      {equipmentOpened&&<div hidden={stage!=='equipment'} inert={stage!=='equipment'}>
+        <h3 ref={stage==='equipment'?stepHeading:undefined} tabIndex={-1}>Оборудование для графика</h3>
+        <WorkbookPreparationEquipment key={equipmentContextKey(equipmentSource)}
+          sourceContext={equipmentSource} onCancel={()=>setStage('settings')} onBusy={setBusy} onSaved={asset=>{
           setStage('settings');
           setAssetFilter(asset);
           void findAssets(asset);
         }}/>
-      </>}
+      </div>}
       {!activeSheet&&stage==='settings'&&<>
         <FormField label="Лист"><Select value={sheetName} onChange={event=>void selectSheet(event.target.value)}>
           {data.source_sheets.map(name=><option key={name} value={name}>{name}</option>)}
@@ -708,6 +724,8 @@ function PreparationForm({id,version,open,onClose,onApplied,onIssue,portalTarget
                     key={candidate.field+':'+candidate.column}><dt>{candidateLabels[candidate.field]} · {candidate.range??candidate.column+candidate.row}</dt>
                     <dd>{candidate.value||candidate.raw}{candidate.formula&&' · значение формулы требует сверки'}</dd></div>)}</dl>
                 </details>}
+                {hasPermission(profile,'edit_equipment')&&<Button variant="secondary" size="sm"
+                  disabled={locked||stale} onClick={()=>openEquipment(row)}>Добавить оборудование · строка {row.row}</Button>}
               </li>;
             })}
           </ul>

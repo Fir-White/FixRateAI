@@ -43,8 +43,22 @@ export function LoginPage() {
   const active = !motion || /^\/login\/?$/.test(location.pathname);
   const activeRoute = useRef(active);
   activeRoute.current = active;
+  const [setupRequired, setSetupRequired] = useState(false);
+  useEffect(() => {
+    if (DEMO_MODE || loading || profile || !active) return;
+    const controller = new AbortController();
+    fetch("/api/setup", {signal: controller.signal, cache: "no-store"})
+      .then(async response => {
+        if (!response.ok) return;
+        const status = await response.json();
+        if (!controller.signal.aborted) setSetupRequired(status.required === true);
+      })
+      .catch(() => { /* An unavailable setup status must not disable ordinary login. */ });
+    return () => controller.abort();
+  }, [active, loading, profile]);
 
   if (profile && !pending && !confirmedNavigation.current && active) return <Navigate to={returnTo ?? homePathForRole(profile.role)} replace />;
+  if (setupRequired && active && !profile && !pending) return <Navigate to="/setup" replace />;
 
   return (
     <>

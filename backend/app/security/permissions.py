@@ -11,6 +11,7 @@ GATES = {
     "edit_plan": ("chief_engineer", "dispatcher", "admin"),
     "edit_equipment": ("chief_engineer", "admin"),
     "edit_service": ("chief_engineer", "admin"),
+    "approve_service": ("chief_engineer",),
     "manage_instructions": ("chief_engineer",),
     "prepare_catalog": ("chief_engineer", "admin"),
     "edit_source_workbook": ("chief_engineer",),
@@ -64,7 +65,7 @@ def permission_profile():
 
 def has_role(role, roles, *, exact=False, permission=None):
     """Keep compatibility by default; grant MVP extras only by explicit gate."""
-    if permission in ("edit_source_workbook", "confirm_task_instructions", "procurement_read", "confirm_procurement"):
+    if permission in ("edit_source_workbook", "confirm_task_instructions", "procurement_read", "confirm_procurement", "approve_service"):
         return role in GATES[permission]
     if permission_profile() == "mvp" and role in ENGINEERING_ROLES:
         if permission is not None:

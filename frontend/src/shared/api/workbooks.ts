@@ -58,7 +58,7 @@ export type PreparationField = 'code'|'kind'|'frequency'|'site'|'system'|'system
 export type PreparationCandidateField=PreparationField|'operation'|'group'|'usage_unclassified'|'plan_year'|'plan_month'|'period';
 export interface PreparationCandidate {
   field:PreparationCandidateField; value:string; raw:string; sheet:string; row:number; column:string;
-  range?:string|null; formula_text?:string|null;
+  range?:string|null; address?:string; formula_text?:string|null; raw_truncated?:boolean;
   rule:string; confirmation:'unconfirmed'; formula:boolean;
 }
 export interface PreparationManualMapping {
@@ -71,6 +71,10 @@ export interface PreparationSection {
   year?:number|null; subject?:'schedule'|'operations'|'equipment'|'parts'; manual?:boolean;
 }
 export interface PreparationSheet {name:string; sections:PreparationSection[]}
+export interface PreparationSourceContext {
+  book_id:string; version:number; source_sha256:string; sheet:string; header_row:number;
+  row:PreparationSourceRow;
+}
 export interface PreparationChoice {
   asset_code:string; asset_name:string; operation_code:string; operation_name:string; system_name:string;
 }

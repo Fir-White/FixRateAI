@@ -10,26 +10,28 @@ import { Button } from '@/shared/ui/Button';
 import { Callout } from '@/shared/ui/Callout';
 import { FormField, Input, Select } from '@/shared/ui/Form';
 import { ErrorState, LoadingState } from '@/shared/ui/States';
+import type {PreparationSourceContext} from '@/shared/api/workbooks';
+import {sourceProposal,WorkbookPreparationSource} from './WorkbookPreparationSource';
 
 const ServiceEditor=lazy(()=>import('@/pages/ServiceSettingsPage').then(module=>({default:module.ServiceEditor})));
 
-export function WorkbookPreparationEquipment({onCancel,onSaved,onBusy}:{
-  onCancel:()=>void; onSaved:(assetCode:string)=>void; onBusy:(value:boolean)=>void;
+export function WorkbookPreparationEquipment({onCancel,onSaved,onBusy,sourceContext}:{
+  onCancel:()=>void; onSaved:(assetCode:string)=>void; onBusy:(value:boolean)=>void;sourceContext?:PreparationSourceContext;
 }) {
   const catalog=useApiQuery(managementApi.catalog,[],undefined,'workbook-preparation-equipment-catalog');
   if(catalog.status==='loading')return <LoadingState label="Загружаем инженерные системы"/>;
   if(catalog.status==='error')return <ErrorState description={catalog.error} action={<Button onClick={onCancel}>К настройкам</Button>}/>;
-  return <EquipmentForm catalog={catalog.data} onCancel={onCancel} onSaved={onSaved} onBusy={onBusy}/>;
+  return <EquipmentForm catalog={catalog.data} sourceContext={sourceContext} onCancel={onCancel} onSaved={onSaved} onBusy={onBusy}/>;
 }
 
-function EquipmentForm({catalog,onCancel,onSaved,onBusy}:{
-  catalog:ManagementCatalog; onCancel:()=>void; onSaved:(assetCode:string)=>void; onBusy:(value:boolean)=>void;
+function EquipmentForm({catalog,onCancel,onSaved,onBusy,sourceContext}:{
+  catalog:ManagementCatalog; onCancel:()=>void; onSaved:(assetCode:string)=>void; onBusy:(value:boolean)=>void;sourceContext?:PreparationSourceContext;
 }) {
   const {profile}=useSession();
   const canCreateSystem=hasPermission(profile,'site_access');
   const canCreateEquipment=hasPermission(profile,'edit_equipment');
   const canEditService=hasPermission(profile,'edit_service');
-  const canPublishService=profile?.permissionProfile!=='mvp'||hasPermission(profile,'approve_exception');
+  const canPublishService=hasPermission(profile,'approve_service');
   const [systems,setSystems]=useState(catalog.systems);
   const [systemId,setSystemId]=useState(systems.length?'':canCreateSystem?'new':'');
   const [group,setGroup]=useState<SystemGroup|''>('');
@@ -38,6 +40,7 @@ function EquipmentForm({catalog,onCancel,onSaved,onBusy}:{
   const [error,setError]=useState('');
   const [saved,setSaved]=useState<EquipmentRecord|null>(null);
   const [configure,setConfigure]=useState(false);
+  const [configureOpened,setConfigureOpened]=useState(false);
   const [serviceDraft,setServiceDraft]=useState<ServiceConfiguration|null>(null);
   const sending=useRef(false);
   function complete() {
@@ -46,8 +49,9 @@ function EquipmentForm({catalog,onCancel,onSaved,onBusy}:{
   if(!canCreateEquipment)return <ErrorState title="Создание оборудования недоступно" description="Для выбранной роли доступна работа с существующими привязками."
     action={<Button onClick={onCancel}>К настройкам</Button>}/>;
 
-  if(saved&&configure)return <Suspense fallback={<LoadingState label="Открываем форму регламента"/>}>
-    <ServiceEditor initial={serviceDraft} today={todayAt(profile?.timezone??'Asia/Yekaterinburg')} catalog={catalog}
+  if(saved)return <div className="workbook-preparation__body">
+    {configureOpened&&<div hidden={!configure} inert={!configure}><Suspense fallback={<LoadingState label="Открываем форму регламента"/>}>
+    <ServiceEditor key={serviceDraft?.revision??'new'} initial={serviceDraft} sourceContext={sourceContext} today={todayAt(profile?.timezone??'Asia/Yekaterinburg')} catalog={catalog}
       systemId={saved.system_id} mayPublish={canPublishService} onClose={()=>setConfigure(false)}
       onSave={async data=>{
         onBusy(true);
@@ -55,19 +59,19 @@ function EquipmentForm({catalog,onCancel,onSaved,onBusy}:{
         try {
           const service=await managementApi.saveService(saved.equipment_id,data,serviceDraft?.binding_id);
           enabled=service.enabled;
-          if(!enabled){setServiceDraft(service);setConfigure(false);}
+          setServiceDraft(service);setConfigure(false);
         } finally {onBusy(false);}
         if(enabled)complete();
       }}/>
-  </Suspense>;
-
-  if(saved)return <div className="workbook-preparation__body">
+  </Suspense></div>}
+    <div hidden={configure} inert={configure} className="space-y-3">
     <Callout tone="success">Оборудование «{saved.name}» добавлено на текущий объект.</Callout>
-    <p className="text-sm text-muted">{serviceDraft?'Черновик регламента сохранён. Утвердите его, чтобы сопоставить работы с новой единицей.':
+    <p className="text-sm text-muted">{serviceDraft?.enabled?'Регламент утверждён. Вернитесь к сопоставлению и явно выберите нужные строки.':serviceDraft?'Черновик регламента сохранён. Утвердите его, чтобы сопоставить работы с новой единицей.':
       'Для сопоставления работ с новой единицей нужен действующий регламент.'}</p>
     <div className="flex flex-wrap gap-2">
-      {canEditService&&<Button onClick={()=>setConfigure(true)}>{serviceDraft?'Открыть черновик ТО':'Настроить операцию ТО'}</Button>}
+      {canEditService&&<Button onClick={()=>{setConfigureOpened(true);setConfigure(true);}}>{serviceDraft?.enabled?'Открыть регламент ТО':serviceDraft?'Открыть черновик ТО':'Настроить операцию ТО'}</Button>}
       <Button variant="secondary" onClick={complete}>К сопоставлению</Button>
+    </div>
     </div>
   </div>;
 
@@ -105,13 +109,14 @@ function EquipmentForm({catalog,onCancel,onSaved,onBusy}:{
       setBusy(false);onBusy(false);
     }
   }}>
+    {sourceContext?<WorkbookPreparationSource source={sourceContext}/>:<Callout>Чтобы предложить сведения из Excel, вернитесь к сопоставлению и выберите «Добавить оборудование» у нужной исходной строки.</Callout>}
     {error&&<div role="alert"><Callout tone="warning">{error}</Callout></div>}
     <fieldset disabled={busy} className="workbook-preparation__block">
       <legend>Новое оборудование</legend>
       <div className="workbook-preparation__fields">
         <FormField label="Инвентарный номер"><Input name="asset_code" maxLength={128} required/></FormField>
         <FormField label="Название оборудования"><Input name="equipment_name" maxLength={256} required/></FormField>
-        <FormField label="Помещение или место установки"><Input name="location" maxLength={256}/></FormField>
+        <FormField label="Помещение или место установки"><Input name="location" defaultValue={sourceProposal(sourceContext,'room')} maxLength={256}/></FormField>
         <FormField label="Инженерная система"><Select required value={systemId} onChange={event=>setSystemId(event.target.value)}>
           <option value="">Выберите систему</option>{systems.map(item=><option key={item.id} value={item.id}>{item.code} · {item.name}</option>)}
           {canCreateSystem&&<option value="new">Создать инженерную систему</option>}

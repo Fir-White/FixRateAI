@@ -18,6 +18,7 @@ export function Modal({
   size = "default",
   instant = false,
   fitVisualViewport = false,
+  keepMounted = false,
   className = "",
   portalTarget,
 }: {
@@ -31,6 +32,7 @@ export function Modal({
   size?: "default" | "wide";
   instant?: boolean;
   fitVisualViewport?: boolean;
+  keepMounted?: boolean;
   className?: string;
   portalTarget?: HTMLElement | null;
 }) {
@@ -59,13 +61,16 @@ export function Modal({
     };
   }, [open, fitVisualViewport]);
 
-  if (!open) {
+  if (!open && !keepMounted) {
     return null;
   }
 
   return createPortal(
     <div
       ref={scrollRef}
+      hidden={!open}
+      inert={!open}
+      style={!open ? {display:"none"} : undefined}
       className={`${contentTheme ? "fr-content-v2" : ""} fixed inset-0 z-[80] flex items-end justify-center bg-black/75 p-0 ${instant ? "" : "backdrop-blur-sm"} sm:items-center sm:p-6`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {

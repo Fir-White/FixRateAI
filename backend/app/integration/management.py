@@ -237,7 +237,7 @@ def _retained_photo_policies(v, old_rule, incoming):
 def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
     if not has_role(v.principal.role,("chief_engineer","admin"),exact=True,permission='edit_service'):
         raise HTTPException(403,"Регламент изменяет главный инженер")
-    if data.enabled and not permits(v.principal.role,'approve_exception'):
+    if data.enabled and not permits(v.principal.role,'approve_service'):
         raise HTTPException(403,"Публикация требует отдельного согласования")
     with (nullcontext() if _locked else _edit(v,roles=("chief_engineer","admin"),exact_roles=True,permission='edit_service')):
         v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{'key':f'catalog:{v.principal.site_id}'})
@@ -248,7 +248,7 @@ def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
         if binding_id:
             old=v.one('rule_equipment',binding_id=binding_id,equipment_id=equipment_id)
             _lock(v,'rule_equipment',binding_id=binding_id)
-            if (permission_profile() == 'mvp' and not permits(v.principal.role,'approve_exception')
+            if (permission_profile() == 'mvp' and not permits(v.principal.role,'approve_service')
                     and old.rule.publication_status == 'published'):
                 raise HTTPException(403,'Утверждённый регламент изменяется только отдельным согласованием')
             if old.rule.schedule_parameters.get('catalog_publication_id'):

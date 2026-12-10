@@ -102,7 +102,7 @@ def _preview(v, imported, source, command):
     row, rule = _configuration(v, equipment, binding)
     if row["operation_id"] != operation or row["revision"] != imported["revision"] or imported["token"] != _operation(v, operation):
         raise HTTPException(409, "Операция изменилась после выгрузки. Скачайте свежую книгу.")
-    if row["enabled"] and not permits(v.principal.role, "approve_exception"):
+    if row["enabled"] and not permits(v.principal.role, "approve_service"):
         raise HTTPException(403, "Изменение утверждённого регламента требует отдельного согласования.")
     local_today = datetime.now(ZoneInfo(v.principal.timezone)).date()
     if command.effective_from < max(local_today, row["valid_from"]):
