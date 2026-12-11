@@ -3,7 +3,7 @@ import os
 
 ENGINEERING_ROLES = frozenset(("engineer", "chief_engineer"))
 MVP_ENGINEERING = frozenset(("engineering_workspace", "order_table", "review_report", "edit_plan",
-                             "edit_equipment", "edit_service", "prepare_catalog", "manage_instructions"))
+                             "edit_equipment", "edit_service", "edit_procurement", "prepare_catalog", "manage_instructions"))
 GATES = {
     "engineering_workspace": ("chief_engineer",),
     "order_table": ("chief_engineer",),
@@ -11,6 +11,7 @@ GATES = {
     "edit_plan": ("chief_engineer", "dispatcher", "admin"),
     "edit_equipment": ("chief_engineer", "admin"),
     "edit_service": ("chief_engineer", "admin"),
+    "edit_procurement": ("chief_engineer", "admin"),
     "manage_instructions": ("chief_engineer",),
     "prepare_catalog": ("chief_engineer", "admin"),
     "edit_source_workbook": ("chief_engineer",),
@@ -28,6 +29,7 @@ TOOL_PERMISSIONS = {
                      "publication_prepare"), "edit_plan"),
     **dict.fromkeys(("equipment_create", "equipment_edit", "equipment_retire", "component_install",
                      "component_edit", "component_replace"), "edit_equipment"),
+    **dict.fromkeys(("procurement_item_create", "procurement_item_update"), "edit_procurement"),
     **dict.fromkeys(("regulation_create", "regulation_edit"), "edit_service"),
     **dict.fromkeys(("instruction_create", "instruction_upload", "instruction_revise", "instruction_approve", "instruction_archive",
                      "instruction_generate"),

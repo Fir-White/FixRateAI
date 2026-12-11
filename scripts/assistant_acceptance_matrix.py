@@ -38,6 +38,8 @@ DOMAINS = {
                'Submitted TEST report with a complete attempt and evidence; engineer is distinct from executor; retain previous accepted facts.'),
     'components': ('MVP-09', ['PLN-08', 'PLN-18', 'PLN-19', 'PLN-20', 'AT-13', 'AT-14'], ['D-06'],
                    'TEST installed component with known unit/resource and readings, replacement part and independent historical snapshot.'),
+    'procurement': ('MVP-09', ['PLN-18', 'PLN-19', 'PLN-20', 'AT-13', 'AT-14'], ['D-05', 'D-06'],
+                    'TEST site with an annual equipment list, a second year, an unlinked purchase position and a foreign site without access.'),
     'reporting': ('MVP-10', ['PLN-06', 'PLN-11', 'PLN-14', 'AT-01', 'AT-11', 'AT-27'], ['D-01', 'D-07'],
                   'Synthetic task populations exceeding one page, all lifecycle states and a fixed site/timezone/period; independent SQL aggregate.'),
     'assistant': ('MVP-11', ['PLN-12', 'PLN-20', 'AT-08', 'AT-09', 'AT-10', 'AT-11', 'AT-12', 'AT-17', 'AT-30'], ['D-08', 'D-09'],
@@ -277,6 +279,10 @@ operation_read|registry|Show this operation's approved requirements and recurren
 operation_create|registry|Create this TEST maintenance operation with explicit confirmed inputs|One operation stores exact supplied checklist/norm/recurrence/source at documented publication state; no equipment binding or tasks are created implicitly.
 operation_edit|registry|Change only the specified TEST operation field|New valid revision contains requested field and retained source/history; existing task snapshots and other operation fields remain unchanged.
 operation_retire|registry|Disable the selected TEST maintenance operation|Target is inactive per backend contract while historical bindings/task snapshots remain readable; unrelated operations remain active.
+procurement_plan_read|procurement|Open the saved annual equipment list for one object and year|Plan identity, year and every position equal stored rows for the current site; a different year and a foreign site stay independent, and reading creates no rows.
+procurement_item_read|procurement|Open one position of the annual equipment list|Returned identity, equipment link, quantity, unit and revision match the scoped stored position; a position of another site is not substituted.
+procurement_item_create|procurement|Add the specified equipment position to this annual list|After confirmation exactly one position with the supplied fields exists in the selected site/year; replay with the same key adds no duplicate and a foreign object is refused.
+procurement_item_update|procurement|Change only the specified position in the annual list|After confirmation the exact position changes once at a new revision; other positions and years remain unchanged, and a stale revision cannot overwrite newer data.
 regulations_list|registry|Show published and draft regulation versions|Complete authorized regulation/version set and publication states equal stored records; draft versions are not represented as approved.
 canonical_tasks|reporting|Show task records with normative parameters for this interval|Complete authorized task set and normative snapshot fields equal canonical backend/SQL records, including all lifecycle states.
 canonical_calendar|reporting|Show the normative calendar events for this interval|Complete event set and normative/assigned date distinctions equal authorized calendar records and configured timezone policy.

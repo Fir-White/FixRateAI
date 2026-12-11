@@ -11,13 +11,13 @@ BEGIN
         'assistant_conversations','assistant_turns','assistant_actions','assistant_attachments','assistant_model_preferences',
         'assistant_graph_threads','work_consumptions','source_workbooks','source_workbook_versions','source_workbook_editor_sessions',
         'technical_instruction_documents','technical_instruction_revisions','technical_instruction_operations',
-        'technical_instruction_search'
+        'technical_instruction_search','procurement_plans','procurement_items'
     ]) name WHERE NOT EXISTS (
         SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('public.'||name) AND c.contype='p');
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime table/primary key: %',missing; END IF;
     SELECT count(*) INTO amount FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
         WHERE n.nspname='public' AND c.contype='p' AND c.conrelid<>coalesce(to_regclass('public.fixrate_schema_migrations'),0::oid);
-    IF amount<>71 THEN RAISE EXCEPTION 'Expected 71 application primary keys, found %',amount; END IF;
+    IF amount<>73 THEN RAISE EXCEPTION 'Expected 73 application primary keys, found %',amount; END IF;
     SELECT string_agg(expected.rel||'.'||expected.col,', ') INTO missing FROM (VALUES
         ('schedule_entries','source_date'),('work_orders','overdue_since_at'),('work_reports','execution_context'),('work_readings','phase'),('evidence_files','verification_context'),('equipment','revision'),('work_orders','revision'),('work_orders','planned_end_at'),
         ('work_reports','checklist_snapshot'),('acceptance_reviews','decision_context'),

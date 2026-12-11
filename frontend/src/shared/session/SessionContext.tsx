@@ -72,7 +72,7 @@ interface SessionContextValue {
   loading: boolean;
   updateEmail: (email: string, currentPassword: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<SessionProfile>;
-  switchSite: (siteId: string) => Promise<void>;
+  switchSite: (siteId: string, returnTo?: string) => Promise<void>;
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null);
@@ -160,11 +160,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return {
       profile: DEMO_MODE ? (role ? DEMO_PROFILES[role] : null) : profile,
       loading, login, logout, switchRole: login,
-      switchSite: async (siteId: string) => {
+      switchSite: async (siteId: string, returnTo = '/equipment') => {
         if (DEMO_MODE) throw new Error('Переключение зданий доступно при подключении к серверу');
         await request('/api/v1/auth/site', {method: 'POST', body: JSON.stringify({site_id: siteId})});
         clearAiKey(); authVersion.current++; invalidateApiQueries(); notifyOtherTabs();
-        window.location.replace('/equipment');
+        window.location.replace(returnTo);
       },
       updateEmail: async (email: string, currentPassword: string) => {
         if (DEMO_MODE) throw new Error("Изменение профиля недоступно в этом режиме");

@@ -201,6 +201,11 @@ const PAGE_ROUTES: { path: string; role: string; heading: string }[] = [
     heading: "Тепловой пункт №1",
   },
   {
+    path: "/procurement",
+    role: "chief_engineer",
+    heading: "Закупки",
+  },
+  {
     path: "/calendar",
     role: "dispatcher",
     heading: "График ТО и ППР",
