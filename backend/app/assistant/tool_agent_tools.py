@@ -1,6 +1,7 @@
 """Small typed maintenance vocabulary over the authenticated capability registry."""
 import re
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from html import escape
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -60,6 +61,31 @@ class StoredWorkbookVersion(StoredWorkbook):
 class StoredWorkbookRow(StoredWorkbookVersion):
     row_number: int = Field(ge=2, le=1_048_576)
     reason: str = Field(min_length=1, max_length=1000)
+
+
+class ProcurementYear(Arguments):
+    year: int = Field(ge=2000, le=2100)
+
+
+class ProcurementItemRef(Arguments):
+    item_id: UUID
+
+
+class ProcurementItemDraft(Arguments):
+    equipment_id: UUID | None = None
+    name: str = Field(min_length=1, max_length=256)
+    quantity: Decimal = Field(gt=0, le=Decimal("1000000000"), max_digits=18, decimal_places=3)
+    unit: str = Field(min_length=1, max_length=64)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class ProcurementItemCreate(ProcurementItemDraft):
+    year: int = Field(ge=2000, le=2100)
+
+
+class ProcurementItemChange(ProcurementItemDraft):
+    item_id: UUID
+    expected_revision: int = Field(gt=0)
 
 
 class WorkbookLookup(Arguments):
@@ -561,6 +587,22 @@ class ToolSession:
         if not any(row['mime_type'] == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
                    for row in files):
             self.definition.pop('read_workbook', None)
+        if 'procurement_plan_read' in self.registry:
+            self.definition['read_procurement_list'] = (ProcurementYear,
+                'Годовой список оборудования к закупке для объекта текущей сессии и указанного года. '
+                'Показывает позиции, количество, единицу и привязку к оборудованию; бюджет и поставщики не входят.')
+        if 'procurement_item_read' in self.registry:
+            self.definition['read_procurement_item'] = (ProcurementItemRef,
+                'Прочитать одну позицию годового списка закупок по её идентификатору.')
+        if 'procurement_item_create' in self.registry:
+            self.definition['propose_procurement_item_create'] = (ProcurementItemCreate,
+                'Только по явной просьбе добавить позицию в годовой список закупок. Передайте объект текущей сессии, год, '
+                'наименование, количество и единицу; привязка к оборудованию — только из точного серверного чтения. '
+                'Не угадывайте остатки, сроки и бюджет. Без клика ничего не меняется.')
+        if 'procurement_item_update' in self.registry:
+            self.definition['propose_procurement_item_update'] = (ProcurementItemChange,
+                'Только по явной просьбе изменить позицию годового списка закупок. Сначала прочитайте позицию и передайте '
+                'её ревизию. Не меняйте другие годы и позиции. Без клика ничего не меняется.')
         if engineer:
             self.definition.update(ENGINEER)
             if files:
@@ -701,6 +743,25 @@ class ToolSession:
     async def order_table_export(self, args):
         result = await self.backend('order_table_export', query=args.model_dump(mode='json'))
         return Observation(result, resources=(result['resource'],), final_answer='XLSX сохранённых нарядов доступен по ссылке.')
+
+    async def read_procurement_list(self, args):
+        return await self.backend('procurement_plan_read', path=dict(year=args.year))
+
+    async def read_procurement_item(self, args):
+        return await self.backend('procurement_item_read', path=dict(item_id=str(args.item_id)))
+
+    async def propose_procurement_item_create(self, args):
+        body = args.model_dump(mode='json')
+        return await self._propose_change('procurement_item_create', dict(
+            path=dict(year=body.pop('year')), body={**body, 'idempotency_key': str(uuid4())}),
+            'Сверьте объект, год, количество и единицу.')
+
+    async def propose_procurement_item_update(self, args):
+        body = args.model_dump(mode='json')
+        item_id = body.pop('item_id')
+        return await self._propose_change('procurement_item_update', dict(
+            path=dict(item_id=item_id), body=body),
+            'Сверьте изменяемую позицию, ревизию и новые значения.')
 
     async def find_source_workbooks(self, args):
         if args.book_id:

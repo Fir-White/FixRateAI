@@ -11065,6 +11065,200 @@
       "operator": "unavailable"
     },
     {
+      "name": "procurement_plan_read",
+      "title": "Годовой список оборудования объекта",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/plans/{year}",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.procurement_plan_read",
+      "operation_id": "procurement_plan_read_api_v1_maintenance_procurement_plans__year__get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "year"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "procurement_item_read",
+      "title": "Позиция годового списка оборудования",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/items/{item_id}",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.procurement_item_read",
+      "operation_id": "procurement_item_read_api_v1_maintenance_procurement_items__item_id__get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "item_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "procurement_item_create",
+      "title": "Добавить позицию в годовой список оборудования",
+      "method": "POST",
+      "path": "/api/v1/maintenance/procurement/plans/{year}/items",
+      "roles": [
+        "chief_engineer",
+        "admin"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.procurement_item_create",
+      "operation_id": "procurement_item_create_api_v1_maintenance_procurement_plans__year__items_post",
+      "argument_fields": {
+        "path": [
+          "year"
+        ],
+        "query": [],
+        "body": [
+          "equipment_id",
+          "idempotency_key",
+          "name",
+          "note",
+          "quantity",
+          "unit"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "procurement_item_update",
+      "title": "Изменить позицию годового списка оборудования",
+      "method": "PATCH",
+      "path": "/api/v1/maintenance/procurement/items/{item_id}",
+      "roles": [
+        "chief_engineer",
+        "admin"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.procurement_item_update",
+      "operation_id": "procurement_item_update_api_v1_maintenance_procurement_items__item_id__patch",
+      "argument_fields": {
+        "path": [
+          "item_id"
+        ],
+        "query": [],
+        "body": [
+          "equipment_id",
+          "expected_revision",
+          "name",
+          "note",
+          "quantity",
+          "unit"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "procurement_item_read",
+      "operator": "unavailable"
+    },
+    {
       "name": "regulations_list",
       "title": "Версии регламентов",
       "method": "GET",

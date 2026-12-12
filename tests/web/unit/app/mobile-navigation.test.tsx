@@ -27,7 +27,7 @@ const moduleLoad = { timeout: 8000 };
 describe("phone workspace navigation", () => {
   it.each([
     ["executor", "/executor", ["/executor", "/executor/tasks", "/calendar"], ["/executor/reports", "/my-shifts", "/equipment", "/assistant", "/profile"]],
-    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/tasks", "/quality", "/planning"], ["/calendar", "/comparisons", "/equipment", "/settings/equipment", "/settings/workforce", "/reports", "/assistant", "/profile"]],
+    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/tasks", "/quality", "/planning"], ["/calendar", "/comparisons", "/equipment", "/procurement", "/settings/equipment", "/settings/workforce", "/reports", "/assistant", "/profile"]],
   ] as const)("%s has its own shortcuts and reaches the rest from More", async (role, path, shortcuts, overflow) => {
     const { container } = workspace(role, path);
     const nav = await screen.findByRole("navigation", { name: "Быстрые разделы" }, moduleLoad);
