@@ -78,3 +78,11 @@ it("requires a name, sends an idempotency key and creates an unlinked purchase p
   expect(create.mock.calls[0][1].idempotency_key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
   expect(await screen.findByText("Позиция добавлена в годовой список")).toBeInTheDocument();
 });
+
+it("reopens a saved year outside the default selector range", async () => {
+  const load = vi.spyOn(procurementApi, "plan").mockResolvedValue(plan(2035));
+  open(2035);
+  expect(await screen.findByRole("heading", { name: "Закупки" })).toBeInTheDocument();
+  expect(load).toHaveBeenCalledWith(2035);
+  expect(screen.getByLabelText("Год")).toHaveValue("2035");
+});

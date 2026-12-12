@@ -59,6 +59,7 @@ function LiveProcurementPage() {
   const sites = useApiQuery(readQueries.sites.load, [], undefined, readQueries.sites.key);
   const registry = useApiQuery(readQueries.registry.load, [], undefined, readQueries.registry.key);
   const plan = useApiQuery(readQueries.procurement(year).load, [profile?.siteId, year, refresh], undefined, readQueries.procurement(year).key);
+  const yearOptions = Array.from(new Set([...Array.from({ length: 7 }, (_, index) => currentYear - 1 + index), year])).sort((left, right) => left - right);
 
   useEffect(() => {
     if (!profile?.siteId || sites.status !== "success") return;
@@ -130,7 +131,7 @@ function LiveProcurementPage() {
           <label className="space-y-1 text-sm">
             <FieldCaption>Год</FieldCaption>
             <Select aria-label="Год" value={year} onChange={event => updateParam({ year: event.target.value, page: null })}>
-              {Array.from({ length: 7 }, (_, index) => currentYear - 1 + index).map(value => <option key={value} value={value}>{value}</option>)}
+              {yearOptions.map(value => <option key={value} value={value}>{value}</option>)}
             </Select>
           </label>
           <div className="flex items-end gap-2">
