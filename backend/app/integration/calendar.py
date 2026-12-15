@@ -103,8 +103,6 @@ def _binding_payload(v, binding, rule, equipment, site, *, normative_slots=False
         return None, "CHECKLIST_MISSING", "У операции не задан чек-лист. Завершите описание регламента."
     if any(check.input_kind not in ("checkbox", "number", "text") for check in checks):
         return None, "CHECKLIST_TYPE_UNSUPPORTED", "Тип пункта чек-листа требует согласования с контрактом операции."
-    if not equipment.equipment_type_id:
-        return None, "EQUIPMENT_TYPE_MISSING", "Для оборудования не задан тип."
     if equipment.properties.get("data_origin") != origin:
         return None, "DATA_ORIGIN_MISMATCH", "Происхождение оборудования и регламента различается. Проверьте привязку."
 

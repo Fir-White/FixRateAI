@@ -1,5 +1,5 @@
 import { readQueries } from "@/shared/api/readQueries";
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 import { isShortString, useWorkspaceState } from "@/shared/lib/workspaceState";
 import { Link } from "react-router-dom";
 import { useApiQuery } from "@/shared/lib/useApiQuery";
@@ -16,9 +16,19 @@ import { DEMO_MODE } from "@/shared/api/request";
 import { EquipmentRegistry } from "@/features/equipment/EquipmentRegistry";
 
 type StateFilter = "all" | EquipmentState;
+const ObjectWorks=lazy(()=>import('@/features/planning/ObjectWorks'));
 
 export function EquipmentPage() {
   const { profile } = useSession();
+  if(!DEMO_MODE&&profile?.trainingSite&&profile.role==='chief_engineer')return <div className="space-y-5">
+    <PageHeader title={profile.siteName} actions={<Link className={buttonClassName('secondary')} to="/planning?mode=documents">Загрузить документы</Link>}/>
+    <nav aria-label="Разделы объекта" className="flex flex-wrap gap-4 text-accent">
+      <Link to="/settings/equipment">Работы и регламенты</Link>
+      <Link to="/settings/workforce">Сотрудники и смены</Link>
+    </nav>
+    <Suspense fallback={<LoadingState/>}><ObjectWorks/></Suspense>
+    <EquipmentRegistry/>
+  </div>;
   return !DEMO_MODE && profile?.role !== 'executor' ? <EquipmentRegistry/> : <LegacyEquipmentPage/>;
 }
 

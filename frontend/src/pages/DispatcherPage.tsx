@@ -1,4 +1,5 @@
 import { useState } from "react";
+import {Link} from "react-router-dom";
 import { readQueries } from "@/shared/api/readQueries";
 import { procurementPlansQuery } from "@/shared/api/workbooks";
 import { DEMO_MODE } from "@/shared/api/request";
@@ -14,6 +15,7 @@ import { DailyActions } from '@/features/navigation/DailyActions';
 import { WorkdayHeading, WorkdayUpcoming, type WorkdaySignal } from '@/features/navigation/Workday';
 import { ChiefWorkdayTimeline } from '@/features/navigation/ChiefWorkdayTimeline';
 import { WorkdayAssistant } from '@/features/assistant/WorkdayAssistant';
+import {SavedTrainingPlans} from '@/features/planning/SavedTrainingPlans';
 
 const firstProcurementPage = procurementPlansQuery(0);
 
@@ -67,8 +69,22 @@ export function DispatcherPage() {
   if (typeof planCount==="number") signals.unshift({label:"Планы закупок",value:planCount,to:"/procurement"});
   if (workforce.data?.applications) signals.push({label:"Заявки на доступ",value:workforce.data.applications.length,to:"/settings/workforce?view=access",tone:"warning"});
   if (workforce.data?.staff) signals.push({label:"Активные сотрудники",value:workforce.data.staff.filter(person=>person.is_active).length,to:"/settings/workforce"});
+  if(profile?.trainingSite&&role==='chief_engineer')return <div className="fr-overview">
+    <WorkdayHeading title="Рабочий день" description={profile.siteName} label="Работы объекта" signals={tasks.length?signals:[]}/>
+    <SavedTrainingPlans home/>
+    {query.status==='loading'?<LoadingState/>:query.status==='error'?<ErrorState description={query.error}/>:tasks.length>0&&<>
+      <nav aria-label="Контроль выполнения" className="flex flex-wrap gap-4 text-accent">
+        <Link to="/tasks">Все наряды · {tasks.length}</Link>
+        <Link to="/quality">На приёмке · {tasks.filter(t=>t.state==='submitted').length}</Link>
+      </nav>
+      <ChiefWorkdayTimeline query={query} today={today} timezone={timezone} canCalendar={canCalendar}
+        onRetry={()=>setTaskAttempt(attempt=>attempt+1)}/>
+    </>}
+  </div>;
   return <div className="fr-overview">
     <WorkdayHeading title={title} description={profile?.siteName} label="Показатели рабочего дня" signals={signals}/>
+    {!DEMO_MODE&&hasPermission(profile,'edit_source_workbook')&&hasPermission(profile,'edit_plan')&&
+      <SavedTrainingPlans home/>}
     <WorkdayAssistant/>
     {chief
       ? <ChiefWorkdayTimeline query={query} today={today} timezone={timezone} canCalendar={canCalendar}

@@ -41,11 +41,18 @@ class WorkbookEvidencePage(Model):
     items: list[WorkbookEvidenceFact]
 
 
+class WorkspaceScope(Model):
+    workspace_id: UUID
+    expected_revision: int = Field(strict=True,ge=1,le=2_147_483_646)
+    scope_sha256: str = Field(pattern=r'^[a-f0-9]{64}$')
+
+
 class PortfolioInput(Model):
     kind: Literal['portfolio'] = 'portfolio'
     requirements: RequirementsRequest
     policy: DraftPolicy
     workbook_evidence: list[WorkbookEvidenceClaim] = Field(default_factory=list,max_length=100,exclude_if=lambda value:not value)
+    workspace_scope: WorkspaceScope | None = Field(default=None,exclude_if=lambda value:value is None)
 
     @property
     def starts_on(self):return self.requirements.starts_on

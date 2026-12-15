@@ -67,6 +67,7 @@ export interface CrewRecord {
   members: {user_id: string; valid_from: string; valid_to: string | null}[];
 }
 export interface Workforce {
+  capabilities: {edit_workforce:boolean;manage_access:boolean};
   staff: StaffMember[]; crews: CrewRecord[]; skills: Reference[]; timezone: string;
   applications: {application_id: string; user_id: string; full_name: string; email: string; revision: number}[];
 }

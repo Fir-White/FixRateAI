@@ -1,5 +1,5 @@
 import { beforeEach,expect,it,vi } from 'vitest';
-import { act,fireEvent,render,screen,waitFor } from '@testing-library/react';
+import { act,fireEvent,render,screen,waitFor,within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { PortfolioPlans,SavePortfolio } from '@/features/planning/PortfolioPlans';
 import { portfolioPlansApi as api,type PortfolioPreview } from '@/shared/api/portfolioPlans';
@@ -9,7 +9,9 @@ import {ApiError} from '@/shared/api/request';
 import {ApiQueryProvider} from '@/shared/lib/ApiQueryProvider';
 import {invalidateApiQueries} from '@/shared/lib/apiQueryCache';
 import {newPolicy} from '@/features/planning/PolicyFields';
-import {MemoryRouter} from 'react-router-dom';
+import {MemoryRouter,createMemoryRouter,RouterProvider} from 'react-router-dom';
+const workspaceApi=vi.hoisted(()=>({read:vi.fn(),selectPlan:vi.fn()}));
+vi.mock('@/shared/api/planningWorkspaces',()=>({planningWorkspacesApi:workspaceApi}));
 
 const requirements:RequirementsRequest={starts_on:'2027-01-01',ends_on:'2027-12-31',include_regulations:true,catalog:null};
 const preview:PortfolioPreview={input_sha256:'a'.repeat(64),generator_version:'portfolio-occurrences-v1',total_occurrences:2,total_segments:2,total_person_hours:'5',selected_rows:1,unselected_rows:216,can_save:true,total_issues:0,issues:[],items:[],ready_for_real_plan:false,excluded_occurrences:3,requirements_sha256:'b'.repeat(64)};
@@ -150,4 +152,37 @@ it('does not allow annual assembly through a retained head whose freshness is un
   const save=screen.queryByRole('button',{name:'Сохранить годовой черновик'});
   if(save)await user.click(save);
   expect(api.assemble).not.toHaveBeenCalled();
+});
+
+it('selects only the explicitly open revision and retries the same workspace command after an uncertain response',async()=>{
+  const second={...record,revision:2,parent_revision:1,ends_on:'2027-01-31'};
+  const before={workspace_id:'preparation',revision:2,title:'Месячная подготовка',
+    selected_plan:{draft_id:record.draft_id,revision:1,stale:false},readiness:{select_plan:{allowed:true,status:'ready'}}};
+  const after={...before,revision:3,selected_plan:{...before.selected_plan,revision:2}};
+  workspaceApi.read.mockResolvedValue(before);
+  workspaceApi.selectPlan.mockRejectedValueOnce(new ApiError(408,'Ответ потерян')).mockImplementationOnce(async()=>{
+    workspaceApi.read.mockResolvedValue(after);return after;
+  });
+  vi.spyOn(api,'list').mockResolvedValue({items:[second],total:1});
+  vi.spyOn(drafts,'versions').mockResolvedValue({items:[second,record],total:2});
+  vi.spyOn(drafts,'policy').mockResolvedValue({record:second,policy:newPolicy()});
+  vi.spyOn(drafts,'overview').mockResolvedValue({record:second,months:[],validation:{
+    validator_version:'TEST',status:'incomplete',checked_at:record.created_at,input_sha256:'a',resource_sha256:'b',
+    total_issues:0,issue_counts:{},issues:[],total_person_hours:'5',placed_person_hours:'0',unplaced_segments:2,days:[],ready_for_real_plan:false}});
+  vi.spyOn(drafts,'occurrences').mockResolvedValue({items:[],total:0});
+  const router=createMemoryRouter([{path:'/planning',element:<PortfolioPlans timezone="UTC" mayEdit workspace={{
+    catalogId:'',stage:'plan',draftId:record.draft_id,draftRevision:2,planView:'work',preparationId:'preparation',
+    selectCatalog:vi.fn(),selectStage:vi.fn(),selectDraft:vi.fn(),selectPlanView:vi.fn(),
+  }}/>}],{initialEntries:['/planning']});
+  render(<RouterProvider router={router}/>);
+  const button=await screen.findByRole('button',{name:'Выбрать эту версию для подготовки'});
+  expect(workspaceApi.selectPlan).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(await within(screen.getByRole('region',{name:'Результат выбранной подготовки'})).findByRole('alert')).toHaveTextContent('Ответ потерян');
+  fireEvent.click(screen.getByRole('button',{name:'Повторить тот же выбор версии'}));
+  await screen.findByText('Для подготовки выбрана версия 2.',{exact:true});
+  expect(workspaceApi.selectPlan).toHaveBeenCalledTimes(2);
+  expect(workspaceApi.selectPlan.mock.calls[0]).toEqual(['preparation',{
+    request_id:expect.any(String),expected_revision:2,draft_id:record.draft_id,plan_revision:2}]);
+  expect(workspaceApi.selectPlan.mock.calls[1]).toEqual(workspaceApi.selectPlan.mock.calls[0]);
 });

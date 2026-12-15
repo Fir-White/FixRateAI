@@ -7,12 +7,15 @@ import { managementApi } from "@/shared/api/management";
 import type { Workforce, ShiftRule } from "@/shared/types/management";
 
 vi.mock("@/shared/api/request", () => ({ DEMO_MODE: false, request: vi.fn() }));
-vi.mock("@/shared/session/SessionContext", () => ({ useSession: () => ({ profile: { role: "engineer", timezone: "Asia/Yekaterinburg" } }) }));
+const session = vi.hoisted(() => ({ profile: { role: "engineer", timezone: "Asia/Yekaterinburg", permissionProfile: "mvp", permissions: [] as string[] } }));
+vi.mock("@/shared/session/SessionContext", () => ({ useSession: () => session }));
 
 let fixture: Workforce;
 beforeEach(() => {
   vi.restoreAllMocks();
-  fixture = { timezone: "Asia/Yekaterinburg", crews: [], skills: [], applications: [], staff: [{
+  session.profile.role = "engineer";
+  session.profile.permissions = [];
+  fixture = { capabilities: {edit_workforce:true,manage_access:false}, timezone: "Asia/Yekaterinburg", crews: [], skills: [], applications: [], staff: [{
     user_id: "worker", full_name: "Тестовый исполнитель", email: "fixture@example.test", role: "executor", is_active: true, revision: 1,
     employed_from: "2026-01-01", employed_until: null, qualifications: [], exceptions: [], shifts: [{
       shift_rule_id: "existing", revision: 7, label: "Сохранённая смена", valid_from: "2026-01-01", valid_until: "2027-01-01",
@@ -94,4 +97,39 @@ it("retains entered values when saving fails", async () => {
   await user.click(screen.getByRole("button", { name: "Сохранить смену" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Конфликт версии");
   expect(screen.getByLabelText("Название смены")).toHaveValue("Сохранённая смена изменено");
+});
+
+it("lets an MVP chief edit operations without enrollment or access management", async () => {
+  session.profile.role = "chief_engineer";
+  const user = await openExisting();
+  expect(screen.getByRole("button", {name:"Сохранить смену"})).toBeEnabled();
+  expect(screen.getByLabelText("Роль сотрудника")).toBeDisabled();
+  expect(screen.queryByRole("button", {name:"Регистрация и доступ"})).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", {name:"Бригады"}));
+  expect(screen.getByRole("button", {name:"Сохранить бригаду"})).toBeEnabled();
+});
+
+it("uses the server denial rather than an administrator role or site_access shortcut", async () => {
+  session.profile.role = "admin";
+  session.profile.permissions = ["site_access"];
+  fixture.capabilities = {edit_workforce:false,manage_access:false};
+  const user = userEvent.setup();
+  render(<MemoryRouter><WorkforceSettingsPage /></MemoryRouter>);
+  await user.click(await screen.findByRole("button", {name:"Открыть сотрудника: Тестовый исполнитель"}));
+  expect(screen.queryByRole("button", {name:"Добавить смену"})).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", {name:"Изменить смену"})).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Роль сотрудника")).toBeDisabled();
+  expect(screen.queryByRole("button", {name:"Регистрация и доступ"})).not.toBeInTheDocument();
+});
+
+it("does not submit a read-only crew even through a programmatic form event", async () => {
+  fixture.capabilities = {edit_workforce:false,manage_access:false};
+  const save = vi.spyOn(managementApi, "saveCrew").mockResolvedValue(undefined);
+  const user = userEvent.setup();
+  render(<MemoryRouter><WorkforceSettingsPage /></MemoryRouter>);
+  await user.click(await screen.findByRole("button", {name:"Бригады"}));
+  const form = screen.getByLabelText("Название бригады").closest("form");
+  expect(form).not.toBeNull();
+  fireEvent.submit(form!);
+  expect(save).not.toHaveBeenCalled();
 });

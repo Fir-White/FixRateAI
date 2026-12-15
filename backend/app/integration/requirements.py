@@ -141,6 +141,9 @@ def _check_canonical_slots(v, selected, facts):
 
 
 def preview(v,request,now=None,*,capture=False):
+    if request.document_scope is not None:
+        from .document_analyses import verify_document_scope
+        verify_document_scope(v,request)
     now=now or datetime.now(timezone.utc);site=v.one('sites',site_id=v.principal.site_id);tz=ZoneInfo(site.timezone)
     items=[];issues=[];facts={};binding_count=0;source_labels={}
     def issue(kind,code,message,**ref):
@@ -148,6 +151,8 @@ def preview(v,request,now=None,*,capture=False):
         issues.append(dict(source_kind=kind,code=code,message=message,**ref))
     if request.include_regulations:
         reader,bindings,existing,facts=_rules(v,request,now);binding_count=len(bindings)
+        if request.document_scope is not None:
+            facts["document_scope"]=request.document_scope.model_dump(mode="json")
         multi={}
         if not bindings:issue('regulation','NO_REGULATION_BINDINGS','Для этого периода не найдены привязки регламентов; проверьте настройки обслуживания оборудования')
         for binding in bindings:

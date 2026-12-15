@@ -19,6 +19,11 @@ const record:DraftRecord={draft_id:'plan',revision:2,parent_revision:1,import_id
 const validation:PlanValidation={validator_version:'test',status:'incomplete',checked_at:'2026-11-13T12:00:00Z',input_sha256:'a',resource_sha256:'b',total_issues:1,issue_counts:{UNPLACED:1},issues:[],total_person_hours:'3',placed_person_hours:'0',unplaced_segments:1,days:[],ready_for_real_plan:false};
 function Location(){const location=useLocation();return <output data-testid="location">{location.pathname+location.search}</output>;}
 function mount(path='/planning'){return render(<MemoryRouter initialEntries={[path]}><PlanningPage/><Location/></MemoryRouter>);}
+it.each(['0','bogus','1.5','','2147483648','1&portfolio_revision=2'])('rejects ambiguous plan revision %s',revision=>{
+  mount(`/planning?mode=requirements&workspace=ws&portfolio=plan&portfolio_revision=${revision}`);
+  expect(screen.getByRole('alert')).toHaveTextContent('Некорректная версия плана');
+  expect(plans.overview).not.toHaveBeenCalled();
+});
 beforeEach(()=>{
   vi.restoreAllMocks();session.role='chief_engineer';
   vi.spyOn(requirementsApi,'preview');

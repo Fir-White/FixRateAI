@@ -23,21 +23,27 @@ def workbook_filename(filename: str) -> str:
     return stem[:251] + ".xlsx"
 
 
-def validate_xlsx(content: bytes, *, comparison=None, deadline=None) -> dict:
+def validate_xlsx(content: bytes, *, comparison=None, deadline=None, provenance=False, datetime_cells=False) -> dict:
     if not content or len(content) > MAX_FILE:
         raise ValueError("Размер книги должен быть от 1 байта до 5 МиБ.")
     if content.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
         raise ValueError("Сохраните незашифрованную копию книги в формате XLSX и загрузите её.")
-    sheets = read_workbook(content, comparison=comparison, deadline=deadline)
+    sheets = read_workbook(content, comparison=comparison, deadline=deadline,
+                           provenance=provenance, datetime_cells=datetime_cells)
     if not sheets:
         raise ValueError("В книге Excel нет листов.")
     try:
         with ZipFile(BytesIO(content)) as package:
             names = set(package.namelist())
             types = xml(package.read("[Content_Types].xml"))
-            if not any(element.get("PartName") == "/xl/workbook.xml" and element.get("ContentType") ==
-                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
-                       for element in types):
+            ns = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+            overrides = [part.get("ContentType") for part in types.findall(ns+"Override")
+                         if part.get("PartName", "").lower() == "/xl/workbook.xml"]
+            defaults = [part.get("ContentType") for part in types.findall(ns+"Default")
+                        if part.get("Extension", "").lower() == "xml"]
+            if (overrides or defaults) != [XLSX_MIME+".main+xml"] or any(
+                    marker in part.get("ContentType", "").lower()
+                    for part in types for marker in ("macroenabled", "macrosheet", "vbaproject")):
                 raise ValueError("Книга не является XLSX без макросов.")
             root = xml(package.read("_rels/.rels"))
             if not any(element.get("Type") == REL + "/officeDocument" and
@@ -53,7 +59,12 @@ def validate_xlsx(content: bytes, *, comparison=None, deadline=None) -> dict:
                 if CONNECTIONS in names and lowered.startswith("xl/pivotcache/"):
                     raise ValueError("Книга содержит сводные таблицы с потенциальной зависимостью от внешних данных.")
                 if lowered.endswith(".rels"):
+                    identifiers = set()
                     for element in xml(package.read(member)):
+                        identity = element.get("Id")
+                        if not identity or identity in identifiers:
+                            raise ValueError("Неоднозначный идентификатор связи Excel")
+                        identifiers.add(identity)
                         if element.get("TargetMode", "").lower() == "external":
                             raise ValueError("Внешние ссылки в книге Excel не поддерживаются.")
                         if element.get("Type") == f"{REL}/connections" and (

@@ -26,6 +26,7 @@ from .tools import describe, invoke, validate_arguments
 CORE = frozenset(presentation.TOOLS)
 DISCOVERABLE_READS = {'assignment_prepare', 'staff_find', 'staff_read', 'task_acceptance_evidence'}
 FACT_READS = {
+    'planning_workspace_list', 'planning_workspace_read', 'planning_workspace_composition',
     'calendar_evidence', 'calendar_read', 'checklist_catalog', 'components_read', 'draft_changes', 'draft_occurrences',
     'draft_policy', 'draft_read', 'drafts_find', 'equipment_executions', 'incidents_list', 'operation_read',
     'operations_list', 'overview_read', 'planning_context', 'plans_list', 'portfolio_list', 'portfolio_monthly_check', 'regulations_list',

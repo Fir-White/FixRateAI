@@ -6,9 +6,12 @@ import PublicationPanel from '@/features/planning/PublicationPanel';
 import { publicationApi as api,type PublicationProposal } from '@/shared/api/publication';
 import type { DraftRecord } from '@/shared/api/draftPlans';
 
+const session=vi.hoisted(()=>({profile:{permissionProfile:'legacy'}}));
+vi.mock('@/shared/session/SessionContext',()=>({useSession:()=>session}));
 const record={draft_id:'draft',revision:3} as DraftRecord;
 const proposal=(state:PublicationProposal['state']='prepared'):PublicationProposal=>({proposal_id:'proposal',draft_id:'draft',base_revision:3,state,created_at:'2026-11-13T12:00:00Z',expires_at:'2026-11-13T12:30:00Z',reason:'Проверенный источник',scope_note:'Выбранная строка, январь 2027',proposal_digest:'a'.repeat(64),summary:{added_tasks:2,changed_tasks:0,cancelled_tasks:0,occurrences:1,segments:2,total_person_hours:'3',selected_rows:1,unselected_rows:216,months:['2027-01']},validation:{validator_version:'test',status:'valid',checked_at:'2026-11-13T12:00:00Z',input_sha256:'a',resource_sha256:'b',total_issues:0,issue_counts:{},issues:[],total_person_hours:'3',placed_person_hours:'3',unplaced_segments:0,days:[],ready_for_real_plan:false},blockers:[],blocker_count:0,can_approve:state==='prepared',decided_by:state==='prepared'?null:'chief',decision_reason:state==='prepared'?null:'Проверено',approval_token:state==='approved'?'token':null,publication_id:state==='published'?'publication':null,published_at:null});
 beforeEach(()=>{
+  session.profile.permissionProfile='legacy';
   vi.restoreAllMocks();vi.spyOn(api,'list').mockResolvedValue({items:[],total:0});vi.spyOn(api,'profiles').mockResolvedValue({items:[{row_number:209,code:'1.4',title:'Обслуживание фильтра',included_rows:[]}],total:1});
   vi.spyOn(api,'prepare').mockResolvedValue(proposal());vi.spyOn(api,'get').mockResolvedValue(proposal());vi.spyOn(api,'changes').mockResolvedValue({items:[],total:0,worker_labels:{},equipment_labels:{}});
   vi.spyOn(api,'approve').mockResolvedValue(proposal('approved'));vi.spyOn(api,'reject').mockResolvedValue(proposal('rejected'));vi.spyOn(api,'publish').mockResolvedValue(proposal('published'));
@@ -47,8 +50,26 @@ it('keeps approval and live publication separate and requires consent twice',asy
   await waitFor(()=>expect(api.publish).toHaveBeenCalledWith('proposal','a'.repeat(64),'token',expect.any(String)));
   expect(await within(panel).findByRole('status',{name:'Состояние предложения'})).toHaveTextContent('Опубликовано');
 });
-it('does not expose chief decisions to a preparation-only role',async()=>{
-  const user=userEvent.setup(),panel=await opened(user,'prepared',false);expect(within(panel).queryByRole('button',{name:'Утвердить предложение'})).not.toBeInTheDocument();expect(panel).toHaveTextContent('доступны главному инженеру');
+it('explains unavailable approval without promising that a chief title grants it',async()=>{
+  const user=userEvent.setup(),panel=await opened(user,'prepared',false);
+  expect(within(panel).queryByRole('button',{name:'Утвердить предложение'})).not.toBeInTheDocument();
+  expect(panel).not.toHaveTextContent('доступны главному инженеру');
+  expect(screen.getAllByText(/У вашей учётной записи нет права утверждать и выпускать этот план/).length).toBeGreaterThan(0);
+  expect(api.approve).not.toHaveBeenCalled();expect(api.reject).not.toHaveBeenCalled();expect(api.publish).not.toHaveBeenCalled();
+});
+
+it('explains the release restriction before any proposal exists and preserves preparation',async()=>{
+  mount(false);
+  expect(screen.getByText(/У вашей учётной записи нет права утверждать и выпускать этот план/)).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Подготовить предложение к публикации'})).toBeEnabled();
+  expect(api.prepare).not.toHaveBeenCalled();expect(api.publish).not.toHaveBeenCalled();
+});
+it('identifies the unconfigured approver in MVP without suggesting a legacy switch',()=>{
+  session.profile.permissionProfile='mvp';
+  mount(false);
+  expect(screen.getByText(/В текущем профиле полномочия согласующего не настроены/)).toBeInTheDocument();
+  expect(screen.queryByText(/переключить.*legacy/i)).not.toBeInTheDocument();
+  expect(api.approve).not.toHaveBeenCalled();expect(api.publish).not.toHaveBeenCalled();
 });
 it('preserves the decision reason on stale failure and does not publish automatically',async()=>{
   vi.mocked(api.approve).mockRejectedValue(new Error('PLAN_STALE: доступность изменилась'));const user=userEvent.setup(),panel=await opened(user);

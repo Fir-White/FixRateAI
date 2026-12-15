@@ -7,9 +7,14 @@ import { PageHeader } from '@/shared/ui/PageHeader';
 import { Callout } from '@/shared/ui/Callout';
 import { canOpenSection,hasPermission } from '@/shared/lib/roles';
 import { PlanningNavigation } from '@/features/planning/PlanningNavigation';
+import {SavedTrainingPlans} from '@/features/planning/SavedTrainingPlans';
 import { LoadingState } from '@/shared/ui/States';
 import { workbooks } from '@/shared/api/workbooks';
 import { useMediaQuery } from '@/shared/lib/useMediaQuery';
+import { Button } from '@/shared/ui/Button';
+const PlanningWorkspaceEntry=lazy(()=>import('@/features/planning/PlanningWorkspaceEntry'));
+const DocumentAnalysis=lazy(()=>import('@/features/planning/DocumentAnalysis'));
+const WorkspaceSourceAttachment=lazy(()=>import('@/features/planning/WorkspaceSourceAttachment'));
 const RequirementsPanel=lazy(()=>import('@/features/planning/RequirementsPanel'));
 const OrderTable=lazy(()=>import('@/features/planning/OrderTable').then(module=>({default:module.OrderTable})));
 const WorkbookWorkspace=lazy(()=>import('@/features/planning/WorkbookWorkspace').then(module=>({default:module.WorkbookWorkspace})));
@@ -39,13 +44,14 @@ export function PlanningPage() {
   const standaloneUpload=uploadPage&&!uploadDialog;
   const listParams=new URLSearchParams();
   for(const [key,value] of params) {
-    if(['schedule_q','schedule_kind','schedule_offset'].includes(key))listParams.set(key,value);
+    if(['schedule_q','schedule_kind','schedule_offset','workspace'].includes(key))listParams.set(key,value);
   }
   const listSearch=listParams.toString();
   const listPath='/planning'+(listSearch?'?'+listSearch:'');
   const calendar=canOpenSection(profile?.role,'calendar');
   const mayReadProcurement=canOpenSection(profile?.role,'procurement');
-  const activeMode=uploadPage?'workbooks':mode==='requirements'?'requirements':mode==='orders'&&mayEditOrders?'orders':
+  const workspaceId=params.get('workspace')??'';
+  const activeMode=uploadPage?'workbooks':mode==='documents'&&mayEditWorkbooks?'documents':!bookId&&(mode==='workspace'||(!mode&&workspaceId))?'workspace':mode==='requirements'?'requirements':mode==='orders'&&mayEditOrders?'orders':
     mode==='catalog'||(!mode&&(params.has('catalog')||params.has('draft')))||profile?.role==='admin'?'catalog':mayReadWorkbooks?'workbooks':'home';
   const [visited,setVisited]=useState(()=>new Set([activeMode]));
   useEffect(()=>setVisited(previous=>previous.has(activeMode)?previous:new Set([...previous,activeMode])),[activeMode]);
@@ -74,7 +80,10 @@ export function PlanningPage() {
     selectPlanView:view=>update({view}),
     loadMonth:params.get('load_month')??'',selectLoadMonth:month=>update({load_month:month||null}),
   };
-  const portfolioWorkspace:CatalogWorkspace={...workspace,catalogId:'',draftId:params.get('portfolio')??'',draftRevision:Number(params.get('portfolio_revision'))||null,planView:params.get('portfolio_view')??'work',
+  const revisions=params.getAll('portfolio_revision');
+  const invalidRevision=revisions.length>1||revisions.length===1&&
+    (!/^[1-9]\d{0,9}$/.test(revisions[0])||Number(revisions[0])>2147483647);
+  const portfolioWorkspace:CatalogWorkspace={...workspace,preparationId:workspaceId||undefined,catalogId:'',draftId:params.get('portfolio')??'',draftRevision:revisions.length?Number(revisions[0]):null,planView:params.get('portfolio_view')??'work',
     selectDraft:record=>update({portfolio:record?.draft_id??null,portfolio_revision:record?String(record.revision):null}),
     selectPlanView:view=>update({portfolio_view:view}),
     loadMonth:params.get('portfolio_month')??'',selectLoadMonth:month=>update({portfolio_month:month||null}),
@@ -87,18 +96,51 @@ export function PlanningPage() {
     return '/planning?'+query;
   }
   if(uploadPage&&!mayEditWorkbooks)return <Navigate to="/planning" replace/>;
+  if(profile?.trainingSite&&mayEditWorkbooks&&mayEditPlan&&!uploadPage&&!bookId&&!workspaceId&&
+     (activeMode==='documents'||(activeMode==='workbooks'&&!mode))){
+    return <div className="space-y-4" key={scope}>
+      <PageHeader title="Планирование" actions={<Link className="text-sm text-accent" to="/planning?mode=workbooks">Редактор Excel и другие инструменты</Link>}/>
+      <Suspense fallback={<LoadingState/>}>
+        {activeMode==='documents'?<DocumentAnalysis timezone={profile.timezone} school/>:<SavedTrainingPlans resume/>}
+      </Suspense>
+    </div>;
+  }
+  if(activeMode==='requirements'&&invalidRevision)return <div role="alert">
+    <Callout tone="danger">Некорректная версия плана. Откройте сохранённую версию из списка.</Callout>
+    <Link to="/planning?mode=workspace">К подготовке обслуживания</Link>
+  </div>;
   if(activeMode==='home'&&mayReadProcurement)return <Navigate to={{pathname:'/procurement',search:params.toString()}} replace/>;
   return <div className="space-y-5" key={scope}>
     {standaloneUpload?(DEMO_MODE&&<PageHeader title="Загрузить график" actions={<Link className="text-sm text-accent underline" to={listPath}>К графикам</Link>}/>)
       :editorOpen?<h1 className="sr-only">Редактирование графика</h1>:<PageHeader title="Планирование ТО"/>}
     {!standaloneUpload&&<PlanningNavigation active={activeMode==='workbooks'?'graphs':'extra'}
       graphs={mayReadWorkbooks} procurement={mayReadProcurement} calendar={calendar}
-      extra={<>
+       extra={<>
+         {mayEditWorkbooks&&<Link to="/planning?mode=documents">Документы</Link>}
+         {mayEditPlan&&<Link to="/planning?mode=workspace">Подготовить обслуживание</Link>}
         <Link to={advancedPath('catalog')}>Подготовка из регламентов Excel</Link>
         <Link to={advancedPath('requirements')}>Состав работ по регламентам</Link>
         {mayEditOrders&&<Link to={advancedPath('orders')}>Таблица нарядов ТО</Link>}
       </>}/>}
     {DEMO_MODE?<Callout>Графики из Excel доступны на рабочем сервере.</Callout>:<Suspense fallback={<LoadingState/>}>
+      {activeMode==='documents'&&<DocumentAnalysis timezone={mayEditPlan?profile?.timezone:undefined}/>}
+      {activeMode==='workbooks'&&!bookId&&!uploadPage&&mayEditWorkbooks&&
+        <Link className="text-accent underline" to="/planning?mode=documents">Добавить документы Excel</Link>}
+      {activeMode==='workspace'&&<PlanningWorkspaceEntry workspaceId={workspaceId} siteName={profile?.siteName??'Текущий объект'} mayEdit={mayEditPlan}
+        onSelect={id=>update({mode:'workspace',workspace:id||null,book:null,version:null,sheet:null})}/>}
+      {activeMode==='workbooks'&&!bookId&&!uploadPage&&mayEditPlan&&<>
+        {mayEditWorkbooks&&<SavedTrainingPlans/>}
+        <details className="rounded-xl border border-line p-4">
+          <summary className="cursor-pointer font-semibold">Подготовить обслуживание из нескольких источников</summary>
+          <p className="my-3 text-sm text-muted">Соберите строки из разных книг для нового месячного черновика. Для просмотра готового плана этот шаг не нужен.</p>
+          <Button variant="secondary" onClick={()=>update({mode:'workspace'})}>Подготовить обслуживание</Button>
+        </details>
+        <h2 className="font-semibold">Графики для работы в Excel</h2>
+      </>}
+      {editorOpen&&workspaceId&&mayReadWorkbooks&&<WorkspaceSourceAttachment key={`${scope}:${workspaceId}:${bookId}:${version}`}
+        workspaceId={workspaceId} bookId={bookId} version={version}/>}
+      {workspaceId&&activeMode!=='workspace'&&activeMode!=='workbooks'&&<Link className="text-sm text-accent underline"
+        to={`/planning?${new URLSearchParams({mode:'workspace',workspace:workspaceId})}`}>Вернуться к подготовке обслуживания</Link>}
       {activeMode==='home'&&!mayReadProcurement&&<Callout>Действующий график и нагрузки объекта доступны в календаре и ресурсах.</Callout>}
       {activeMode==='workbooks'&&<WorkbookWorkspace bookId={bookId} version={version} initialSheet={params.get('sheet')??''}
         timezone={profile?.timezone??'UTC'} siteName={profile?.siteName} mayEdit={mayEditWorkbooks} uploadPage={uploadPage}

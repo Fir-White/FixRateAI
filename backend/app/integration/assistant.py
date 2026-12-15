@@ -318,6 +318,10 @@ def register_routes(app,views):
             return await run_in_threadpool(svc.reconcile_instruction_generation,v,row,request)
         if row['status']=='uncertain' and row['tool_name']=='workbook_operation_apply':
             return await run_in_threadpool(svc.reconcile_workbook_operation,v,row,request)
+        if row['status']=='uncertain' and row['tool_name'] in ('document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','training_plan_change'):
+            return await run_in_threadpool(svc.reconcile_document_action,v,row,request)
+        if row['status']=='uncertain' and row['tool_name']=='document_candidate_confirm':
+            return await run_in_threadpool(svc.reconcile_document_decision,v,row,request)
         if row['status']!='proposed':return svc.public_action(row)
         if row['expires_at']<svc.now():raise HTTPException(409,'Предложение истекло. Подготовьте новое по свежим данным.')
         if row['turn_id']:

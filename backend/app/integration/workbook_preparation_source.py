@@ -456,10 +456,10 @@ def inspect_preparation(content, *, sheet=None, manual=None):
     return _inspect_source(content, sheet=sheet, manual=manual)
 
 
-def inspect_source_links(content, *, sheet, manual=None) -> dict[tuple[int, int, str], dict]:
+def inspect_source_links(content, *, sheet, manual=None, deadline=None) -> dict[tuple[int, int, str], dict]:
     """Return coordinates and cell states, not values or planning decisions."""
     facts = {}
-    _inspect_source(content, sheet=sheet, manual=manual, link_facts=facts)
+    _inspect_source(content, sheet=sheet, manual=manual, link_facts=facts, deadline=deadline)
     return facts
 
 

@@ -111,6 +111,8 @@ export const ActionCard=memo(function ActionCard({action:original,title,onChange
   const before=action.before_snapshot?.preview;
   const isAssignment=action.tool_name==='task_assign';
   const isInstructionGeneration=action.tool_name==='instruction_generate';
+  const isDocumentAction=['document_analysis_create','document_analysis_existing','document_analysis_cancel',
+    'document_analysis_retry','document_analysis_undo','document_candidate_confirm','training_plan_change'].includes(action.tool_name);
   const instructionPath=instructionDraftPath(action);
   const isInstructionXlsx=action.tool_name==='workbook_instruction_apply';
   const isOperationXlsx=action.tool_name==='workbook_operation_apply';
@@ -189,9 +191,9 @@ export const ActionCard=memo(function ActionCard({action:original,title,onChange
     </div>}
     {action.status==='uncertain'&&<Callout tone="warning">
       Ответ после выполнения потерян. Проверьте состояние в системе перед новой командой. Повторное подтверждение не запустит действие ещё раз.
-       {(isInstructionGeneration||isOperationXlsx)&&<div className="mt-2">
+       {(isInstructionGeneration||isOperationXlsx||isDocumentAction)&&<div className="mt-2">
          <Button variant="secondary" disabled={busy} onClick={()=>void run(true)}>
-           {busy?'Проверяем запись…':isOperationXlsx?'Проверить, сохранилась ли версия':'Проверить, сохранился ли черновик'}
+           {busy?'Проверяем запись…':isDocumentAction?'Проверить результат по документу':isOperationXlsx?'Проверить, сохранилась ли версия':'Проверить, сохранился ли черновик'}
         </Button>
       </div>}
     </Callout>}

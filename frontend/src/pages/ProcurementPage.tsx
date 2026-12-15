@@ -1,5 +1,6 @@
 import { useEffect,useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link,useSearchParams } from 'react-router-dom';
+import {canOpenSection} from '@/shared/lib/roles';
 import { DEMO_MODE } from '@/shared/api/request';
 import { procurementPlansQuery, workbooks } from '@/shared/api/workbooks';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
@@ -74,6 +75,8 @@ export function ProcurementPage() {
   const scope=`${profile?.userId}:${profile?.siteId}:${profile?.role}`;
   return <div className="space-y-6">
     <PageHeader title="Закупки" description={profile?.siteName}/>
+    {params.get('workspace')&&canOpenSection(profile?.role,'planning')&&<Link className="text-sm text-accent underline"
+      to={`/planning?${new URLSearchParams({mode:'workspace',workspace:params.get('workspace')!})}`}>Вернуться к подготовке обслуживания</Link>}
     {DEMO_MODE ? <EmptyState title="Нет сохранённых планов" description="Планы закупок доступны на рабочем сервере."/>
       : <div key={scope} className="space-y-4">
         <nav aria-label="Виды потребности" className="flex flex-wrap gap-2">

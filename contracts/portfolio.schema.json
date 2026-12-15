@@ -67,6 +67,45 @@
       "title": "AssembleMonthlyDraft",
       "type": "object"
     },
+    "DocumentScope": {
+      "additionalProperties": false,
+      "properties": {
+        "analysis_id": {
+          "format": "uuid",
+          "title": "Analysis Id",
+          "type": "string"
+        },
+        "book_id": {
+          "format": "uuid",
+          "title": "Book Id",
+          "type": "string"
+        },
+        "version": {
+          "exclusiveMinimum": 0,
+          "title": "Version",
+          "type": "integer"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        },
+        "scope_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Scope Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "analysis_id",
+        "book_id",
+        "version",
+        "source_sha256",
+        "scope_sha256"
+      ],
+      "title": "DocumentScope",
+      "type": "object"
+    },
     "DraftPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -633,6 +672,17 @@
           "maxItems": 100,
           "title": "Workbook Evidence",
           "type": "array"
+        },
+        "workspace_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -745,6 +795,17 @@
     "RequirementsRequest": {
       "additionalProperties": false,
       "properties": {
+        "document_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DocumentScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "starts_on": {
           "format": "date",
           "title": "Starts On",
@@ -1472,6 +1533,34 @@
         "placement"
       ],
       "title": "WorkbookEvidenceFact",
+      "type": "object"
+    },
+    "WorkspaceScope": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace_id": {
+          "format": "uuid",
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "expected_revision": {
+          "maximum": 2147483646,
+          "minimum": 1,
+          "title": "Expected Revision",
+          "type": "integer"
+        },
+        "scope_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Scope Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "expected_revision",
+        "scope_sha256"
+      ],
+      "title": "WorkspaceScope",
       "type": "object"
     }
   }

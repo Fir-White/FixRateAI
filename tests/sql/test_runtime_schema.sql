@@ -14,13 +14,31 @@ BEGIN
         'technical_instruction_search','source_workbook_equipment','source_workbook_schedule_rows','source_workbook_preparations',
         'source_workbook_row_links','source_workbook_norm_reviews','workbook_catalog_sources','component_resource_commands',
         'procurement_sheets','procurement_line_versions','procurement_command_receipts',
-        'procurement_reminder_settings','component_reminder_settings','reminder_command_receipts','component_lifecycle_commands'
+        'procurement_reminder_settings','component_reminder_settings','reminder_command_receipts','component_lifecycle_commands',
+        'planning_workspaces','planning_workspace_commands','workbook_analysis_runs','workbook_analysis_blocks','document_decisions',
+        'document_batch_members','document_import_effects','document_region_results','training_plan_versions',
+        'site_source_operations','site_source_calendars','training_site_workers'
     ]) name WHERE NOT EXISTS (
         SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('public.'||name) AND c.contype='p');
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime table/primary key: %',missing; END IF;
     SELECT count(*) INTO amount FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
         WHERE n.nspname='public' AND c.contype='p' AND c.conrelid<>coalesce(to_regclass('public.fixrate_schema_migrations'),0::oid);
-    IF amount<>85 THEN RAISE EXCEPTION 'Expected 85 application primary keys, found %',amount; END IF;
+    IF amount<>97 THEN RAISE EXCEPTION 'Expected 97 application primary keys, found %',amount; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='document_batch_members'::regclass
+        AND convalidated AND contype='f' AND pg_get_constraintdef(oid)=
+        'FOREIGN KEY (site_id, analysis_id) REFERENCES workbook_analysis_runs(site_id, analysis_id) ON DELETE CASCADE')
+        THEN RAISE EXCEPTION 'Batch must reference an analysis within its site'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='workbook_analysis_runs'::regclass
+        AND convalidated AND contype='f' AND pg_get_constraintdef(oid)=
+        'FOREIGN KEY (site_id, book_id, version, source_sha256) REFERENCES source_workbook_versions(site_id, book_id, version, sha256)')
+        THEN RAISE EXCEPTION 'Analysis must reference the exact source bytes'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='planning_workspaces'::regclass
+        AND convalidated AND contype='f' AND pg_get_constraintdef(oid)=
+        'FOREIGN KEY (site_id, selected_draft_id, selected_revision) REFERENCES planning_draft_versions(site_id, draft_id, revision)')
+        THEN RAISE EXCEPTION 'Workspace must select the exact plan version within its site'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='planning_workspace_commands'::regclass
+        AND contype='u' AND pg_get_constraintdef(oid)='UNIQUE (site_id, actor_user_id, operation, request_id)')
+        THEN RAISE EXCEPTION 'Workspace receipts require site/actor/operation/request uniqueness'; END IF;
     SELECT string_agg(expected.rel||'.'||expected.col,', ') INTO missing FROM (VALUES
         ('schedule_entries','source_date'),('work_orders','overdue_since_at'),('work_reports','execution_context'),('work_readings','phase'),('evidence_files','verification_context'),('equipment','revision'),('work_orders','revision'),('work_orders','planned_end_at'),
         ('work_reports','checklist_snapshot'),('acceptance_reviews','decision_context'),
@@ -28,6 +46,8 @@ BEGIN
         ('work_assignments','start_at'),('work_assignments','end_at'),('work_assignments','qualification_snapshot'),
         ('work_assignments','reason'),('work_assignments','released_at'),('schedule_entries','source_occurrence_id'),
         ('schedule_entries','execution_slot'),
+        ('planning_workspaces','selected_scope_sha256'),('planning_workspaces','selected_for_revision'),
+        ('planning_workspace_commands','response_snapshot'),('planning_workspace_commands','request_sha256'),
         ('site_memberships','revision'),('site_memberships','employed_from'),('site_memberships','employed_until'),
         ('crews','revision'),('availability_slots','revision'),('availability_slots','is_active'),('user_skills','revision'),
         ('source_imports','system_id'),('source_imports','effective_from'),('source_imports','source_workbook'),
@@ -57,7 +77,7 @@ BEGIN
         WHERE c.table_schema='public' AND c.table_name=expected.rel AND c.column_name=expected.col);
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime columns: %',missing; END IF;
     SELECT string_agg(name,', ') INTO missing FROM unnest(ARRAY[
-        'users_email_casefold','work_assignments_current_worker','work_assignments_worker_interval',
+        'planning_workspace_site_updated','users_email_casefold','work_assignments_current_worker','work_assignments_worker_interval',
         'schedule_entries_source_occurrence','schedule_entries_binding_source_slot','employee_shift_rules_worker',
         'source_catalog_index_vector','assistant_graph_threads_conversation_idx','work_consumptions_attempt',
         'source_workbooks_site_created','source_workbook_editor_sessions_book','technical_instructions_by_operation',

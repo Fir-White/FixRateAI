@@ -34,6 +34,7 @@ from .calendar import _json_value, configured_pattern, checklist_for_rule, legac
 from .photo_evidence import photo_policy_field
 
 PREFIX='/api/v1/maintenance'
+OPERATIONAL_EDIT_ROLES=('admin','dispatcher')
 
 
 def _guard(v,*roles,permission=None,exact=False):
@@ -42,7 +43,7 @@ def _guard(v,*roles,permission=None,exact=False):
 
 
 @contextmanager
-def _edit(v,workers=(),roles=('admin','dispatcher'),exact_roles=False,*,_owns_transaction=True,permission=None):
+def _edit(v,workers=(),roles=OPERATIONAL_EDIT_ROLES,exact_roles=False,*,_owns_transaction=True,permission=None):
     """Use the same global user → membership → metadata lock order as BE05."""
     _guard(v,*roles,permission=permission,exact=exact_roles)
     with (service_transaction(v.session) if _owns_transaction else nullcontext()):
@@ -81,6 +82,16 @@ def _equipment(v,identity,lock=False):
 def equipment_response(row):
     return {key:getattr(row,key) for key in ('equipment_id','site_id','system_id','parent_equipment_id',
         'equipment_type_id','asset_code','name','serial_number','commissioned_on','location','properties','status','revision')}
+
+
+def save_system(v,command:SystemCreate):
+    """Called inside the owner's transaction, including a verified document import."""
+    _guard(v,permission="create_system",exact=True)
+    v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{'key':f'catalog:{v.principal.site_id}'})
+    row=v.repo.add('engineering_systems',site_id=v.principal.site_id,**command.model_dump())
+    v.session.flush()
+    _audit(v,'engineering_systems',row.system_id,'create',dict(revision=row.revision))
+    return dict(id=row.system_id,name=row.name,code=row.code,system_group=row.system_group,revision=row.revision)
 
 
 def save_equipment(v,data,identity=None,*,_locked=False):
@@ -396,10 +407,8 @@ def register_routes(app,views,db):
 
     @app.post(PREFIX+'/management/systems',status_code=201)
     def system_create(command:SystemCreate,v=Depends(views)):
-        with _edit(v,roles=('chief_engineer','admin','dispatcher'),exact_roles=True):
-            v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{'key':f'catalog:{v.principal.site_id}'})
-            row=v.repo.add('engineering_systems',site_id=v.principal.site_id,**command.model_dump())
-            return dict(id=row.system_id,name=row.name,code=row.code,system_group=row.system_group,revision=row.revision)
+        with _edit(v,permission="create_system"):
+            return save_system(v,command)
 
     @app.post(PREFIX+'/management/equipment-types',status_code=201)
     def type_create(command:NamedReference,v=Depends(views)):
@@ -523,7 +532,9 @@ def workforce_view(v):
     for row in pending:
         user=v.one('users',user_id=row.user_id)
         applications.append(dict(application_id=row.application_id,user_id=row.user_id,full_name=user.full_name,email=user.email,revision=row.revision))
-    return dict(staff=sorted(staff,key=lambda r:(r['full_name'],str(r['user_id']))),applications=applications,
+    return dict(capabilities=dict(edit_workforce=has_role(v.principal.role,OPERATIONAL_EDIT_ROLES),
+                                  manage_access=manages_access),
+        staff=sorted(staff,key=lambda r:(r['full_name'],str(r['user_id']))),applications=applications,
         crews=[dict(id=r.crew_id,name=r.name,is_active=r.is_active,revision=r.revision,
             members=[dict(user_id=m.user_id,valid_from=m.valid_from,valid_to=m.valid_to) for m in v.rows('crew_members',crew_id=r.crew_id)]) for r in v.rows('crews')],
         skills=[dict(id=r.skill_id,code=r.code,name=r.name,validity_required=r.validity_required) for r in v.rows('skills')],timezone=v.principal.timezone)

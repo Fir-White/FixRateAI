@@ -16,6 +16,7 @@ from app.workbook_cells import workbook_diff_page
 from app.workbooks import XLSX_MIME, validate_xlsx, workbook_filename
 from .catalog_imports import inspect as inspect_catalog, persist_draft, preview_payload
 from .management import PREFIX, _audit, _edit, _guard
+from .workbook_visibility import lock_source_digest
 
 
 BASE = PREFIX + "/workbooks"
@@ -41,7 +42,7 @@ def _not_found(*, headers=None):
 def read_version(v, book_id: UUID, version: int, *, include_content: bool = False) -> dict:
     fields = _FIELDS + (",w.content,w.schedule_options" if include_content else "")
     found = v.session.execute(text(f"""
-        SELECT {fields} FROM source_workbooks b JOIN source_workbook_versions w USING(site_id,book_id)
+        SELECT {fields} FROM shared_source_workbooks b JOIN source_workbook_versions w USING(site_id,book_id)
         WHERE b.site_id=:site AND b.book_id=:book_id AND w.version=:version
     """), dict(site=v.principal.site_id, book_id=book_id, version=version)).mappings().first()
     if found is None:
@@ -83,7 +84,7 @@ def _version_diff(book_id, base, target, *, offset, limit, summary_only, deadlin
 def lock_book(v, book_id):
     where = dict(site=v.principal.site_id, book=book_id)
     if v.session.scalar(text("""
-        SELECT book_id FROM source_workbooks WHERE site_id=:site AND book_id=:book FOR UPDATE
+        SELECT book_id FROM shared_source_workbooks WHERE site_id=:site AND book_id=:book FOR UPDATE
     """), where) is None:
         raise _not_found()
     return v.session.scalar(text("""
@@ -131,6 +132,7 @@ def change_type(v, book, kind):
 
 def append_version(v, book_id, current, content, checksum, schedule_options=None, *, sheet_count):
     """Append under the caller's authorized book lock."""
+    lock_source_digest(v, checksum, sharing=True)
     original = read_version(v, book_id, current)
     options = v.session.scalar(text("""SELECT schedule_options FROM source_workbook_versions
         WHERE site_id=:site AND book_id=:book AND version=:version"""),
@@ -157,19 +159,29 @@ def store_original(v, filename: str, content: bytes, document_type: WorkbookType
     require_editor(v)
     name, sheets = _checked(filename, content)
     _require_populated_workbook(sheets)
+    return _persist_original(v, name, content, sheets, document_type, analysis=False)
+
+
+def _persist_original(v, name, content, sheets, document_type, *, analysis):
+    """Analysis owns an outer batch transaction and must not link rows implicitly."""
     if document_type is None:
         document_type = ("registry" if "Оборудование" in sheets else
                          "maintenance_schedule" if "Работы" in sheets else
                          "parts" if "Детали" in sheets else "other")
     params = dict(site=v.principal.site_id, actor=v.principal.user_id, name=name, sha=sha256(content).hexdigest(),
                   document_type=document_type)
-    with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
+    with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook",
+               _owns_transaction=not analysis):
+        # Both entry points compete for the same original. Never wait for a
+        # parent book lock here: existing editors take book before digest.
+        lock_source_digest(v, params["sha"], sharing=False)
         book_id = v.session.scalar(text("""
-            INSERT INTO source_workbooks (site_id,filename,original_sha256,document_type)
-            VALUES (:site,:name,:sha,:document_type)
+            INSERT INTO source_workbooks (site_id,filename,original_sha256,document_type,analysis_only)
+            SELECT :site,:name,:sha,:document_type,:analysis
+            WHERE NOT EXISTS (SELECT 1 FROM source_workbooks WHERE site_id=:site AND original_sha256=:sha)
             ON CONFLICT (site_id,original_sha256) DO NOTHING
             RETURNING book_id
-        """), params)
+        """), dict(params, analysis=analysis))
         inserted = book_id is not None
         if inserted:
             v.session.execute(text("""
@@ -177,16 +189,17 @@ def store_original(v, filename: str, content: bytes, document_type: WorkbookType
                 VALUES (:site,:book_id,1,:sha,:content,:actor,:count)
             """), dict(params, book_id=book_id, content=content, count=len(sheets)))
             _audit(v, "source_workbooks", book_id, "upload", {"version": 1, "sha256": params["sha"], "document_type": document_type})
-            from .workbook_grid import link_registry_rows
-
-            link_registry_rows(v, book_id, 1, sheets)
+            if not analysis:
+                from .workbook_grid import link_registry_rows
+                link_registry_rows(v, book_id, 1, sheets)
         else:
             book_id = v.session.scalar(text("""
                 SELECT book_id FROM source_workbooks WHERE site_id=:site AND original_sha256=:sha
-                FOR KEY SHARE
             """), params)
             if book_id is None:
                 raise HTTPException(409, "Книгу удалили во время загрузки. Повторите загрузку.")
+        if analysis:
+            return dict(book_id=book_id, version=1, sha256=params["sha"]), inserted
         latest = 1 if inserted else v.session.scalar(text("""SELECT max(version) FROM source_workbook_versions
             WHERE site_id=:site AND book_id=:book"""), dict(params, book=book_id))
         return read_version(v, book_id, latest), inserted
@@ -224,7 +237,7 @@ def register_routes(app, views):
                             THEN 'requires_review' ELSE 'current' END
                           WHEN b.schedule_checked_version=w.version THEN coalesce(b.schedule_result->>'state','unchecked')
                           ELSE 'unchecked' END AS state
-              FROM source_workbooks b
+              FROM shared_source_workbooks b
               JOIN LATERAL (SELECT version,created_at,sheet_count,schedule_options FROM source_workbook_versions
                   WHERE site_id=b.site_id AND book_id=b.book_id ORDER BY version DESC LIMIT 1) w ON true
               WHERE b.site_id=:site AND (NOT :purchase_view OR (
@@ -233,7 +246,7 @@ def register_routes(app, views):
               UNION ALL
               SELECT NULL,c.import_id,c.filename,'maintenance_schedule',NULL,c.created_at,NULL,'{}'::jsonb,NULL,NULL,'unchecked'
               FROM regulation_catalog_imports c WHERE c.site_id=:site AND NOT :purchase_view AND NOT EXISTS (
-                 SELECT 1 FROM source_workbook_versions x WHERE x.site_id=c.site_id AND x.sha256=c.source_sha256)
+                 SELECT 1 FROM shared_source_workbook_versions x WHERE x.site_id=c.site_id AND x.sha256=c.source_sha256)
                 AND NOT EXISTS (SELECT 1 FROM deleted_catalogs d WHERE d.id=c.import_id)
             ), filtered AS (
               SELECT * FROM graphs WHERE (CAST(:kind AS text) IS NULL OR document_type=:kind)
@@ -272,7 +285,7 @@ def register_routes(app, views):
 
         response.headers.update(CACHE)
         if v.principal.role == "director" and document_type == "procurement_plan":
-            result = v.session.scalar(text("""SELECT b.schedule_result FROM source_workbooks b
+            result = v.session.scalar(text("""SELECT b.schedule_result FROM shared_source_workbooks b
                 WHERE b.site_id=:site AND b.book_id=:book AND b.document_type='procurement_plan'
                 AND b.schedule_checked_version=:version AND b.schedule_result ? 'procurement'
                 AND :version=(SELECT max(w.version) FROM source_workbook_versions w
@@ -330,13 +343,13 @@ def register_routes(app, views):
         params = dict(site=v.principal.site_id, offset=offset)
         items = v.session.execute(text(f"""
             SELECT {_FIELDS}
-            FROM (SELECT * FROM source_workbooks WHERE site_id=:site
+            FROM (SELECT * FROM shared_source_workbooks WHERE site_id=:site
                   ORDER BY created_at DESC,book_id LIMIT 25 OFFSET :offset) b
             JOIN LATERAL (SELECT version,sha256,size_bytes,created_by,created_at FROM source_workbook_versions
                           WHERE site_id=b.site_id AND book_id=b.book_id ORDER BY version DESC LIMIT 1) w ON true
             ORDER BY b.created_at DESC,b.book_id
         """), params).mappings().all()
-        total = v.session.scalar(text("SELECT count(*) FROM source_workbooks WHERE site_id=:site"), params)
+        total = v.session.scalar(text("SELECT count(*) FROM shared_source_workbooks WHERE site_id=:site"), params)
         return dict(items=[dict(row) for row in items], total=total)
 
     @app.post(BASE, status_code=201, response_model=WorkbookVersion)
@@ -382,12 +395,12 @@ def register_routes(app, views):
         response.headers.update(CACHE)
         params = dict(site=v.principal.site_id, book_id=book_id, offset=offset)
         total = v.session.scalar(text("""
-            SELECT count(*) FROM source_workbook_versions WHERE site_id=:site AND book_id=:book_id
+            SELECT count(*) FROM shared_source_workbook_versions WHERE site_id=:site AND book_id=:book_id
         """), params)
         if not total:
             raise _not_found()
         items = v.session.execute(text(f"""
-            SELECT {_FIELDS} FROM source_workbooks b JOIN source_workbook_versions w USING(site_id,book_id)
+            SELECT {_FIELDS} FROM shared_source_workbooks b JOIN source_workbook_versions w USING(site_id,book_id)
             WHERE b.site_id=:site AND b.book_id=:book_id ORDER BY w.version DESC LIMIT 25 OFFSET :offset
         """), params).mappings().all()
         if not items and offset < total:
@@ -410,6 +423,9 @@ def register_routes(app, views):
                 return Response(status_code=204, headers=CACHE)
             if current != expected_version:
                 raise HTTPException(409, "Книга изменилась. Обновите список и подтвердите удаление ещё раз.")
+            if v.session.scalar(text("""SELECT 1 FROM workbook_analysis_runs
+                    WHERE site_id=:site AND book_id=:book LIMIT 1"""), scope):
+                raise HTTPException(409, "DOCUMENT_ANALYSIS: книга используется как источник анализа. Удаление недоступно.")
             book = read_version(v, book_id, current)
             catalog_ids = v.session.scalars(text("""
                 SELECT c.import_id FROM regulation_catalog_imports c
@@ -442,7 +458,7 @@ def register_routes(app, views):
                       limit: int = Query(50, ge=1, le=100), summary_only: bool = Query(False), v=Depends(views)):
         _read_guard(v)
         rows = v.session.execute(text("""
-            SELECT version,sha256,content FROM source_workbook_versions
+            SELECT version,sha256,content FROM shared_source_workbook_versions
             WHERE site_id=:site AND book_id=:book AND version IN (:base,:target)
         """), dict(site=v.principal.site_id, book=book_id, base=base_version, target=version)).mappings()
         versions = {row["version"]: row for row in rows}
@@ -460,7 +476,7 @@ def register_routes(app, views):
         _guard(v, "chief_engineer", exact=True, permission="edit_source_workbook")
         base = v.session.execute(text("""
             SELECT latest.version AS latest_version, b.version,b.sha256,b.content
-            FROM (SELECT version FROM source_workbook_versions
+            FROM (SELECT version FROM shared_source_workbook_versions
                   WHERE site_id=:site AND book_id=:book ORDER BY version DESC LIMIT 1) latest
             LEFT JOIN source_workbook_versions b ON b.site_id=:site AND b.book_id=:book
                 AND b.version=:expected AND latest.version=:expected

@@ -55,6 +55,12 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "propose_workbook_row_links", "inspect_workbook_norm", "propose_workbook_norm_decision",
         }
         assert chief_api - engineer_api == {
+            "planning_workspace_composition","system_create",
+            "document_analysis_create","document_analysis_existing","document_analysis_list",
+            "document_analysis_read","document_source_calendar","document_analysis_candidates",
+            "document_candidate_matches","document_candidate_confirm","document_decision_read",
+            "document_analysis_cancel","document_analysis_undo","document_analysis_retry",
+            "training_plan_read","training_plan_change","training_plan_export",
             "workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
             "workbook_from_registry", "workbook_cells_save", "workbook_type", "workbook_delete",
             "workbook_issued_orders", "workbook_order_rows", "workbook_order_preview", "workbook_order_apply",

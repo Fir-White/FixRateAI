@@ -29,6 +29,9 @@ def verification_app():
     from uuid import UUID
 
     app = create_app(frontend_dist=Path(os.environ["FIXRATE_VERIFY_WEB_DIST"]))
+    if os.environ.get("FIXRATE_DI_TEST_RELEASES"):
+        from tests.fixtures.document_analysis_web import install_mock
+        install_mock()
     if raw := os.environ.get("FIXRATE_VERIFY_ANNUAL_GRANT"):
         site,assembly,year=json.loads(raw)
         app.state.synthetic_annual_release_grant=(UUID(site),UUID(assembly),int(year))
@@ -52,6 +55,7 @@ def main():
     parser.add_argument("--pg-bin", type=Path, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--grep", help="Optional Playwright test name filter")
+    parser.add_argument("--document-analysis", action="store_true", help="Synthetic package and local mock HTTP transport")
     parser.add_argument("--shift-budget-ui",action="store_true",help="Read synthetic whole-shift versions without business writes")
     parser.add_argument("--shift-policy-editor",action="store_true",help="Edit and create synthetic shift policies with a separate SQL mutation oracle")
     parser.add_argument("--procurement-ui",action="store_true",help="Check confirmed demand with chief/director using the isolated common-planning fixture")
@@ -107,6 +111,13 @@ def main():
                    untracked_sha256={path:sha256((ROOT/path).read_bytes()).hexdigest() for path in untracked})
         (output/"source-state.json").write_text(json.dumps(state,indent=2)+"\n",encoding="utf-8")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "backend"), str(ROOT)]), PYTHONUTF8="1")
+    env.pop("FIXRATE_DI_TEST_RELEASES",None)
+    env.pop("FIXRATE_DI_TEST_FILES",None)
+    if args.document_analysis:
+        if any(value for key,value in vars(args).items() if key not in ("pg_bin","output","document_analysis")):
+            parser.error("Run document analysis separately")
+        args.grep="document intelligence synthetic package"
+        env.update(FIXRATE_PERMISSION_PROFILE="mvp",FIXRATE_AGENT_LIVE="0",ASSISTANT_PROVIDER="ollama")
     for key in ("DATABASE_URL", "TEST_DATABASE_URL", "INTEGRATION_DATABASE_URL", "VITE_DEMO_MODE"):
         env.pop(key, None)
     env["PHOTO_REVIEW_PROVIDER"] = "aitunnel"  # Without AITUNNEL_API_KEY, cloud photo review reports unavailable.
@@ -275,6 +286,13 @@ def main():
             try:
                 migrate(engine)
                 seed_demo(engine, password)
+                if env.get("FIXRATE_DI_CALENDAR_TEST"):
+                    from app.integration.training_site import prepare_school
+                    assert engine.url.database=="fixrate_test_browser"
+                    prepare_school(engine,password)
+                if args.document_analysis:
+                    from tests.fixtures.document_analysis_web import prepare
+                    env["FIXRATE_DI_TEST_FILES"],env["FIXRATE_DI_TEST_RELEASES"]=prepare(engine,scratch)
                 if args.readme:
                     from tests.fixtures.readme_capture import prepare_readme_capture
 
@@ -424,6 +442,15 @@ def main():
                 browser_env.update(FIXRATE_MIXED_YEAR_TEST_DB=url,FIXRATE_MIXED_YEAR_PYTHON=sys.executable)
             try:
                 run("browser_e2e", command, browser_env, ROOT / "frontend")
+                if args.document_analysis:
+                    from tests.fixtures.document_analysis_web import verify_database
+                    engine=make_engine(url)
+                    try:
+                        outcome=verify_database(engine)
+                        (output/"document-analysis-postgres.json").write_text(json.dumps(outcome,indent=2)+"\n",encoding="utf-8")
+                        results.append(dict(check="document_analysis_postgres",exit_code=0))
+                    finally:
+                        engine.dispose()
             finally:
                 if shift_policy_editor is not None:
                     from tests.fixtures.shift_policy_editor_e2e import check_shift_policy_editor

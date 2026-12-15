@@ -167,7 +167,7 @@ def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=F
                         elif cell.attrib.get('t') == 'inlineStr': value = ''.join(cell.find(f'{{{NS}}}is').itertext())
                         elif value and cell.attrib.get('t','n')=='n' and int(cell.attrib.get('s','0')) in date_styles:
                             serial=Decimal(value)
-                            if not serial.is_finite() or serial<0:raise ValueError('Некорректная дата Excel')
+                            if not serial.is_finite() or serial<0 or serial>=2958466:raise ValueError('Некорректная дата Excel')
                             if not calendar1904 and int(serial)==60:raise ValueError('Excel содержит несуществующую дату 1900-02-29')
                             base=datetime(1904,1,1) if calendar1904 else datetime(1899,12,31) if serial<60 else datetime(1899,12,30)
                             value=((base+timedelta(seconds=round(serial*86400))).isoformat() if datetime_cells

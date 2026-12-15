@@ -7,7 +7,16 @@ from pydantic import Field,model_validator
 from app.schemas.draft_plans import Model,GenerationInput,AllowedInterval
 from app.schemas.maintenance import ExecutionSlot
 
+class DocumentScope(Model):
+    analysis_id: UUID
+    book_id: UUID
+    version: int = Field(gt=0)
+    source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    scope_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class RequirementsRequest(Model):
+    document_scope: DocumentScope | None = Field(default=None,exclude_if=lambda value:value is None)
     starts_on: date
     ends_on: date
     include_regulations: bool = True

@@ -32,13 +32,22 @@ def test_entire_authenticated_business_api_is_accounted_for(assistant_case):
         assert (tool.method,tool.path) in {(m,r.path) for r in app.routes if isinstance(r,APIRoute) for m in r.methods}
         schema=describe(app,tool)
         if file_fields(app,tool):
-            for name in file_fields(app,tool):assert schema['inputSchema']['properties']['body']['properties'][name]['format']=='uuid'
+            for name in file_fields(app,tool):
+                field=schema['inputSchema']['properties']['body']['properties'][name]
+                if field.get('type')=='array':
+                    assert field['items']['format']=='uuid' and field['minItems']==1 and field['maxItems']==10
+                else:assert field['format']=='uuid'
     assert all(t.mode=='read' or t.name=='chat_model_select' or t.name.startswith(('notification','profile_email','site_switch','session_logout')) for t in available(app,'director').values())
     assert 'staff_edit' in available(app,'admin') and 'staff_edit' not in available(app,'engineer')
     permitted={'users_list','enrollment_read','enrollment_create','application_decide','staff_edit','equipment_type_create'}
-    assert permitted <= available(app,'chief_engineer').keys()
+    if os.environ.get('FIXRATE_PERMISSION_PROFILE') == 'mvp':
+        assert (permitted | {'operation_edit'}).isdisjoint(available(app,'chief_engineer'))
+        assert permitted <= available(app,'admin').keys()
+    else:
+        assert permitted <= available(app,'chief_engineer').keys()
+        assert 'operation_edit' in available(app,'chief_engineer')
     assert permitted.isdisjoint(available(app,'dispatcher'))
-    assert 'operation_edit' in available(app,'chief_engineer') and 'operation_edit' not in available(app,'executor')
+    assert 'operation_edit' not in available(app,'executor')
     assert 'photo_upload' in available(app,'executor') and 'photo_upload' not in available(app,'director')
     assert 'draft_photo_advice' in available(app,'executor') and 'draft_photo_advice' not in available(app,'engineer')
     from scripts.assistant_capabilities import manifest

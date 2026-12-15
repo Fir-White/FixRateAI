@@ -211,7 +211,7 @@ export function MaintenanceInbox() {
     <ul>{group.map(item => {
       const type = presentation(item.message);
        const reminder = role==='chief_engineer'&&typeof item.navigateTo==='string'
-         && /^\/(?:procurement\?|equipment\/[a-f0-9-]{36}\?)/i.test(item.navigateTo) ? item.navigateTo : null;
+         && /^\/(?:procurement\?|equipment\/[a-f0-9-]{36}\?|planning\?mode=documents&analysis=[a-f0-9-]{36}$)/i.test(item.navigateTo) ? item.navigateTo : null;
        const target = item.taskId ? taskPathForRole(role, item.taskId) : reminder;
        const proposal = role === "executor" && item.instructionProposalId;
        const path = target && proposal ? `${target}?${new URLSearchParams({instruction_proposal: proposal})}` : target;

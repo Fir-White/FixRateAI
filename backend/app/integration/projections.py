@@ -93,6 +93,26 @@ class Views:
         order = (cached.get(task_id) or [None])[0] if cached is not None else self.session.scalar(query)
         if order is None:
             raise HTTPException(404, "Задание не найдено")
+        if lock and "training_segment" in order.operation_snapshot:
+            # Acquire the global user lock first. A separate READ COMMITTED statement
+            # below must see memberships committed while we were waiting for it.
+            worker=self.session.scalar(text("""SELECT w.user_id FROM training_site_workers w
+                JOIN users u USING(user_id)
+                WHERE w.site_id=:site AND w.slot=:slot FOR UPDATE OF w,u"""),
+                dict(site=order.site_id,slot=order.operation_snapshot["training_slot"]))
+            if not worker:
+                raise HTTPException(409,"Учебное назначение больше не действует.")
+            valid=self.session.scalar(text("""SELECT true FROM training_site_workers w
+                JOIN site_memberships m USING(site_id,user_id) JOIN users u USING(user_id)
+                JOIN work_assignments a USING(site_id,user_id)
+                WHERE w.site_id=:site AND w.slot=:slot AND a.work_order_id=:task
+                AND m.role='technician' AND u.is_active AND m.is_active
+                AND a.status NOT IN ('cancelled','declined')
+                AND NOT EXISTS (SELECT FROM site_memberships other WHERE other.user_id=w.user_id
+                    AND other.site_id<>w.site_id AND other.is_active)
+                FOR SHARE OF w,m,u"""),dict(site=order.site_id,slot=order.operation_snapshot["training_slot"],task=task_id))
+            if not valid:
+                raise HTTPException(409,"Учебное назначение больше не действует.")
         if self.principal.role == "executor" and not any(
                 a.user_id == self.principal.user_id and a.status not in ("cancelled", "declined")
                 for a in self.rows("work_assignments", work_order_id=task_id)):

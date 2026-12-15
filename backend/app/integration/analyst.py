@@ -96,7 +96,12 @@ def notification_scope(v):
     configured = table.event_key.not_like(f"{CONFIGURED_PREFIX}%")
     if v.principal.role == "chief_engineer":
         configured = or_(configured, visibility(site_id,user_id))
-    return table, (table.site_id == site_id, table.user_id == user_id, visible, configured)
+    documents=table.event_key.not_like("document-analysis:%")
+    if v.principal.role=="chief_engineer":
+        from app.security.permissions import permits
+        if permits(v.principal.role,"edit_source_workbook"):
+            documents=or_(documents,still_chief)
+    return table, (table.site_id == site_id, table.user_id == user_id, visible, configured,documents)
 
 
 def validate_execution(v,order,report,payload,submitting=False):
@@ -310,6 +315,8 @@ def register_analyst_routes(app,views,photo_path,editable):
         from .configured_reminders import NOTICE_PREFIX as CONFIGURED_PREFIX, navigation
         links=navigation(v.session,v.principal.site_id,v.principal.user_id,
             [n.event_key for n in rows if n.event_key.startswith(CONFIGURED_PREFIX)])
+        links.update({n.event_key:"/planning?mode=documents&analysis="+n.event_key.split(":",1)[1]
+                      for n in rows if n.event_key.startswith("document-analysis:")})
         return [dict(id=str(n.notification_id),message=n.message,taskId=str(n.work_order_id) if n.work_order_id else None,
                      createdAt=n.created_at,readAt=n.read_at, **({"navigateTo":links[n.event_key]} if n.event_key in links else {}), **(
                          {"instructionProposalId": n.event_key.removeprefix(PROPOSAL_NOTICE_PREFIX)}

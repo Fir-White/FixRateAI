@@ -35,7 +35,7 @@ class SourceRef(ApiModel):
 
 class EquipmentCreate(ApiModel):
     site_id: UUID
-    equipment_type_id: UUID
+    equipment_type_id: UUID | None = None
     inventory_code: Text
     name: Text
     commissioned_on: date | None = None

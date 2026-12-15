@@ -19,9 +19,11 @@ from sqlalchemy import text
 EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
 SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'component_install', 'component_replace', 'procurement_line_save', 'procurement_reminder_save', 'component_reminder_save', 'catalog_decision', 'instruction_generate',
+                                 'document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_candidate_confirm','training_plan_change',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
                                   'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
-                                   'workbook_row_links_save','workbook_norm_decide','portfolio_monthly_assembly'}
+                                    'workbook_row_links_save','workbook_norm_decide','portfolio_monthly_assembly',
+                                    'planning_workspace_create','planning_workspace_update','planning_workspace_select_plan'}
 _SUMMARIES = {
     'confirmed': 'Изменение проверено по сохранённому состоянию.',
     'failed': 'Сохранённое состояние не подтверждает запрошенное изменение.',
@@ -85,7 +87,7 @@ def _facts(value):
     task = value.get('task') if isinstance(value.get('task'), dict) else value
     execution = value.get('execution') if isinstance(value.get('execution'), dict) else {}
     decision = value.get('decision') if isinstance(value.get('decision'), dict) else {}
-    facts = {'id': _uuid(task.get('document_id') or task.get('component_id') or task.get('equipment_id') or task.get('id') or task.get('user_id') or task.get('draft_id')),
+    facts = {'id': _uuid(task.get('workspace_id') or task.get('document_id') or task.get('component_id') or task.get('equipment_id') or task.get('id') or task.get('user_id') or task.get('draft_id')),
              'revision': _revision(task.get('revision'))}
     states = {'active', 'under_repair', 'retired', 'draft', 'assigned', 'in_progress',
               'submitted', 'accepted', 'rework_required', 'cancelled'}
@@ -467,6 +469,84 @@ def _reminder_postcondition(tool_name,arguments,receipt,before,after):
     return result('confirmed' if all(checks) else 'failed','postcondition_verified' if all(checks) else 'postcondition_mismatch',checks)
 
 
+def _workspace_postcondition(tool_name, arguments, receipt, before, after):
+    from app.schemas.planning_workspaces import WorkspaceCreate, WorkspaceUpdate
+    creating = tool_name == 'planning_workspace_create'
+    try:
+        command = (WorkspaceCreate if creating else WorkspaceUpdate).model_validate(arguments['body'])
+        fields = command.model_dump(mode='json')
+        if not creating:
+            fields = {key:value for key,value in fields.items() if key in command.model_fields_set}
+    except (ValidationError, KeyError, TypeError):
+        return _outcome('unverified', 'invalid_workspace_command', before, receipt, after)
+    identity = _uuid(receipt.get('workspace_id'))
+    revision = _revision(receipt.get('revision'))
+    if not identity or not revision or after.get('workspace_id') != identity:
+        return _outcome('unverified', 'workspace_receipt_mismatch', before, receipt, after)
+    if after.get('revision') != revision:
+        return _outcome('unverified', 'readback_revision_changed', before, receipt, after)
+    wanted = {key:value for key,value in fields.items() if key not in ('request_id','expected_revision')}
+    checks = [receipt.get('site_id') == after.get('site_id')]
+    if creating:
+        checks.extend((revision == 1,receipt.get('selected_plan') is None,after.get('selected_plan') is None,
+                       receipt.get('published_count') == 0,after.get('published_count') == 0))
+    else:
+        if not before or before.get('revision') != command.expected_revision:
+            return _outcome('unverified', 'before_revision_mismatch', before, receipt, after)
+        changed = any(before.get(key) != value for key,value in wanted.items())
+        def selected_identity(value):
+            plan=value.get('selected_plan') or {}
+            return (plan.get('draft_id'),plan.get('revision'))
+        checks.extend((selected_identity(receipt)==selected_identity(before)==selected_identity(after),
+                       receipt.get('published_count')==before.get('published_count')==after.get('published_count')))
+        checks.extend((identity == arguments.get('path', {}).get('workspace_id') == before.get('workspace_id'),
+                       revision == command.expected_revision + int(changed)))
+        for key in ('title','intent','period','system_ids','source_refs'):
+            if key not in wanted:
+                checks.append(receipt.get(key) == before.get(key) == after.get(key))
+    for key,value in wanted.items():
+        checks.append(receipt.get(key) == value == after.get(key))
+    result = _outcome('confirmed' if all(checks) else 'failed',
+                      'workspace_saved' if all(checks) else 'postcondition_mismatch',
+                      before, receipt, after, checks)
+    if result['status'] == 'confirmed':
+        result['summary'] = 'Подготовка сохранена. Нормативы, задания и календарь не изменены.'
+    return result
+
+
+def _workspace_selection_postcondition(arguments,receipt,before,after):
+    def result(status,reason,checks=()):
+        return _outcome(status,reason,before,receipt,after,checks)
+    from app.schemas.planning_workspaces import WorkspaceSelectPlan
+    try:
+        command=WorkspaceSelectPlan.model_validate(arguments['body'])
+    except (ValidationError,KeyError,TypeError):
+        return result('unverified','invalid_workspace_selection')
+    if not before or before.get('revision')!=command.expected_revision:
+        return result('unverified','before_revision_mismatch')
+    if receipt.get('revision')!=after.get('revision'):
+        return result('unverified','readback_revision_changed')
+    def selected(value):
+        plan=value.get('selected_plan') or {}
+        return (plan.get('draft_id'),plan.get('revision'))
+    target=(str(command.draft_id),command.plan_revision)
+    expected=command.expected_revision+int(selected(before)!=target)
+    checks=[receipt.get('revision')==after.get('revision')==expected,
+            receipt.get('workspace_id')==before.get('workspace_id')==after.get('workspace_id')==arguments.get('path',{}).get('workspace_id'),
+            receipt.get('site_id')==before.get('site_id')==after.get('site_id'),
+            selected(receipt)==target==selected(after),
+            bool(before.get('selected_plan')) and before['selected_plan'].get('stale') is False,
+            (receipt.get('selected_plan') or {}).get('stale') is False,
+            (after.get('selected_plan') or {}).get('stale') is False]
+    checks.extend(receipt.get(key)==before.get(key)==after.get(key) for key in
+                  ('title','intent','period','system_ids','source_refs'))
+    outcome=result('confirmed' if all(checks) else 'failed',
+                   'workspace_plan_selected' if all(checks) else 'postcondition_mismatch',checks)
+    if outcome['status']=='confirmed':
+        outcome['summary']='Выбрана точная версия плана для подготовки. План и календарь не изменены.'
+    return outcome
+
+
 def verify_postcondition(tool_name, arguments, receipt, before=None, after=None):
     """Verify known operation semantics from validated server data, never text.
 
@@ -483,6 +563,10 @@ def verify_postcondition(tool_name, arguments, receipt, before=None, after=None)
         return result('unverified', 'invalid_command')
     if not receipt or not after:
         return result('unverified', 'readback_or_receipt_missing')
+    if tool_name=='planning_workspace_select_plan':
+        return _workspace_selection_postcondition(arguments,receipt,before,after)
+    if tool_name in ('planning_workspace_create','planning_workspace_update'):
+        return _workspace_postcondition(tool_name, arguments, receipt, before, after)
     if tool_name == 'staff_edit':
         return _staff_postcondition(arguments, receipt, before, after)
     if tool_name == 'component_edit':
@@ -664,6 +748,65 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
     # rechecks it. A tool descriptor does not confer authorization.
     from .tools import TOOLS
     try:
+        if tool.name=='training_plan_change':
+            value=_unwrap(receipt) or {}
+            read=next(item for item in TOOLS if item.name=="training_plan_read")
+            params=dict(path=arguments["path"],query=dict(revision=arguments["body"]["expected_revision"]+1))
+            saved=_unwrap(await invoke(app,read,params,headers)) or {}
+            checks=[value.get(k)==saved.get(k) and k in saved for k in
+                    ("revision","state","request_id","action","analysis_id","order_count")]
+            checks.append(saved.get("request_id")==str(arguments["body"]["request_id"]))
+            return _outcome("confirmed" if all(checks) else "unverified","training_plan_readback",
+                            before,receipt,value,checks)
+        if tool.name=='document_candidate_confirm':
+            value=_unwrap(receipt) or {}
+            identity=_uuid(value.get('decision_id'))
+            if not identity:
+                return _outcome('unverified','document_decision_missing',before,receipt,None)
+            read=next(item for item in TOOLS if item.name=='document_decision_read')
+            after=await invoke(app,read,validate_arguments(app,read,{'path':{
+                'analysis_id':arguments['path']['analysis_id'],'decision_id':identity}}),headers)
+            body=arguments['body']
+            checks=(str(after.get('decision_id'))==identity,
+                    str(after.get('analysis_id'))==arguments['path']['analysis_id'],
+                    after.get('block_id')==arguments['path']['block_id'],
+                    str(after.get('equipment_id'))==body['equipment_id'],
+                    after.get('equipment_revision')==body['equipment_revision'],
+                    after.get('preview_sha256')==body['preview_sha256'])
+            return _outcome('confirmed' if all(checks) else 'unverified','document_decision_readback',before,receipt,
+                            {'decision_id':identity},checks)
+        if tool.name in ('document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo'):
+            value = _unwrap(receipt) or {}
+            entries = value.get('items') if tool.name == 'document_analysis_create' else [value]
+            if not isinstance(entries,list) or not entries or len(entries)>10:
+                return _outcome('unverified','document_receipt_missing',before,receipt,None)
+            read = next(item for item in TOOLS if item.name == 'document_analysis_read')
+            checks=[]
+            for entry in entries:
+                identity = _uuid(entry.get('analysis_id')) if isinstance(entry,dict) else None
+                if not identity:
+                    return _outcome('unverified','document_receipt_missing',before,receipt,None)
+                after = await invoke(app,read,validate_arguments(app,read,{'path':{'analysis_id':identity}}),headers)
+                checks.extend((after.get('analysis_id')==identity,after.get('book_id')==entry.get('book_id'),
+                               after.get('version')==entry.get('version'),
+                               after.get('source_sha256')==entry.get('source_sha256'),
+                               isinstance(after.get('revision'),int) and after['revision']>=entry.get('revision',0)))
+                if tool.name=='document_analysis_cancel':
+                    checks.append(after.get('state')=='cancelled')
+                if tool.name=='document_analysis_undo':
+                    checks.append(after.get('manifest',{}).get('undone') is True)
+            return _outcome('confirmed' if all(checks) else 'unverified','document_readback',before,receipt,
+                            {'count':len(entries)},checks)
+        if tool.name in ('planning_workspace_create','planning_workspace_update','planning_workspace_select_plan'):
+            value = _unwrap(receipt) or {}
+            identity = _uuid(value.get('workspace_id'))
+            if not identity:
+                return _outcome('unverified', 'workspace_receipt_missing', before, receipt, None)
+            read = next(item for item in TOOLS if item.name == 'planning_workspace_read')
+            after = await invoke(app, read, validate_arguments(app, read, {
+                'path': {'workspace_id': identity},
+            }), headers)
+            return verify_postcondition(tool.name, arguments, receipt, before, after)
         if tool.name in ('component_install','component_replace'):
             value=_unwrap(receipt) or {}
             target=value.get('removed') if tool.name=='component_replace' else value

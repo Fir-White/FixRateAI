@@ -69,11 +69,14 @@ class Principal:
     email: str
     site_name: str
     timezone: str
+    training: bool=False
 
     def profile(self):
         payload = dict(userId=str(self.user_id), siteId=str(self.site_id), role=self.role,
                        name=self.name, email=self.email, siteName=self.site_name, timezone=self.timezone,
                        **public_permissions(self.role))
+        if self.training:
+            payload["trainingSite"]=True
         if self.role == "chief_engineer":
             from app.onlyoffice import OfficeSettings
 
@@ -91,7 +94,7 @@ def authenticate(request: Request, session, *, lock: bool = False) -> Principal:
     if not token:
         raise HTTPException(401, "Сессия отсутствует")
     row = session.execute(text("""
-        SELECT u.user_id,u.full_name,u.email,m.site_id,m.role,s.name,s.timezone,x.csrf_hash
+        SELECT u.user_id,u.full_name,u.email,m.site_id,m.role,s.name,s.timezone,x.csrf_hash,s.is_training
         FROM fixrate_sessions x JOIN users u USING(user_id)
         JOIN site_memberships m ON m.user_id=x.user_id AND m.site_id=x.site_id
         JOIN sites s ON s.site_id=m.site_id
@@ -115,7 +118,7 @@ def authenticate(request: Request, session, *, lock: bool = False) -> Principal:
         if not csrf or not hmac.compare_digest(digest(csrf), row["csrf_hash"]):
             raise HTTPException(403, "Недействительный CSRF токен")
     return Principal(row["user_id"], row["site_id"], SQL_ROLES[row["role"]],
-                     row["full_name"], row["email"], row["name"], row["timezone"])
+                     row["full_name"], row["email"], row["name"], row["timezone"],row["is_training"])
 
 
 def create_session(session, user_id, site_id):

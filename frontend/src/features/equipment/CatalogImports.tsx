@@ -24,6 +24,7 @@ export interface CatalogWorkspace {
   selectCatalog:(id:string)=>void;selectStage:(stage:'prepare'|'plan')=>void;
   selectDraft:(record:DraftRecord|null)=>void;selectPlanView:(view:string)=>void;
   loadMonth?:string;selectLoadMonth?:(month:string)=>void;
+  preparationId?:string;
 }
 export function CatalogImports({mayImport,mayConfirm=false,mayPlan=mayImport,siteName,timezone='UTC',workspace,onOpenWorkbook,openWorkbookId}:{mayImport:boolean;mayConfirm?:boolean;mayPlan?:boolean;siteName?:string;timezone?:string;workspace?:CatalogWorkspace;onOpenWorkbook?:(id:string)=>void;openWorkbookId?:string}) {
   const [file,setFile]=useState<File|null>(null),[preview,setPreview]=useState<CatalogPreview|null>(null);

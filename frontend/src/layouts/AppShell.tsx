@@ -85,7 +85,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
     return null;
   }
 
-  const { primary, more } = workspaceNavigation(profile.role);
+  const { primary, more } = workspaceNavigation(profile.role,profile.trainingSite);
   const items = [...primary, ...more];
   const searchItems: {to: string; label: string}[] = [...items];
   if (!items.some(item => item.to === "/calendar") && canOpenSection(profile.role, "calendar")) {

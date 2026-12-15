@@ -181,7 +181,9 @@ async def propose(app,session,principal,thread,tool,args,explanation,headers,tur
         raise HTTPException(422,'Операция или карточка не соответствует явной команде пользователя. Используйте указанные действие и идентификатор.')
     from .tools import file_fields
     for name in file_fields(app,tool):
-        if args.get('body',{}).get(name):owned(app,args['body'][name])
+        value=args.get('body',{}).get(name)
+        if value:
+            for identity in value if isinstance(value,list) else [value]:owned(app,identity)
     assignment_summary={} if tool.name=='task_assign' else None
     before=await preflight(app,tool,args,headers,assignment_summary=assignment_summary)
     if tool.name == 'workbook_delete':
@@ -199,6 +201,9 @@ async def propose(app,session,principal,thread,tool,args,explanation,headers,tur
                      f"Операция: {before['operation_title']} ({before['operation_code']}).\n"
                      + model_note +
                      "После подтверждения модель сохранит черновик. Для публикации проверьте его и отдельно утвердите редакцию.")
+    if tool.name in ('document_analysis_create','document_analysis_existing','document_analysis_retry') and args.get('body',{}).get('external_consent') is True:
+        explanation=("После подтверждения содержимое выбранных документов будет передано внешнему провайдеру GigaChat. "
+                     "Может взиматься плата. Это разрешение относится только к данному запуску.")
     if tool.name=='workbook_instruction_apply':
         explanation=(f"Инструкция «{before['title']}», редакция {before['expected_revision']}.\n"
                      "Сверьте текст правки. Подтверждение сохранит только черновик, не изменяя действующую инструкцию.")
@@ -477,7 +482,8 @@ async def confirm(app,session,principal,row,headers,secret_values=None):
             value['operation_id']=before['operation_id']
         if tool.name=='workbook_operation_apply':
             value=_workbook_operation_result(value,before)
-        status='uncertain' if tool.name in ('catalog_decision','instruction_generate','workbook_instruction_apply',
+        status='uncertain' if tool.name in ('document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_candidate_confirm','training_plan_change',
+             'catalog_decision','instruction_generate','workbook_instruction_apply',
             'workbook_operation_apply','task_instruction_change_confirm','started_instruction_propose',
              'started_instruction_confirm','workbook_delete','workbook_row_links_save','workbook_norm_decide','portfolio_monthly_assembly'
             ) and verification['status']!='confirmed' else 'succeeded'
@@ -487,8 +493,11 @@ async def confirm(app,session,principal,row,headers,secret_values=None):
         result=dict(message=str(exc.detail)[:2000],status_code=exc.status_code)
     except BaseException:
         status='uncertain';result=dict(message='Результат выполнения не подтверждён. Проверьте карточку объекта перед новой командой.')
-    session.execute(text('UPDATE assistant_actions SET status=:status,result=CAST(:result AS jsonb),finished_at=now() WHERE action_id=:id'),dict(id=row['action_id'],status=status,result=dump(result)))
-    audit(session,principal,row['action_id'],status,dict(tool=tool.name,payload_sha256=row['payload_sha256']))
+    updated=session.execute(text("""UPDATE assistant_actions SET status=:status,result=CAST(:result AS jsonb),finished_at=now()
+        WHERE action_id=:id AND (status='executing' OR (status='uncertain' AND :status='failed'))"""),
+        dict(id=row['action_id'],status=status,result=dump(result)))
+    if updated.rowcount:
+        audit(session,principal,row['action_id'],status,dict(tool=tool.name,payload_sha256=row['payload_sha256']))
     session.commit()
     return public_action(action(session,principal,row['action_id']))
 
@@ -528,6 +537,121 @@ def reconcile_instruction_generation(v,row,request):
 def _workbook_operation_result(receipt,before):
     return {key:receipt[key] for key in ('binding_id','rule_version','title','operation_id','valid_from')
             if key in receipt} | {'equipment_id':before['equipment_id']}
+
+
+def reconcile_document_decision(v,row,request):
+    from uuid import uuid5
+    from app.integration.workbooks import require_editor
+    from app.security.sessions import authenticate
+    from app.integration.management import _edit
+    from .action_outcomes import _outcome
+    require_editor(v)
+    with _edit(v,roles=("chief_engineer",),exact_roles=True,permission="edit_source_workbook",_owns_transaction=False):
+        current=authenticate(request,v.session,lock=True)
+    principal=v.principal
+    if (current.user_id,current.site_id,current.role)!=(principal.user_id,principal.site_id,principal.role):
+        raise HTTPException(403,'Контекст доступа изменился')
+    if not v.session.scalar(text("SELECT is_active FROM sites WHERE site_id=:site FOR SHARE"),{"site":principal.site_id}):
+        raise HTTPException(403,'Объект недоступен')
+    args=row["arguments"]
+    body=args["body"]
+    receipt_id=uuid5(principal.site_id,f"document-link:{principal.user_id}:{UUID(body['request_id'])}")
+    saved=v.session.scalar(text("""SELECT after_snapshot FROM audit_events WHERE site_id=:site AND actor_user_id=:actor
+        AND entity_type='document_decisions' AND entity_id=:id AND action='confirm'"""),
+        dict(site=principal.site_id,actor=principal.user_id,id=receipt_id))
+    intent=dict(analysis_id=args["path"]["analysis_id"],block_id=args["path"]["block_id"],
+                **{key:value for key,value in body.items() if key!="request_id"})
+    if not saved or saved.get("intent")!=intent:
+        return public_action(row)
+    receipt=saved["response"]
+    decision=v.session.execute(text("""SELECT analysis_id,block_id,equipment_id,equipment_revision,preview_sha256
+        FROM document_decisions WHERE site_id=:site AND decision_id=:id FOR SHARE"""),
+        dict(site=principal.site_id,id=UUID(receipt["decision_id"]))).mappings().first()
+    checks=(bool(decision),bool(decision and str(decision["analysis_id"])==intent["analysis_id"]),
+            bool(decision and decision["block_id"]==intent["block_id"]),
+            bool(decision and str(decision["equipment_id"])==body["equipment_id"]),
+            bool(decision and decision["equipment_revision"]==body["equipment_revision"]),
+            bool(decision and decision["preview_sha256"]==body["preview_sha256"]))
+    if not all(checks):
+        return public_action(row)
+    verification=_outcome("confirmed","document_decision_receipt",None,receipt,{"count":1},checks)
+    return _complete_reconciliation(v,row,dict(data=receipt,verification=verification))
+
+
+def reconcile_document_action(v,row,request):
+    from uuid import uuid5
+    from hashlib import sha256
+    from app.integration.workbooks import require_editor
+    from app.security.sessions import authenticate
+    from app.integration.management import _edit
+    from .action_outcomes import _outcome
+
+    require_editor(v)
+    with _edit(v,roles=("chief_engineer",),exact_roles=True,permission="edit_source_workbook",_owns_transaction=False):
+        current=authenticate(request,v.session,lock=True)
+    principal=v.principal
+    if (current.user_id,current.site_id,current.role)!=(principal.user_id,principal.site_id,principal.role):
+        raise HTTPException(403,'Контекст доступа изменился')
+    active=v.session.scalar(text("SELECT is_active FROM sites WHERE site_id=:site FOR SHARE"),dict(site=principal.site_id))
+    if not active:
+        raise HTTPException(403,'Объект недоступен')
+    command=row['arguments']['body']
+    name=row['tool_name']
+    if name=="training_plan_change":
+        from app.integration.training_plans import TrainingCommand,receipt
+        cmd=TrainingCommand.model_validate(command)
+        intent=dict(analysis_id=str(row["arguments"]["path"]["analysis_id"]),**cmd.model_dump(mode="json"))
+        if not cmd.roster_key:
+            intent.pop("roster_key")
+        saved=v.session.scalar(text("""SELECT snapshot FROM training_plan_versions t
+            JOIN workbook_analysis_runs r USING(site_id,analysis_id)
+            WHERE site_id=:site AND actor_id=:actor AND request_id=:key AND intent=CAST(:intent AS jsonb)
+            AND NOT (r.manifest ? 'undone')"""),dict(site=principal.site_id,actor=principal.user_id,
+            key=cmd.request_id,intent=dump(intent)))
+        if not saved:
+            return public_action(row)
+        value=receipt(saved)
+        return _complete_reconciliation(v,row,dict(data=value,verification=_outcome(
+            "confirmed","training_plan_readback",None,value,value,[True])))
+    action={'document_analysis_create':'register_batch','document_analysis_existing':'register_existing',
+            'document_analysis_cancel':'cancel','document_analysis_retry':'retry','document_analysis_undo':'undo'}[name]
+    prefix={'register_batch':'document-analysis','register_existing':'document-existing',
+            'cancel':'document-cancel','retry':'document-retry','undo':'document-undo'}[action]
+    identity=uuid5(principal.site_id,f"{prefix}:{principal.user_id}:{UUID(command['request_id'])}")
+    saved=v.session.scalar(text("""SELECT after_snapshot FROM audit_events WHERE site_id=:site
+        AND actor_user_id=:actor AND entity_type='workbook_analysis_runs' AND entity_id=:receipt AND action=:action"""),
+        dict(site=principal.site_id,actor=principal.user_id,receipt=identity,action=action))
+    if action == 'register_batch':
+        expected=(row.get('before_snapshot') or {}).get('preview',{}).get('input_digest')
+        matching=bool(saved and expected and saved.get('digest')==expected)
+    elif action == 'register_existing':
+        suffix=':external-consent' if command.get('external_consent') else ''
+        expected=sha256(f"{command['book_id']}:{command['version']}:{command['source_sha256']}{suffix}".encode()).hexdigest()
+        matching=bool(saved and saved.get('digest')==expected)
+    else:
+        intent=dict(analysis_id=str(UUID(row['arguments']['path']['analysis_id'])),expected_revision=command['expected_revision'])
+        if action=='retry' and command.get('external_consent'):
+            intent['external_consent']=True
+        matching=bool(saved and saved.get('intent')==intent)
+    if not matching:
+        return public_action(row)
+    receipt=saved['response']
+    entries=receipt if action=='register_batch' else [receipt]
+    checks=[]
+    for entry in entries:
+        result=v.session.execute(text("""SELECT analysis_id,book_id,version,source_sha256,state,revision,manifest
+            FROM workbook_analysis_runs WHERE site_id=:site AND analysis_id=:id FOR SHARE"""),
+            dict(site=principal.site_id,id=UUID(entry['analysis_id']))).mappings().first()
+        checks.extend((bool(result),bool(result and str(result['book_id'])==entry['book_id']),
+            bool(result and result['version']==entry['version'] and result['source_sha256']==entry['source_sha256']),
+            bool(result and result['revision']>=entry['revision']),
+            bool(result and (action!='cancel' or result['state']=='cancelled')),
+            bool(result and (action!='undo' or result['manifest'].get('undone') is True))))
+    if not all(checks):
+        return public_action(row)
+    value=dict(items=receipt) if action=='register_batch' else receipt
+    verification=_outcome('confirmed','document_receipt_readback',None,value,{'count':len(entries)},checks)
+    return _complete_reconciliation(v,row,dict(data=value,verification=verification))
 
 
 def reconcile_workbook_operation(v,row,request):

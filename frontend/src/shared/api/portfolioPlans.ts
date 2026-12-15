@@ -7,7 +7,8 @@ export type WorkbookEvidenceClaim={book_id:string;version:number;source_sha256:s
 export type WorkbookEvidenceFact=WorkbookEvidenceClaim & {book_name:string;anchor_address:string;confirmed_by:string;
   raw:string;cell_type:string;observed_on:string|null;period_address:string;deadline_on:null;placement:null;
   normative_title:string;normative_source_date:string;normative_due_date:string;normative_execution_slot?:number};
-export interface PortfolioInput {kind:'portfolio';requirements:RequirementsRequest;policy:DraftPolicy;workbook_evidence?:WorkbookEvidenceClaim[]}
+export interface WorkspaceScope {workspace_id:string;expected_revision:number;scope_sha256:string}
+export interface PortfolioInput {kind:'portfolio';requirements:RequirementsRequest;policy:DraftPolicy;workbook_evidence?:WorkbookEvidenceClaim[];workspace_scope?:WorkspaceScope}
 export interface PortfolioPreview extends GenerationPreview {excluded_occurrences:number;requirements_sha256:string;workbook_evidence?:WorkbookEvidenceFact[]}
 export type DraftRevisionRef = Pick<DraftRecord,'draft_id'|'revision'>;
 export type MonthlyVersion = Pick<DraftRecord,'draft_id'|'revision'|'title'|'starts_on'|'ends_on'|'import_id'>;

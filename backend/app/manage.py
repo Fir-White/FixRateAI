@@ -105,6 +105,7 @@ def main():
     seed.add_argument("--configure-accounts", action="store_true",
                       help="Apply FIXRATE_DEMO_* to existing demo accounts without resetting work")
     sub.add_parser("seed-presentation")
+    sub.add_parser("seed-school",help="Create a separate empty training site on a disposable local database")
     user = sub.add_parser("create-user")
     user.add_argument("--email", required=True)
     user.add_argument("--name", required=True)
@@ -124,6 +125,12 @@ def main():
             if args.configure_accounts:
                 changed = configure_demo_accounts(engine, password, os.environ)
                 print(f"Demo accounts configured: {changed} changed")
+        elif args.command == "seed-school":
+            from app.integration.training_site import prepare_school
+            if engine.url.host not in ("localhost","127.0.0.1","::1","db") or not engine.url.database.startswith("fixrate_school_"):
+                parser.error("Use a separate local fixrate_school_* database")
+            prepare_school(engine,getpass.getpass("Training password (12+ chars): "))
+            print("Training site created")
         elif args.command == "seed-presentation":
             from app.integration.presentation import seed_presentation
             import json

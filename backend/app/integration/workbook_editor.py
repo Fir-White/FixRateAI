@@ -42,7 +42,8 @@ def _owner_session(v, book_id, identity, *, lock=False, include_snapshot=False):
     if include_snapshot:
         fields += ",snapshot"
     stmt = f"""SELECT {fields} FROM source_workbook_editor_sessions
-        WHERE site_id=:site AND book_id=:book AND session_id=:id AND user_id=:user"""
+        WHERE site_id=:site AND book_id=:book AND session_id=:id AND user_id=:user
+          AND EXISTS (SELECT 1 FROM shared_source_workbooks WHERE site_id=:site AND book_id=:book)"""
     row = v.session.execute(text(stmt + (" FOR UPDATE" if lock else "")),
                             dict(site=v.principal.site_id, book=book_id, id=identity, user=v.principal.user_id)).mappings().first()
     if row is None:
@@ -58,6 +59,7 @@ def _service_session(db, identity):
     row = db.execute(text("""
         SELECT e.site_id,e.book_id,e.base_version,e.session_id,e.state,e.snapshot_request_id
         FROM source_workbook_editor_sessions e
+        JOIN shared_source_workbooks b ON b.site_id=e.site_id AND b.book_id=e.book_id
         JOIN sites s ON s.site_id=e.site_id AND s.is_active
         JOIN site_memberships m ON m.site_id=e.site_id AND m.user_id=e.user_id
                                  AND m.is_active AND m.role='chief_engineer'
@@ -213,7 +215,7 @@ def register_routes(app, views, db):
         if row["state"] == "saved":
             raise HTTPException(409, "Сессия редактирования завершена.")
         content = session.scalar(text("""
-            SELECT content FROM source_workbook_versions WHERE site_id=:site AND book_id=:book AND version=:version
+            SELECT content FROM shared_source_workbook_versions WHERE site_id=:site AND book_id=:book AND version=:version
         """), dict(site=row["site_id"], book=row["book_id"], version=row["base_version"]))
         if content is None:
             raise HTTPException(404, "Книга Excel удалена.")

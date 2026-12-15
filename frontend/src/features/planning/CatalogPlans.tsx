@@ -131,7 +131,7 @@ export function SavedPlan({record,timezone,mayEdit:editAllowed,mayEditLatest,may
   </>;
   const optimization=<Suspense fallback={<LoadingState/>}><OptimizationPanel simple={!!workspace} record={record} timezone={timezone} mayEdit={mayEdit} onSaved={onSaved}/>{workspace&&<div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('work')}>← Состав работ</Button><Button onClick={()=>workspace.selectPlanView('load')}>Проверить нагрузку →</Button></div>}</Suspense>;
   const publication=<Suspense fallback={<LoadingState/>}><PublicationPanel record={record} timezone={timezone} mayEdit={mayEdit} mayApprove={mayApprove}/></Suspense>;
-  const load=<Suspense fallback={<LoadingState/>}><PlanLoadPanel record={record} timezone={timezone} month={workspace?.loadMonth} onMonth={workspace?.selectLoadMonth}/><PlanProcurementLink record={record}/>{workspace&&<>
+  const load=<Suspense fallback={<LoadingState/>}><PlanLoadPanel record={record} timezone={timezone} month={workspace?.loadMonth} onMonth={workspace?.selectLoadMonth}/><PlanProcurementLink record={record} preparationId={workspace?.preparationId}/>{workspace&&<>
     <div className="journey-footer"><Button variant="ghost" onClick={()=>workspace.selectPlanView('schedule')}>← Даты и бригады</Button>{releaseAvailable&&<Button onClick={()=>workspace.selectPlanView('publish')}>К утверждению и выпуску →</Button>}</div>
   </>}</Suspense>;
   return <section className="space-y-5" aria-label="Сохранённая версия плана"><header className="journey-panel-heading"><h3 className="font-semibold">{record.title} · версия {record.revision}</h3><p className="text-sm">{formatDate(record.starts_on)} — {formatDate(record.ends_on)} · {record.author_name} · Работ: {record.occurrence_count} · {formatPersonHours(record.total_person_hours)} чел.-ч</p></header>
@@ -150,10 +150,11 @@ export function SavedPlan({record,timezone,mayEdit:editAllowed,mayEditLatest,may
   </section>;
 }
 
-function PlanProcurementLink({record}:{record:DraftRecord}) {
+function PlanProcurementLink({record,preparationId}:{record:DraftRecord;preparationId?:string}) {
   const {profile}=useSession();
   if(!canOpenSection(profile?.role,'procurement'))return null;
-  const target='/procurement?'+new URLSearchParams({section:'demand',draft:record.draft_id,plan_revision:String(record.revision)});
+  const target='/procurement?'+new URLSearchParams({section:'demand',draft:record.draft_id,plan_revision:String(record.revision),
+    ...(preparationId?{workspace:preparationId}:{})});
   return <section className="space-y-2 rounded-lg border border-line p-3" aria-label="Потребность выбранной версии">
     <h4 className="font-semibold">Материалы и закупочная потребность</h4>
     <p className="text-sm text-muted">Ведомость относится только к этой версии плана. Отсутствие ведомости не означает нулевую потребность; неизвестные нормы расхода и цены нужно уточнить отдельно.</p>

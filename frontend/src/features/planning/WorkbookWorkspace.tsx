@@ -157,8 +157,8 @@ function ScheduleList({mayEdit,timezone,listPath,onSelect,onOpenCatalog}:{mayEdi
     {result.status==='loading'&&<LoadingState/>}
     {result.status==='error'&&<ErrorState description={result.error}/>}
     {result.status==='success'&&(result.data.items.length===0
-      ? <EmptyState title={q||kind?'Графики не найдены':'Графиков пока нет'}
-          description={!q&&!kind&&mayEdit?'Загрузите Excel, чтобы проверить и сохранить график.':'Попробуйте другое название или тип графика.'}/>
+      ? <EmptyState title={q||kind?'Графики не найдены':'Нет книг для редактирования'}
+          description={!q&&!kind&&mayEdit?'«Загрузить график» открывает таблицу для проверки и правок. Для уже рассчитанного плана повторная загрузка не нужна.':'Попробуйте другое название или тип графика.'}/>
       : <><ul className="schedule-files__list">
         {result.data.items.map(item=><li key={item.book_id??item.catalog_id} className="schedule-files__entry">
           <button type="button" className="schedule-files__row" disabled={busy||(!item.book_id&&!mayEdit)}

@@ -21,6 +21,45 @@
       "title": "AllowedInterval",
       "type": "object"
     },
+    "DocumentScope": {
+      "additionalProperties": false,
+      "properties": {
+        "analysis_id": {
+          "format": "uuid",
+          "title": "Analysis Id",
+          "type": "string"
+        },
+        "book_id": {
+          "format": "uuid",
+          "title": "Book Id",
+          "type": "string"
+        },
+        "version": {
+          "exclusiveMinimum": 0,
+          "title": "Version",
+          "type": "integer"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        },
+        "scope_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Scope Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "analysis_id",
+        "book_id",
+        "version",
+        "source_sha256",
+        "scope_sha256"
+      ],
+      "title": "DocumentScope",
+      "type": "object"
+    },
     "DraftPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -636,6 +675,17 @@
     "RequirementsRequest": {
       "additionalProperties": false,
       "properties": {
+        "document_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DocumentScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "starts_on": {
           "format": "date",
           "title": "Starts On",

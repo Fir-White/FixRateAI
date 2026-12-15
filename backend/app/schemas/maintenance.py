@@ -83,7 +83,7 @@ class Site(Contract):
 class Equipment(Contract):
     equipment_id: UUID
     site_id: UUID
-    equipment_type_id: UUID
+    equipment_type_id: UUID | None = None
     inventory_code: Text
     name: Text
     commissioned_on: date | None

@@ -46,6 +46,8 @@ def preview_payload(v, data):
 
 def persist_draft(v, filename, content, data):
     """Persist a checked workbook within the caller's authorized write transaction."""
+    from .workbook_visibility import lock_source_digest
+    lock_source_digest(v, data["source_sha256"], sharing=True)
     name=''.join(c for c in PureWindowsPath(filename or 'catalog.xlsx').name if ord(c)>=32)[:256] or 'catalog.xlsx'
     params = dict(site=v.principal.site_id, actor=v.principal.user_id, name=name, sha=data['source_sha256'],
                   parser=PARSER_VERSION, kind=data['source_kind'], file=content,

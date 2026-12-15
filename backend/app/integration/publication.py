@@ -2,6 +2,7 @@
 from datetime import date,datetime,timedelta,timezone,time
 from decimal import Decimal
 from hashlib import sha256
+from time import monotonic
 from uuid import UUID,uuid4,uuid5
 from zoneinfo import ZoneInfo
 import json
@@ -63,21 +64,48 @@ def consent_digest(row):
 
 def evidence_digest(snapshot):
     # Sign the original facts, including their author, not a new verification.
-    return digest(dict(claims=snapshot['input'].get('workbook_evidence') or [],
-                       facts=snapshot.get('workbook_evidence') or []))
+    proof = dict(claims=snapshot['input'].get('workbook_evidence') or [],
+                 facts=snapshot.get('workbook_evidence') or [])
+    if 'workspace_creation' in snapshot:
+        proof['workspace_creation'] = snapshot['workspace_creation']
+    return digest(proof)
+
+
+def workspace_sources(snapshot):
+    origin = snapshot.get('workspace_creation')
+    scope = snapshot['input'].get('workspace_scope')
+    if origin is None and scope is None:
+        return []
+    if (not isinstance(origin, dict) or not isinstance(scope, dict)
+            or origin.get('workspace_id') != scope.get('workspace_id')
+            or origin.get('workspace_revision') != scope.get('expected_revision')
+            or not origin.get('links') or not origin.get('source_refs')):
+        raise HTTPException(409, 'WORKSPACE_SOURCE_STALE: не подтверждено происхождение плана')
+    return origin['source_refs']
 
 
 def lock_evidence(v,draft):
     snapshot=draft['source_snapshot']
     claims=snapshot['input'].get('workbook_evidence') or []
     facts=snapshot.get('workbook_evidence') or []
-    if claims or facts:
+    refs = workspace_sources(snapshot)
+    books = {UUID(ref['book_id']) for ref in refs}
+    if claims or facts or refs:
         require_editor(v)
+    if claims or facts:
         roots=[WorkOccurrence.model_validate(row) for row in draft['occurrences']]
         frozen=frozen_evidence(claims,facts,roots)
-        # Workbook writers take book before catalog; never reverse this order.
-        for book in sorted({key[0] for key in frozen}):
-            lock_book(v,book)
+        books.update(UUID(str(key[0])) for key in frozen)
+    # Workbook writers take book before catalog; never reverse this order.
+    for book in sorted(books):
+        lock_book(v,book)
+    if refs:
+        from .planning_workspaces import _json
+        from .workbook_source_scope import read_confirmed_source_scope
+        deadline = monotonic() + 10
+        links = [link for ref in refs for link in read_confirmed_source_scope(v, ref, deadline=deadline)]
+        if _json(links) != snapshot['workspace_creation']['links']:
+            raise HTTPException(409, 'WORKSPACE_SOURCE_STALE: связи строк изменились. Повторите сверку состава.')
     return evidence_digest(snapshot)
 
 
@@ -95,7 +123,7 @@ def fresh(v,row,*,annual_year=None):
     # Legacy proposals without evidence retain their old digest. An unfinished
     # evidence proposal needs new consent; removal of both arrays cannot bypass it.
     frozen_evidence(claims,evidence,roots)
-    if (proof is not None or claims or evidence) and proof!=evidence_digest(snapshot):
+    if (proof is not None or claims or evidence or workspace_sources(snapshot)) and proof!=evidence_digest(snapshot):
         raise HTTPException(409,'PLAN_STALE: ссылки Excel не закреплены этим согласием; подготовьте новое предложение')
     verify_frozen_evidence(v,claims=claims,facts=evidence,roots=roots,source=snapshot['source'])
     if annual_year is not None and row['input_snapshot'].get('annual_assembly_release')!=verify_annual_release(
@@ -156,9 +184,16 @@ def require_releasable_draft(v,identity,revision,annual_release_grant):
 def prepare(v,identity,command,*,annual_release_grant=None):
     annual_year=require_releasable_draft(v,identity,command.expected_revision,annual_release_grant)
     request_sha=digest(dict(actor=str(v.principal.user_id),draft_id=str(identity),command=command.model_dump(mode='json')))
+    # Serialize identical attempts before reading the receipt or checking live links.
+    v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+                      {"key": f"proposal:{v.principal.site_id}:{command.idempotency_key}"})
     old=v.session.execute(text('SELECT '+PUBLIC+",request_sha256,input_snapshot->'policy' AS planning_policy FROM draft_publication_proposals WHERE site_id=:site AND idempotency_key=:key"),dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
     if old:
         if old['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
+        snapshot = get_version(v, identity, command.expected_revision)['source_snapshot']
+        if (workspace_sources(snapshot) or snapshot['input'].get('workbook_evidence')
+                or snapshot.get('workbook_evidence')):
+            require_editor(v)
         return public(old)
     initial=get_version(v,identity)
     if initial['revision']!=command.expected_revision:raise HTTPException(409,'Версия изменилась; откройте актуальную')

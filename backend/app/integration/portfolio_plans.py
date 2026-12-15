@@ -22,6 +22,8 @@ from .management import PREFIX,_guard,_edit
 from .assignment import local_time
 from .workbook_mark_evidence import verify_evidence
 from .workbooks import lock_book, require_editor
+from sqlalchemy.orm import Session
+from .projections import Views
 from .monthly_draft_check import saved_monthly_check
 from .monthly_draft_assembly import assemble, protected_assembly_receipt
 
@@ -45,6 +47,10 @@ def capture(v,request):
 
 
 def generate(v,request):
+    creation=None
+    if request.workspace_scope is not None:
+        from .workspace_composition import verify_creation_scope
+        creation=verify_creation_scope(v,request)
     source=capture(v,request);roots=[];segments=[]
     issues=[dict(code=x['code'],message=(x.get('source_label','')+': ' if x.get('source_label') else '')+x['message'],row_number=x.get('source_row')) for x in source['issues']]
     new={x['requirement_id']:x for x in source['requirements'] if x['state']=='new'}
@@ -86,6 +92,8 @@ def generate(v,request):
     normalized=request.model_dump(mode='json');normalized['requirements']['binding_ids'].sort()
     if normalized['requirements']['catalog']:normalized['requirements']['catalog']['row_numbers'].sort()
     snapshot=dict(generator_version=GENERATOR_VERSION,input=normalized,source=source,source_digest=digest(source))
+    if creation is not None:
+        snapshot["workspace_creation"]=creation
     if request.workbook_evidence:
         snapshot['workbook_evidence']=verify_evidence(v,request.workbook_evidence,source,{str(root.occurrence_id) for root in roots})
     if len(json.dumps(snapshot).encode())>24*1024*1024:raise HTTPException(422,'Снимок слишком велик: сократите горизонт или состав')
@@ -115,6 +123,11 @@ def register_routes(app,views):
     @app.post(BASE+'/preview',response_model=PortfolioPreview)
     def preview(command:PortfolioInput,response:Response,v=Depends(views)):
         _guard(v,*EDIT_ROLES,permission='edit_plan');response.headers['Cache-Control']='private, no-store'
+        if command.workspace_scope is not None:
+            require_editor(v)
+            engine=v.session.get_bind().execution_options(isolation_level="REPEATABLE READ",postgresql_readonly=True)
+            with Session(engine) as session:
+                return generate(Views(session,v.models,v.principal),command)[0]
         return generate(v,command)[0]
 
     @app.post(BASE,response_model=DraftRecord,status_code=201)
@@ -123,14 +136,25 @@ def register_routes(app,views):
         with _edit(v,roles=EDIT_ROLES,exact_roles=True,permission='edit_plan'):
             request_sha=digest(dict(actor=str(v.principal.user_id),command=command.model_dump(mode='json')))
             key=command.idempotency_key
-            if command.input.workbook_evidence:
+            context=command.input.workspace_scope
+            if command.input.workbook_evidence or context is not None:
                 require_editor(v)
                 # Match C1/PПР lock order. An exact completed retry does not depend on the workbook still existing.
                 replay=_saved_receipt(v,response,key,request_sha)
                 if replay is not None:
                     return replay
+                books={item.book_id for item in command.input.workbook_evidence}
+                if context is not None:
+                    from .planning_workspaces import _row
+                    workspace=_row(v,context.workspace_id)
+                    if workspace["revision"]!=context.expected_revision:
+                        replay=_saved_receipt(v,response,key,request_sha)
+                        if replay is not None:
+                            return replay
+                        raise HTTPException(409,"Подготовка изменилась. Повторите проверку состава.")
+                    books.update(UUID(ref["book_id"]) for ref in workspace["source_refs"])
                 try:
-                    for book_id in sorted({item.book_id for item in command.input.workbook_evidence}):
+                    for book_id in sorted(books):
                         lock_book(v,book_id)
                 except HTTPException as error:
                     # The initial save can commit while this request waits behind deletion.
@@ -143,6 +167,11 @@ def register_routes(app,views):
             replay=_saved_receipt(v,response,key,request_sha)
             if replay is not None:
                 return replay
+            if context is not None:
+                # The exact association is written atomically with the new immutable draft.
+                workspace=_row(v,context.workspace_id,lock=True)
+                if workspace["revision"]!=context.expected_revision:
+                    raise HTTPException(409,"Подготовка изменилась. Повторите проверку состава.")
             result,snapshot,roots,segments=generate(v,command.input)
             if result['input_sha256']!=command.preview_sha256:raise HTTPException(409,'Состав или пользователь изменились. Повторите предпросмотр')
             if not result['can_save']:raise HTTPException(422,'Уточните замечания выбранного состава перед сохранением')
@@ -150,6 +179,17 @@ def register_routes(app,views):
             record=persist(v,draft_id=uuid4(),revision=1,title=command.title,reason=command.reason,snapshot=snapshot,
                 sha=result['input_sha256'],occurrences=roots,segments=segments,report=report,resource_snapshot=facts,
                 key=command.idempotency_key,request_sha=request_sha)
+            if context is not None:
+                v.session.execute(text("""UPDATE planning_workspaces SET
+                    selected_draft_id=:draft,selected_revision=:revision,selected_for_revision=revision+1,
+                    selected_scope_sha256=:sha,revision=revision+1,updated_by=:actor,updated_at=clock_timestamp()
+                    WHERE site_id=:site AND workspace_id=:workspace"""),
+                    dict(site=v.principal.site_id,workspace=context.workspace_id,draft=record["draft_id"],
+                         revision=record["revision"],sha=context.scope_sha256,actor=v.principal.user_id))
+                from .management import _audit
+                _audit(v,"planning_workspaces",context.workspace_id,"select_monthly_plan",
+                       dict(draft_id=str(record["draft_id"]),plan_revision=record["revision"],
+                            revision=context.expected_revision+1,scope_sha256=context.scope_sha256))
         return record
 
     @app.get(BASE,response_model=DraftList)

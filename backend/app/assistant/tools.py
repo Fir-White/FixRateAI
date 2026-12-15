@@ -203,7 +203,9 @@ def describe(app,tool):
             from app.schemas.registry import UsageReading
             props['body']['properties']['payload']=UsageReading.model_json_schema()
         for name in file_fields(app,tool):
-            props['body']['properties'][name]=dict(type='string',format='uuid',description='ID уже прикреплённого файла из контекста диалога; не путь и не URL')
+            item=dict(type='string',format='uuid',description='ID личного вложения, не путь и не URL')
+            props['body']['properties'][name]=(dict(type='array',items=item,minItems=1,maxItems=10)
+                                              if tool.name=='document_analysis_create' and name=='file' else item)
         for name in (*tool.secrets,*tool.optional_secrets):
             props['body']['properties'][name]=dict(type='string',const=HUMAN_SECRET,description='Пользователь введёт секрет только в карточке подтверждения. Никогда не запрашивать его в тексте чата.')
             props['body']['required']=[k for k in props['body'].get('required',[]) if k!=name]
@@ -259,8 +261,12 @@ def validate_arguments(app,tool,arguments):
                     continue
                 if field.name in files:
                     if raw[field.name] is None and field.field_info.is_required():raise HTTPException(422,'Нужно вложение '+field.name)
-                    try:body[field.name]=str(__import__('uuid').UUID(str(raw[field.name]))) if raw[field.name] is not None else None
-                    except ValueError:raise HTTPException(422,'Для файла нужен ID прикреплённого вложения') from None
+                    try:
+                        if tool.name=='document_analysis_create' and field.name=='file':
+                            if not isinstance(raw[field.name],list) or not 1<=len(raw[field.name])<=10:raise ValueError()
+                            body[field.name]=[str(__import__('uuid').UUID(str(value))) for value in raw[field.name]]
+                        else:body[field.name]=str(__import__('uuid').UUID(str(raw[field.name]))) if raw[field.name] is not None else None
+                    except (TypeError,ValueError):raise HTTPException(422,'Для файла нужен ID прикреплённого вложения') from None
                 else:
                     val,errors=field.validate(raw[field.name],{},loc=('body',field.name))
                     if errors:raise HTTPException(422,'Проверьте поле '+field.name)
@@ -398,11 +404,12 @@ async def invoke(app,tool,args,headers):
     if tool.name in WORKBOOK_DIFF_TOOLS:
         options['params'] = dict(options['params'], summary_only=True, offset=0, limit=1)
     if multipart(app,tool):
-        files={};data={}
+        files=[];data={}
         for key,value in args.get('body',{}).items():
             if value is None:continue
             if key in file_fields(app,tool):
-                row,blob=content(app,value);files[key]=(row['original_name'],blob,row['mime_type'])
+                for identity in value if isinstance(value,list) else [value]:
+                    row,blob=content(app,identity);files.append((key,(row['original_name'],blob,row['mime_type'])))
             else:data[key]=str(value)
         options.update(data=data,files=files or None)
     else:options['json']=args.get('body')
@@ -421,6 +428,39 @@ async def invoke(app,tool,args,headers):
         raise HTTPException(response.status_code,detail if isinstance(detail,str) else 'Проверьте поля команды')
     # Filter secret output BEFORE any projection/text slicing or persistence.
     payload=protected_result(tool.name,payload)
+    if tool.name=='training_plan_read':
+        for job in payload.get("jobs",[]):
+            job.pop("title",None)
+            job.pop("kind",None)
+    if tool.name=='document_source_calendar':
+        plan=payload.get("calendar")
+        payload=dict(calendar=None if not plan else {
+            **{k:plan[k] for k in ("month","capacity","reserve","minutes","count","overload")},
+            "days":[dict(date=d["date"],minutes=d["minutes"],segments=len(d["jobs"])) for d in plan["days"]],
+            "excluded":len(plan["excluded"]),"preliminary":True})
+    if tool.name=='document_analysis_candidates':
+        payload=dict(total=payload.get('total',0),offset=payload.get('offset',0))
+    if tool.name=='document_candidate_matches':
+        payload=dict(state=payload.get('state','unknown'),preview_sha256=payload.get('preview_sha256'),
+                     matches=[{key:item[key] for key in ('equipment_id','revision') if key in item}
+                              for item in payload.get('matches',[])])
+    if tool.name in ('document_analysis_list','document_analysis_read','document_analysis_cancel','document_analysis_retry','document_analysis_undo'):
+        records = payload.get('items',[]) if tool.name=='document_analysis_list' and isinstance(payload,dict) else [payload]
+        for record in records:
+            if isinstance(record,dict):
+                record.pop('filename',None)
+            if isinstance(record,dict) and isinstance(record.get('manifest'),dict):
+                # Sheet names and future extracted fields are document content,
+                # not an automatic grant to send that content to a model.
+                manifest=record['manifest']
+                record['manifest']={key:manifest[key] for key in ('schema','blocks_total','blocks_finished','stage','issues',
+                                    'progress','mapped','reused_blocks',
+                                    'created_equipment','created_systems','updated_equipment','registry_conflicts',
+                                    'undone','preserved_equipment','retired_equipment','retired_systems','restored_equipment')
+                                    if key in manifest}
+                if isinstance(record['manifest'].get('issues'),list):
+                    record['manifest']['issues']=[issue if isinstance(issue,str) else issue.get('code','UNKNOWN')
+                                                  for issue in record['manifest']['issues']]
     if tool.name in WORKBOOK_DIFF_TOOLS:
         payload = _workbook_diff_summary(payload, saved=tool.name == 'workbook_version_diff')
     if tool.name == 'portfolio_preview' and isinstance(payload,dict) and 'workbook_evidence' in payload:
@@ -431,6 +471,9 @@ async def invoke(app,tool,args,headers):
     if tool.name == 'portfolio_monthly_assembly' and isinstance(payload,dict) and payload.get('draft_id'):
         payload=dict(data=payload,navigate_to='/planning?'+urlencode(dict(
             mode='requirements',portfolio=payload['draft_id'],portfolio_revision=payload['revision'])))
+    if tool.name in ('planning_workspace_create','planning_workspace_update','planning_workspace_select_plan') and isinstance(payload,dict) and payload.get('workspace_id'):
+        payload=dict(data=payload,navigate_to='/planning?'+urlencode(dict(
+            mode='workspace',workspace=payload['workspace_id'])))
     if tool.name == 'optimization_placements' and isinstance(payload,dict):
         for item in payload.get('comparison',{}).values():
             item.pop('workbook_evidence',None)
@@ -455,6 +498,15 @@ async def invoke(app,tool,args,headers):
     return payload
 
 async def preflight(app,tool,args,headers,*,assignment_summary=None):
+    if tool.name == 'document_analysis_create':
+        rows=[owned(app,identity) for identity in args['body']['file']]
+        def multipart_filename(value):
+            # HTTPX applies HTML form escaping; multipart parsing retains these
+            # percent sequences in the filename, but unescapes backslashes.
+            return ''.join(f'%{ord(c):02X}' if c=='"' or ord(c)<32 and ord(c)!=27 else c for c in value)
+        source=[(multipart_filename(row['original_name']),row['sha256']) for row in rows]
+        text=json.dumps(source,ensure_ascii=False)+(':external-consent' if args['body'].get('external_consent') else '')
+        return dict(input_digest=hashlib.sha256(text.encode()).hexdigest())
     if tool.name == 'workbook_norm_decide':
         read = next(t for t in TOOLS if t.name == 'workbook_norm_review')
         query = {key:args['query'][key] for key in ('sheet','link_revision')}

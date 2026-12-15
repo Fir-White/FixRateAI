@@ -12,14 +12,15 @@ from tests.backend.test_runtime_integration import runtime,PREFIX
 
 
 @pytest.fixture
-def managed(runtime):
+def managed(runtime,request):
     engine,app=runtime
     site,user,system=uuid4(),uuid4(),uuid4()
     marker=uuid4().hex
     email=f'management-{marker}@example.test'
     with engine.begin() as c:
         password=c.scalar(text("SELECT password_hash FROM users WHERE email='fixrate-demo-admin@example.test'"))
-        c.execute(text("INSERT INTO sites(site_id,name) VALUES (:id,:name)"),dict(id=site,name='Managed test '+marker))
+        c.execute(text("INSERT INTO sites(site_id,name,is_training) VALUES (:id,:name,:school)"),
+                  dict(id=site,name='Managed test '+marker,school=getattr(request,"param",False)))
         c.execute(text('INSERT INTO users(user_id,full_name,email,password_hash) VALUES (:id,:name,:email,:password)'),dict(id=user,name='Managed admin',email=email,password=password))
         c.execute(text("INSERT INTO site_memberships(site_id,user_id,role) VALUES (:site,:user,'admin')"),dict(site=site,user=user))
         c.execute(text("INSERT INTO engineering_systems(system_id,site_id,code,name) VALUES (:id,:site,'MANAGED','Managed system')"),dict(id=system,site=site))

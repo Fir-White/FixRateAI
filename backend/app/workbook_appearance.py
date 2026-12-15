@@ -69,7 +69,7 @@ def _color(element, theme, indexed):
     return "#" + color
 
 
-def _styles(package, used):
+def _styles(package, used, *, include_indent=False):
     if not used or "xl/styles.xml" not in package.namelist():
         return {}
     root = xml(package.read("xl/styles.xml"))
@@ -112,6 +112,8 @@ def _styles(package, used):
             if edges:
                 style["borders"] = edges
         alignment = xf.find(f"{{{NS}}}alignment")
+        if include_indent and alignment is not None and alignment.get("indent"):
+            style["indent"] = int(alignment.get("indent"))
         if alignment is not None and alignment.get("horizontal") in ("left", "center", "right"):
             style["align"] = alignment.get("horizontal")
         if style := {key: value for key, value in style.items() if value is not None}:

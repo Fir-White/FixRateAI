@@ -237,6 +237,10 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
                     app.state.assistant_action_graph = build_action_graph(saver)
                     jobs = []
                     if engine is None:
+                        from app.integration.document_worker import run as run_document_worker
+                        # A slow paid request must not occupy the local-only queue.
+                        for external in (False,True):
+                            jobs.append(asyncio.create_task(run_document_worker(app,external=external)))
                         maintenance = os.environ.get("MAINTENANCE_SCHEDULER", "true")
                         if maintenance.lower() == "true":
                             jobs.append(asyncio.create_task(run_scheduler(app)))
@@ -257,6 +261,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
                 app.state.engine.dispose()
 
     app = FastAPI(title="FixRate AI", version="dev-0.1", lifespan=lifespan)
+    from app.document_analysis.request_limit import DocumentRequestLimit
+    app.add_middleware(DocumentRequestLimit)
     cors_origins = configured_cors_origins()
     if cors_origins:
         app.add_middleware(
@@ -393,7 +399,7 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
                                {"email": payload.email}).mappings().first()
         if not user or not verify_password(payload.password, user["password_hash"]):
             raise HTTPException(401, "Неверный email или пароль")
-        memberships = session.execute(text("""SELECT m.site_id,m.role,s.name,s.timezone FROM site_memberships m
+        memberships = session.execute(text("""SELECT m.site_id,m.role,s.name,s.timezone,s.is_training FROM site_memberships m
             JOIN sites s USING(site_id) WHERE m.user_id=:user AND m.is_active AND s.is_active
             ORDER BY s.name,s.site_id"""),
             {"user": user["user_id"]}).mappings().all()
@@ -418,7 +424,7 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
         response.set_cookie("fixrate_csrf", csrf, httponly=False, samesite="lax", max_age=28800,
                             secure=runtime_settings.cookie_secure, path="/")
         who = Principal(user["user_id"], member["site_id"], SQL_ROLES[member["role"]], user["full_name"],
-                        user["email"], member["name"], member["timezone"])
+                        user["email"], member["name"], member["timezone"],member["is_training"])
         return {"profile": who.profile(), "csrfToken": csrf}
 
     @app.get("/api/v1/auth/session")
@@ -1115,6 +1121,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_catalog_imports(app, views)
     from app.integration.workbooks import register_routes as register_workbooks
     register_workbooks(app, views)
+    from app.integration.document_analyses import register_routes as register_document_analyses
+    register_document_analyses(app, views)
     from app.integration.workbook_grid import register_routes as register_workbook_grid
     register_workbook_grid(app, views)
     from app.integration.workbook_preparation import register_routes as register_workbook_preparation
@@ -1147,6 +1155,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_requirements(app, views)
     from app.integration.portfolio_plans import register_routes as register_portfolio_plans
     register_portfolio_plans(app, views)
+    from app.integration.planning_workspaces import register_routes as register_planning_workspaces
+    register_planning_workspaces(app, views)
     from app.integration.optimization import register_routes as register_optimization
     register_optimization(app, views)
     from app.integration.publication import register_routes as register_publication

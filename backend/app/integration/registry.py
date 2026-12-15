@@ -255,7 +255,7 @@ def register_routes(app, views, storage, runtime_settings):
     @app.post('/api/v1/auth/site')
     def switch_site(command: SiteSelection, request: Request, response: Response, v=Depends(views)):
         with service_transaction(v.session):
-            member = v.session.execute(text('''SELECT s.site_id,s.name,s.timezone,m.role,u.full_name,u.email FROM sites s
+            member = v.session.execute(text('''SELECT s.site_id,s.name,s.timezone,s.is_training,m.role,u.full_name,u.email FROM sites s
                 JOIN site_memberships m USING(site_id) JOIN users u USING(user_id)
                 WHERE m.user_id=:user AND s.site_id=:site AND m.is_active AND s.is_active AND u.is_active FOR SHARE OF s,m,u'''),
                 dict(user=v.principal.user_id, site=command.site_id)).mappings().first()
@@ -263,7 +263,7 @@ def register_routes(app, views, storage, runtime_settings):
                 raise HTTPException(403, 'Нет доступа к зданию')
             token, csrf = create_session(v.session, v.principal.user_id, command.site_id)
             v.session.execute(text('DELETE FROM fixrate_sessions WHERE token_hash=:token'), dict(token=digest(request.cookies[COOKIE])))
-            who = Principal(v.principal.user_id, command.site_id, SQL_ROLES[member['role']], member['full_name'], member['email'], member['name'], member['timezone'])
+            who = Principal(v.principal.user_id, command.site_id, SQL_ROLES[member['role']], member['full_name'], member['email'], member['name'], member['timezone'],member['is_training'])
         response.set_cookie(COOKIE, token, httponly=True, samesite='lax', max_age=28800, secure=runtime_settings.cookie_secure, path='/')
         response.set_cookie('fixrate_csrf', csrf, httponly=False, samesite='lax', max_age=28800, secure=runtime_settings.cookie_secure, path='/')
         return dict(profile=who.profile(), csrfToken=csrf)

@@ -9,7 +9,7 @@ import { managementApi } from "@/shared/api/management";
 import { DEMO_MODE } from "@/shared/api/request";
 import { useApiQuery } from "@/shared/lib/useApiQuery";
 import { formatDate,todayAt } from "@/shared/lib/format";
-import { hasPermission, ROLE_LABELS } from "@/shared/lib/roles";
+import { ROLE_LABELS } from "@/shared/lib/roles";
 import { useSession } from "@/shared/session/SessionContext";
 import type { Role } from "@/shared/types/domain";
 import type { CrewRecord,ShiftRule,StaffMember,Workforce } from "@/shared/types/management";
@@ -38,7 +38,7 @@ function LiveWorkforceSettingsPage() {
   const [search,setSearch]=useState("");
   const [busy,setBusy]=useState(false);const [error,setError]=useState("");const [notice,setNotice]=useState("");
   const query=useApiQuery(readQueries.workforce.load,[refresh],undefined,readQueries.workforce.key);
-  const managesAccess=hasPermission(profile,"site_access");
+  const managesAccess=query.data?.capabilities?.manage_access===true;
   const sections: [string,string][] = [["staff","Сотрудники"],["crews","Бригады"],["skills","Виды допусков"]];
   if (managesAccess) sections.push(["access","Регистрация и доступ"]);
   const area = sections.find(([key])=>key===params.get("view"))?.[0]??"staff";
@@ -51,7 +51,7 @@ function LiveWorkforceSettingsPage() {
       return next;
     });
   }
-  const mayEdit=managesAccess||profile?.role==="engineer"||profile?.role==="dispatcher";
+  const mayEdit=query.data?.capabilities?.edit_workforce===true;
   const today=todayAt(profile?.timezone??"Asia/Yekaterinburg");
   const run:Run=async(action,message)=>{if(busy)return false;setBusy(true);setError("");setNotice("");try{await action();setNotice(message);setRefresh(n=>n+1);return true;}catch(failure){setError(failure instanceof Error?failure.message:"Не удалось сохранить");return false;}finally{setBusy(false);}};
 
@@ -144,7 +144,7 @@ function Employee({person,data,managesAccess,mayEdit,today,busy,run}: {person:St
       {!person.shifts.length&&<p className="text-sm text-muted">Смен нет. Для назначения нужно задать смену или отдельный рабочий интервал.</p>}
       {person.shifts.map(row=><div key={row.shift_rule_id} className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3"><p>{row.label} · {row.starts_local.slice(0,5)}–{row.ends_local.slice(0,5)}<span className="block text-xs text-muted">{row.is_active ? "Действует" : "Отключена"} · с {formatDate(row.valid_from)}{row.valid_until ? ` по ${formatDate(row.valid_until)}` : ""} · {row.status==="available" ? "Рабочее время" : "Не работает"}</span></p>{mayEdit&&<Button variant="ghost" disabled={busy} onClick={()=>setShift(row)}>Изменить смену</Button>}</div>)}
     </Card>
-    {shift!==undefined&&<ShiftEditor key={shift?.shift_rule_id??"new"} initial={shift} today={today} busy={busy} onClose={()=>setShift(undefined)} onSave={value=>run(()=>managementApi.saveShift(person.user_id,value),"Смена сохранена")}/>}
+    {mayEdit&&shift!==undefined&&<ShiftEditor key={shift?.shift_rule_id??"new"} initial={shift} today={today} busy={busy} onClose={()=>setShift(undefined)} onSave={value=>run(()=>managementApi.saveShift(person.user_id,value),"Смена сохранена")}/>}
     <RuleSection title="Отсутствия и отдельные интервалы" summary={`Записей: ${person.exceptions.length}`}><Exceptions person={person} today={today} busy={busy} mayEdit={mayEdit} timezone={data.timezone} run={run}/></RuleSection>
     <RuleSection title="Квалификации и допуски" summary={`Записей: ${person.qualifications.length}`}><Qualifications person={person} data={data} today={today} busy={busy} mayEdit={mayEdit} run={run}/></RuleSection>
     <EmployeeCalendar person={person} today={today} timezone={data.timezone}/>
@@ -196,7 +196,7 @@ function CrewSettings({data,today,mayEdit,busy,run}: {data:Workforce;today:strin
   const choose=(id:string)=>{setSelected(id);const crew=data.crews.find(c=>c.id===id);setName(crew?.name??"");setActive(crew?.is_active??true);setMembers(crew?.members??[]);};
   return <Card className="space-y-4 p-5"><h2 className="text-lg font-semibold">Бригады</h2><p className="text-sm text-muted">Участие в бригаде не создаёт смену и не резервирует работника. Доступность каждого участника проверяется отдельно.</p>
     <label className="block text-sm"><FieldCaption>Бригада</FieldCaption><Select aria-label="Бригада" value={selected} onChange={e=>choose(e.target.value)}><option value="">Новая бригада</option>{data.crews.map(crew=><option key={crew.id} value={crew.id}>{crew.name}</option>)}</Select></label>
-    <form className="space-y-4" onSubmit={e=>{e.preventDefault();run(()=>managementApi.saveCrew({name,is_active:active,members,expected_revision:data.crews.find(c=>c.id===selected)?.revision},selected||undefined),"Бригада сохранена");}}><fieldset disabled={!mayEdit||busy} className="space-y-3"><label className="block text-sm"><FieldCaption>Название бригады</FieldCaption><Input aria-label="Название бригады" required value={name} onChange={e=>setName(e.target.value)}/></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/>Бригада действует</label>
+    <form className="space-y-4" onSubmit={e=>{e.preventDefault();if(!mayEdit||busy)return;run(()=>managementApi.saveCrew({name,is_active:active,members,expected_revision:data.crews.find(c=>c.id===selected)?.revision},selected||undefined),"Бригада сохранена");}}><fieldset disabled={!mayEdit||busy} className="space-y-3"><label className="block text-sm"><FieldCaption>Название бригады</FieldCaption><Input aria-label="Название бригады" required value={name} onChange={e=>setName(e.target.value)}/></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/>Бригада действует</label>
       {data.staff.filter(person=>person.role==="executor").map(person=>{const member=members.find(m=>m.user_id===person.user_id);return <div key={person.user_id} className="grid gap-3 rounded-lg border border-line p-3 sm:grid-cols-3"><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!member} onChange={e=>setMembers(e.target.checked?[...members,{user_id:person.user_id,valid_from:today,valid_to:null}]:members.filter(m=>m.user_id!==person.user_id))}/>{person.full_name}</label>{member&&<><label className="text-sm"><FieldCaption>В бригаде с</FieldCaption><Input aria-label={`В бригаде с: ${person.full_name}`} type="date" required value={member.valid_from} onChange={e=>setMembers(members.map(m=>m.user_id===person.user_id?{...m,valid_from:e.target.value}:m))}/></label><label className="text-sm"><FieldCaption>В бригаде по</FieldCaption><Input aria-label={`В бригаде по: ${person.full_name}`} type="date" value={member.valid_to??""} onChange={e=>setMembers(members.map(m=>m.user_id===person.user_id?{...m,valid_to:e.target.value||null}:m))}/></label></>}</div>;})}
       {mayEdit&&<Button type="submit" disabled={busy}>Сохранить бригаду</Button>}
     </fieldset></form>

@@ -6,7 +6,9 @@ const fakes=vi.hoisted(()=>({
   details:vi.fn(),versions:vi.fn(),cells:vi.fn(),saveCells:vi.fn(),scheduleCheck:vi.fn(),schedules:vi.fn(),upload:vi.fn(),
   orderRows:vi.fn(),orderPreview:vi.fn(),orderApply:vi.fn(),fromCatalog:vi.fn(),catalogPreview:vi.fn(),catalog:vi.fn(),
   diff:vi.fn(),previewReplacement:vi.fn(),saveReplacement:vi.fn(),
+  workspaceRead:vi.fn(),workspaceUpdate:vi.fn(),
 }));
+vi.mock('@/shared/api/planningWorkspaces',()=>({planningWorkspacesApi:{read:fakes.workspaceRead,update:fakes.workspaceUpdate}}));
 vi.mock('@/shared/api/workbooks',()=>({workbooks:{...fakes,download:()=>'/test/original.xlsx'}}));
 vi.mock('@/shared/api/request',async importOriginal=>({
   ...await importOriginal<typeof import('@/shared/api/request')>(),DEMO_MODE:false,
@@ -49,6 +51,29 @@ beforeEach(()=>{
   fakes.details.mockResolvedValue(book);
   fakes.versions.mockResolvedValue({items:[book],total:1});
   fakes.cells.mockResolvedValue(sheet);
+});
+
+test('attaches the exact open version and retries only the same preparation command after a lost response',async()=>{
+  const chosen={...book,version:3,sha256:'c'.repeat(64)};
+  const existing={source_kind:'workbook',book_id:'older',version:2,source_sha256:'a'.repeat(64),sheet:null,rows:null};
+  fakes.details.mockResolvedValue(chosen);
+  fakes.workspaceRead.mockResolvedValue({workspace_id:'preparation',title:'Подготовка',revision:7,source_refs:[existing],
+    source_count:1,readiness:{select_source:{allowed:true}}});
+  fakes.workspaceUpdate.mockRejectedValueOnce(new TypeError('Network unavailable')).mockResolvedValue({});
+  const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>}],{
+    initialEntries:['/planning?book=book&version=3&workspace=preparation']});
+  render(<RouterProvider router={router}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Прикрепить V3 к подготовке'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('прикрепление не подтверждено');
+  const command=fakes.workspaceUpdate.mock.calls[0][1];
+  expect(command).toEqual({request_id:expect.any(String),expected_revision:7,source_refs:[existing,{
+    source_kind:'workbook',book_id:'book',version:3,source_sha256:'c'.repeat(64),sheet:null,rows:null,
+  }]});
+  fireEvent.click(screen.getByRole('button',{name:'Повторить только прикрепление'}));
+  await vi.waitFor(()=>expect(fakes.workspaceUpdate).toHaveBeenCalledTimes(2));
+  expect(fakes.workspaceUpdate.mock.calls[1]).toEqual(fakes.workspaceUpdate.mock.calls[0]);
+  expect(fakes.upload).not.toHaveBeenCalled();
+  expect(await screen.findByText('Версия V3 прикреплена к подготовке.')).toBeVisible();
 });
 
 test('opens the existing lightweight workbook explicitly from the catalog',async()=>{

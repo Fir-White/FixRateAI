@@ -44,7 +44,7 @@ const navigationByRole = {
   executor: { primary: ["myTasks", "calendar"], more: ["equipment", "myReports", "myShifts"] },
 } as const satisfies Record<Role, { primary: readonly Section[]; more: readonly Section[] }>;
 
-export function workspaceNavigation(role: Role) {
+export function workspaceNavigation(role: Role,training=false) {
   const { primary, more } = navigationByRole[role];
   const home: NavigationItem = {
     to: homePathForRole(role),
@@ -53,6 +53,10 @@ export function workspaceNavigation(role: Role) {
     icon: "dashboard",
     group: role === "executor" ? "Моя работа" : "Работа",
     end: true,
+  };
+  if(training&&role==='chief_engineer')return {
+    primary:[home,{...sections.planning,label:'Планирование'},{...sections.equipment,label:'Объект',phoneLabel:'Объект'}],
+    more:[sections.workforce,sections.reports,sections.procurement,sections.assistant,sections.profile],
   };
   return {
     primary: [home, ...primary.map(key => sections[key])],
