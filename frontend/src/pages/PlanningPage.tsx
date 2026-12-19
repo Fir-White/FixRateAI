@@ -96,12 +96,12 @@ export function PlanningPage() {
     return '/planning?'+query;
   }
   if(uploadPage&&!mayEditWorkbooks)return <Navigate to="/planning" replace/>;
-  if(profile?.trainingSite&&mayEditWorkbooks&&mayEditPlan&&!uploadPage&&!bookId&&!workspaceId&&
+  if(!DEMO_MODE&&mayEditWorkbooks&&mayEditPlan&&!uploadPage&&!bookId&&!workspaceId&&
      (activeMode==='documents'||(activeMode==='workbooks'&&!mode))){
     return <div className="space-y-4" key={scope}>
       <PageHeader title="Планирование"/>
       <Suspense fallback={<LoadingState/>}>
-        {activeMode==='documents'?<DocumentAnalysis timezone={profile.timezone} school/>:<SavedTrainingPlans resume/>}
+        {activeMode==='documents'?<DocumentAnalysis timezone={profile?.timezone} school/>:<SavedTrainingPlans resume/>}
       </Suspense>
     </div>;
   }

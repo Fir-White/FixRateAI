@@ -69,8 +69,8 @@ export function DispatcherPage() {
   if (typeof planCount==="number") signals.unshift({label:"Планы закупок",value:planCount,to:"/procurement"});
   if (workforce.data?.applications) signals.push({label:"Заявки на доступ",value:workforce.data.applications.length,to:"/settings/workforce?view=access",tone:"warning"});
   if (workforce.data?.staff) signals.push({label:"Активные сотрудники",value:workforce.data.staff.filter(person=>person.is_active).length,to:"/settings/workforce"});
-  if(profile?.trainingSite&&role==='chief_engineer')return <div className="fr-overview space-y-6">
-    <WorkdayHeading title="Рабочий день" description={profile.siteName} label="Работы объекта" signals={tasks.length?signals:[]}/>
+  if(!DEMO_MODE&&role==='chief_engineer')return <div className="fr-overview space-y-6">
+    <WorkdayHeading title="Рабочий день" description={profile?.siteName} label="Работы объекта" signals={tasks.length?signals:[]}/>
     <SavedTrainingPlans home/>
     <WorkdayAssistant/>
     {query.status==='loading'?<LoadingState/>:query.status==='error'?<ErrorState description={query.error}/>:tasks.length>0&&<>
