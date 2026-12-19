@@ -20,7 +20,7 @@ const ObjectWorks=lazy(()=>import('@/features/planning/ObjectWorks'));
 
 export function EquipmentPage() {
   const { profile } = useSession();
-  if(!DEMO_MODE&&profile?.trainingSite&&profile.role==='chief_engineer')return <SchoolObjectPage siteName={profile.siteName} siteId={profile.siteId}/>;
+  if(!DEMO_MODE&&profile?.role==='chief_engineer')return <SchoolObjectPage siteName={profile.siteName} siteId={profile.siteId}/>;
   return !DEMO_MODE && profile?.role !== 'executor' ? <EquipmentRegistry/> : <LegacyEquipmentPage/>;
 }
 
