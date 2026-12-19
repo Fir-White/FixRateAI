@@ -15,20 +15,33 @@ from .management import _audit
 
 
 def roster(v,lock=False):
-    query="""SELECT slot,user_id FROM training_site_workers w JOIN sites USING(site_id)
-        WHERE site_id=:site AND is_training AND sites.is_active ORDER BY slot"""
     args=dict(site=v.principal.site_id)
-    rows=v.session.execute(text(query+(" FOR UPDATE OF w" if lock else "")),args).all()
-    if len(rows)!=3:
+    is_training=v.session.scalar(text("SELECT is_training FROM sites WHERE site_id=:site AND is_active"),args)
+    if is_training is None:
         return {}
+    if is_training:
+        query="""SELECT slot,user_id FROM training_site_workers w JOIN sites USING(site_id)
+            WHERE site_id=:site AND is_training AND sites.is_active ORDER BY slot"""
+        rows=v.session.execute(text(query+(" FOR UPDATE OF w" if lock else "")),args).all()
+        if len(rows)!=3:
+            return {}
+        if lock:
+            lock_workers(v,{r.user_id for r in rows})
+        valid=v.session.scalars(text("""SELECT m.user_id FROM site_memberships m JOIN users u USING(user_id)
+            JOIN training_site_workers w USING(site_id,user_id)
+            WHERE site_id=:site AND m.is_active AND u.is_active AND m.role='technician'
+            AND NOT EXISTS (SELECT FROM site_memberships other WHERE other.user_id=m.user_id
+                            AND other.site_id<>m.site_id AND other.is_active)"""),args).all()
+        return {r.slot:r.user_id for r in rows} if len(valid)==3 else {}
+    tech_rows=v.session.scalars(text("""SELECT m.user_id FROM site_memberships m JOIN users u USING(user_id)
+        WHERE m.site_id=:site AND m.is_active AND u.is_active AND m.role='technician'
+        ORDER BY u.full_name, m.user_id"""),args).all()
+    if not tech_rows:
+        return {}
+    selected=list(tech_rows[:3])
     if lock:
-        lock_workers(v,{r.user_id for r in rows})
-    valid=v.session.scalars(text("""SELECT m.user_id FROM site_memberships m JOIN users u USING(user_id)
-        JOIN training_site_workers w USING(site_id,user_id)
-        WHERE site_id=:site AND m.is_active AND u.is_active AND m.role='technician'
-        AND NOT EXISTS (SELECT FROM site_memberships other WHERE other.user_id=m.user_id
-                        AND other.site_id<>m.site_id AND other.is_active)"""),args).all()
-    return {r.slot:r.user_id for r in rows} if len(valid)==3 else {}
+        lock_workers(v,set(selected))
+    return {slot: selected[(slot - 1) % len(selected)] for slot in (1, 2, 3)}
 
 
 def _service_target_and_instructions(system_name: str, task: dict | None, selected_points: list[int] | None):
@@ -68,9 +81,10 @@ def fingerprint(workers):
 def dispatch(v,source,plan,expected):
     db=v.session
     site=v.principal.site_id
+    is_training=bool(db.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"),dict(site=site)))
     workers=roster(v,True)
     if not workers or expected!=fingerprint(workers):
-        raise HTTPException(409,"Для выдачи нужен действующий состав учебного объекта. Обновите план.")
+        raise HTTPException(409,"Для выдачи нужен хотя бы один активный техник на объекте. Обновите план.")
     if source["timezone"]!=v.principal.timezone or not source["system"]:
         raise HTTPException(409,"Сверьте систему и часовой пояс объекта.")
     jobs=plan["jobs"]
@@ -84,7 +98,7 @@ def dispatch(v,source,plan,expected):
         start,end=[datetime.fromisoformat(j[k]).replace(tzinfo=zone) for k in ("start","end")]
         user=workers[j["worker"]]
         if any(u==user and (not a or not b or a<end and b>start) for u,a,b in busy):
-            raise HTTPException(409,"У учебного исполнителя уже есть назначение. Наряды не выданы.")
+            raise HTTPException(409,"У исполнителя уже есть назначение на это время. Наряды не выданы.")
         intervals[j["id"]]=(user,start,end)
     args=dict(site=site,sha=source["sha256"],name=source["system"])
     db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),dict(key=f"catalog:{site}"))
@@ -135,7 +149,8 @@ def dispatch(v,source,plan,expected):
             due_day = datetime(year_num, month_num, win[-1], 23, 59, tzinfo=zone)
             deadline_at = max(end, due_day)
             due_date_iso = f"{year_num:04d}-{month_num:02d}-{win[-1]:02d}"
-        snapshot=dict(data_origin="synthetic_demo",training_source=args["sha"],training_segment=j["id"],
+        snapshot=dict(data_origin="synthetic_demo" if is_training else "customer",training_source=args["sha"],
+            **({"training_segment": j["id"]} if is_training else {"excel_segment": j["id"]}),
             analysis_id=plan["analysis_id"],revision=plan["revision"],row=j["row"],sheet=source["source"],
             training_slot=j["worker"],points=j.get("points"),minutes=j["minutes"],operation_template_id=str(op),
             planning_duration_minutes=j["duration"],norm_unit="elapsed_hour",
@@ -145,7 +160,9 @@ def dispatch(v,source,plan,expected):
             checklist=[dict(id=str(check),text=prompt,answerKind="text",unit=None,required=True,
                             visualVerifiability="not_verifiable",photoRequired=False)])
         orders.append(dict(site=site,id=identity,system=system,actor=v.principal.user_id,user=user,
-            start=start,end=end,deadline=deadline_at,hours=Decimal(str(j["minutes"]))/60,snapshot=json.dumps(snapshot,default=str)))
+            start=start,end=end,deadline=deadline_at,hours=Decimal(str(j["minutes"]))/60,
+            reason='Учебная симуляция, не производственный допуск' if is_training else 'План ТО из Excel',
+            snapshot=json.dumps(snapshot,default=str)))
         point_rows = list(j.get("points") or [])
         if not point_rows and task_meta:
             point_rows = [p["row"] for p in (task_meta.get("parts") or []) if p.get("hours") and p.get("row")]
@@ -166,6 +183,6 @@ def dispatch(v,source,plan,expected):
             VALUES (:site,:system,:order_id,:eq_id,CAST(:snap AS jsonb))
             ON CONFLICT DO NOTHING"""),order_eq_links)
     db.execute(text("""INSERT INTO work_assignments(site_id,work_order_id,user_id,assigned_by,start_at,end_at,reason)
-        VALUES (:site,:id,:user,:actor,:start,:end,'Учебная симуляция, не производственный допуск')"""),orders)
+        VALUES (:site,:id,:user,:actor,:start,:end,:reason)"""),orders)
     for order in orders:
         _audit(v,"work_orders",order["id"],"training_assign",dict(analysis_id=plan["analysis_id"],revision=plan["revision"]))

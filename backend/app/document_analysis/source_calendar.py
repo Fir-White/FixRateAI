@@ -346,7 +346,7 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
         training = bool(training_site or cfg.get("training"))
         plan_timezone = str(cfg.get("timezone") or timezone or "Asia/Yekaterinburg")
         parameter_title = "Сценарные параметры (не из книги)"
-        roster_title = "Учебная ротация (3 условных сотрудника)" if training else None
+        roster_title = "Сменная ротация (3 смены)" if training else None
         shifts = []
         calendar = []
         for i in range(days):

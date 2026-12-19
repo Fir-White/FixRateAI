@@ -320,11 +320,11 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
 
 
 def register_school_source(v, analysis, content, checksum, *, _locked=False):
-    """Part of the upload transaction (and idempotent 064->065 backfill). A worksheet cannot enable school mode."""
+    """Part of the upload transaction (and idempotent backfill) for Excel shift schedules on any active site."""
     db, site = v.session, v.principal.site_id
     params = dict(site=site, id=analysis)
     info = _site_info(db, site)
-    if not info or not info["is_training"]:
+    if not info:
         return
     plan = load(db, params, checksum)
     if plan is not None and (not plan.get("source") or (plan.get("scenario") and not plan.get("training"))):
@@ -353,11 +353,11 @@ def register_school_source(v, analysis, content, checksum, *, _locked=False):
 
 
 def backfill_school_registry(v, analysis_id, *, _locked=False):
-    """Ensure pre-065 source calendars and operations get registry links before plan mutation or on repeat registration."""
+    """Ensure source calendars and operations get registry links before plan mutation or on repeat registration."""
     db, site = v.session, v.principal.site_id
     params = dict(site=site, id=analysis_id)
     info = _site_info(db, site)
-    if not info or not info["is_training"]:
+    if not info:
         return
     row = db.execute(text("""SELECT r.source_sha256, r.manifest, w.content
         FROM workbook_analysis_runs r
@@ -407,16 +407,18 @@ def reconfigure_scenario(v, analysis_id, scenario: dict):
                 operation_template_id=:op_id, operation_revision=:op_rev
             WHERE site_id=:site AND analysis_id=:id AND sheet=:sheet AND source_row=:row"""),
             dict(params, sheet=sheet, row=s_row, sys_id=sys_id, sys_rev=sys_rev, op_id=op_id, op_rev=op_rev))
-    if is_training:
-        _bind_school_operations(v, analysis_id, row["source_sha256"], plan, _locked=True)
+    _bind_school_operations(v, analysis_id, row["source_sha256"], plan, _locked=True)
     return plan
 
 
 def bind_registry(db,params,plan,*,lock=False):
     """Use registered identities for every action, not just dispatch."""
-    if not db.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"),params):
-        return
     if not plan.get("source"):
+        return
+    if not lock and not db.scalar(
+        text("SELECT 1 FROM site_source_calendars WHERE site_id=:site AND analysis_id=:id"),
+        dict(site=params["site"], id=params["id"]),
+    ):
         return
     query="""SELECT f.source_row,f.operation_template_id,f.system_id,o.title,s.name
         FROM site_source_operations f JOIN operation_templates o USING(site_id,system_id,operation_template_id)

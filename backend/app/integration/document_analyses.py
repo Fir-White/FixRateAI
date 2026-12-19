@@ -363,12 +363,14 @@ def register_routes(app, views):
         try:
             from .source_operations import load
             plan=load(v.session,params,row["source_sha256"])
-            if plan is None or (not plan.get("source") and not v.session.scalar(
-                    text("SELECT 1 FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id LIMIT 1"), params)):
+            has_versions = bool(v.session.scalar(
+                text("SELECT 1 FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id LIMIT 1"), params
+            ))
+            if plan is None or (not has_versions and (not plan.get("source") or not plan.get("training"))):
                 computed = source_calendar(
                     bytes(original.content),
                     row["source_sha256"],
-                    training_site=bool(site_meta["is_training"]),
+                    training_site=True,
                     timezone=site_meta["timezone"],
                 )
                 if computed is not None and (plan is None or computed.get("source")):
@@ -651,8 +653,7 @@ def register_routes(app, views):
             if not site_row or not site_row["is_active"]:
                 raise HTTPException(403,"Объект недоступен.")
             v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{"key":str(receipt)})
-            if site_row["is_training"]:
-                v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{"key":f"catalog:{site}"})
+            v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{"key":f"catalog:{site}"})
             prior = v.session.scalar(text("""SELECT after_snapshot FROM audit_events WHERE site_id=:site
                 AND actor_user_id=:actor AND entity_type='workbook_analysis_runs' AND entity_id=:receipt
                 AND action='retry'"""),dict(site=site,actor=actor,receipt=receipt))
@@ -683,9 +684,8 @@ def register_routes(app, views):
                     sha=row["source_sha256"],actor=actor,digest=row["input_digest"],consent=row["external_consent"])).mappings().first()
             if run is None:
                 raise HTTPException(409,"Анализ этой версии уже выполняется.")
-            if site_row["is_training"]:
-                original=read_version(v,row["book_id"],row["version"],include_content=True)
-                register_school_source(v,run["analysis_id"],original["content"],row["source_sha256"],_locked=True)
+            original=read_version(v,row["book_id"],row["version"],include_content=True)
+            register_school_source(v,run["analysis_id"],original["content"],row["source_sha256"],_locked=True)
             if row["state"] in ("cancelled","failed") and row["requested_by"]==actor:
                 v.session.execute(text("""UPDATE document_batch_members SET analysis_id=:new
                     WHERE site_id=:site AND analysis_id=:old"""),
@@ -743,17 +743,15 @@ def register_batch(v, request_id: UUID, files: list[tuple[str, bytes]], *, exter
         if not site_row or not site_row["is_active"]:
             raise HTTPException(403, "Объект недоступен.")
         v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": str(receipt)})
-        if site_row["is_training"]:
-            v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": f"catalog:{site}"})
+        v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": f"catalog:{site}"})
         previous = v.session.scalar(text("""SELECT after_snapshot FROM audit_events
             WHERE site_id=:site AND actor_user_id=:actor AND entity_type='workbook_analysis_runs'
             AND entity_id=:receipt AND action='register_batch'"""), dict(site=site, actor=actor, receipt=receipt))
         if previous:
             if previous["digest"] != digest:
                 raise HTTPException(409, "Ключ повтора использован с другим пакетом.")
-            if site_row["is_training"]:
-                for entry in previous["response"]:
-                    backfill_school_registry(v, UUID(entry["analysis_id"]), _locked=True)
+            for entry in previous["response"]:
+                backfill_school_registry(v, UUID(entry["analysis_id"]), _locked=True)
             return previous["response"]
 
         registered = {}
@@ -819,8 +817,7 @@ def register_existing(v, request_id: UUID, book_id: UUID, version: int, source_s
         if not site_row or not site_row["is_active"]:
             raise HTTPException(403, "Объект недоступен.")
         v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key":str(receipt)})
-        if site_row["is_training"]:
-            v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key":f"catalog:{site}"})
+        v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key":f"catalog:{site}"})
         book = read_version(v, book_id, version, include_content=True, include_analysis=include_analysis)
         if book["sha256"] != source_sha256 or sha256(bytes(book["content"])).hexdigest() != source_sha256:
             raise HTTPException(409, "Контрольная сумма исходной версии не совпадает.")
@@ -830,8 +827,7 @@ def register_existing(v, request_id: UUID, book_id: UUID, version: int, source_s
         if previous:
             if previous["digest"] != request_digest:
                 raise HTTPException(409, "Ключ повтора использован с другими параметрами.")
-            if site_row["is_training"]:
-                backfill_school_registry(v, UUID(previous["response"]["analysis_id"]), _locked=True)
+            backfill_school_registry(v, UUID(previous["response"]["analysis_id"]), _locked=True)
             return previous["response"]
         if external_consent:
             _check_billing(v,source_sha256)

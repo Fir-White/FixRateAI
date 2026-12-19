@@ -264,7 +264,12 @@ class Views:
         snap_code = order.operation_snapshot.get("code")
         display_code = (
             snap_code
-            if snap_code and (order.operation_snapshot.get("training_segment") or order.operation_snapshot.get("direct_order") or str(snap_code).startswith("НР-"))
+            if snap_code and (
+                order.operation_snapshot.get("training_segment")
+                or order.operation_snapshot.get("excel_segment")
+                or order.operation_snapshot.get("direct_order")
+                or str(snap_code).startswith("НР-")
+            )
             else str(order.work_order_id)[:8]
         )
         return dict(id=str(order.work_order_id), code=display_code, title=title,
