@@ -445,6 +445,8 @@ async def invoke(app,tool,args,headers):
                      matches=[{key:item[key] for key in ('equipment_id','revision') if key in item}
                               for item in payload.get('matches',[])])
     if tool.name in ('document_analysis_list','document_analysis_read','document_analysis_cancel','document_analysis_retry','document_analysis_undo'):
+        if tool.name=='document_analysis_list' and isinstance(payload,dict):
+            payload.pop('external_available',None)
         records = payload.get('items',[]) if tool.name=='document_analysis_list' and isinstance(payload,dict) else [payload]
         for record in records:
             if isinstance(record,dict):
@@ -456,7 +458,8 @@ async def invoke(app,tool,args,headers):
                 record['manifest']={key:manifest[key] for key in ('schema','blocks_total','blocks_finished','stage','issues',
                                     'progress','mapped','reused_blocks',
                                     'created_equipment','created_systems','updated_equipment','registry_conflicts',
-                                    'undone','preserved_equipment','retired_equipment','retired_systems','restored_equipment')
+                                    'school_operations','school_created_operations','school_excluded','school_system_created',
+                                    'undone','cancelled_orders','preserved_equipment','retired_equipment','retired_systems','restored_equipment')
                                     if key in manifest}
                 if isinstance(record['manifest'].get('issues'),list):
                     record['manifest']['issues']=[issue if isinstance(issue,str) else issue.get('code','UNKNOWN')

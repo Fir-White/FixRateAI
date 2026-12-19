@@ -181,9 +181,24 @@ def register_ml_routes(app, views, photo_path, require_role, check_revision):
                 },
             )
 
+        server_gigachat = bool(os.environ.get("GIGACHAT_CREDENTIALS", "").strip())
+        effective_provider = "gigachat" if (server_gigachat and not server_aitunnel_key and app.state.settings.photo_review_provider == "aitunnel") else app.state.settings.photo_review_provider
+        gc_model = os.environ.get("GIGACHAT_MODEL", "GigaChat-2-Max").strip() or "GigaChat-2-Max"
         return {
-            "current_provider": app.state.settings.photo_review_provider,
+            "current_provider": effective_provider,
             "providers": [
+                *(
+                    [{
+                        "id": "gigachat",
+                        "name": "GigaChat",
+                        "description": "Мультимодальный анализ фотографий через GigaChat.",
+                        "available": True,
+                        "has_server_key": True,
+                        "error": None,
+                        "models": [{"id": gc_model, "name": gc_model, "description": "Подключённая модель GigaChat"}],
+                    }]
+                    if server_gigachat else []
+                ),
                 {
                     "id": "aitunnel",
                     "name": "Облачный AI Tunnel",
@@ -233,7 +248,39 @@ def register_ml_routes(app, views, photo_path, require_role, check_revision):
         answers = {str(a.checklist_template_id): a.response_value.get("answer") for a in v.rows("checklist_results", work_report_id=report.work_report_id)}
         readings=[dict(parameter_code=r.parameter_code,phase=r.phase,value=str(r.numeric_value),unit=r.unit_code,measured_at=r.measured_at.isoformat()) for r in v.rows("work_readings",work_report_id=report.work_report_id)]
         selected_provider = command.provider or limits.photo_review_provider
-        if selected_provider == "ollama":
+        if selected_provider == "aitunnel" and not (os.environ.get("AITUNNEL_API_KEY") or os.environ.get("AI_TUNNEL_API_KEY") or command.api_key) and os.environ.get("GIGACHAT_CREDENTIALS", "").strip():
+            selected_provider = "gigachat"
+        if selected_provider == "gigachat":
+            from ml_service.app.cv.aitunnel import VISION_SYSTEM_PROMPT, LIMITATIONS
+            from ml_service.app.cv.local_vision import LocalVisionClient, ProviderFailure, review_vision_photos
+            from app.assistant.gigachat_provider import GigaChatAssistantClient, GigaChatConfig, GigaChatFailure
+
+            gc_config = replace(GigaChatConfig.from_environment(), timeout=min(110, limits.photo_review_timeout_seconds))
+            class _GigaChatVision(GigaChatAssistantClient):
+                assess = LocalVisionClient.assess
+                assess_single = LocalVisionClient.assess_single
+                system_prompt = VISION_SYSTEM_PROMPT
+                max_image_dim = 1024
+                def check_model(self):
+                    if not self.config.credentials:
+                        raise ProviderFailure("GIGACHAT_NOT_CONFIGURED")
+                def chat(self, messages, schema, tokens, *, tools=None):
+                    try:
+                        return super().chat(messages, schema, max(800, tokens), tools=tools)
+                    except GigaChatFailure as exc:
+                        raise ProviderFailure(str(exc), reason=exc.reason) from None
+
+            prompt_version = "maintenance-gigachat-vision-v1"
+            expected_model = gc_config.model_ref
+            predictor_family = "gigachat"
+            provider = lambda req, loader: review_vision_photos(
+                req, loader, _GigaChatVision(gc_config),
+                comparability_confirmed=lambda b, a: command.comparability_confirmed,
+                limitations=LIMITATIONS,
+                unavailable={"GIGACHAT_NOT_CONFIGURED", "GIGACHAT_AUTH_FAILED", "GIGACHAT_RATE_LIMITED", "GIGACHAT_UNAVAILABLE"},
+                timeout_code="GIGACHAT_TIMEOUT",
+            )
+        elif selected_provider == "ollama":
             from ml_service.app.cv.local_vision import LocalVisionConfig, PROMPT_VERSION, review_local_photos
             try:
                 if command.model:

@@ -75,7 +75,7 @@ def optimize(calendar,prior=()):
     return validate(calendar,jobs)
 
 
-def validate(calendar,jobs):
+def validate(calendar,jobs,*,relax_window_for=None):
     tasks={t["row"]:t for t in calendar["tasks"]}
     loads=[0]*len(calendar["days"])
     ends=[0]*len(loads)
@@ -89,6 +89,12 @@ def validate(calendar,jobs):
         start=j["offset"]
         end=start+j["duration"]
         lo,hi=bounds(j)
+        if relax_window_for and j["id"]==relax_window_for:
+            w0,w1=j["window"][0],j["window"][-1]
+            if day<w0:
+                j["window"]=[day,w1]
+            elif day>w1:
+                j["window"]=[w0,day]
         if not j["window"][0]<=day<=j["window"][1] or not lo<=start<end<=hi:
             raise HTTPException(409,"Перенос выходит за окно работы или границы прохода.")
         if start<ends[day-1]:

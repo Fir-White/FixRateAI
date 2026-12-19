@@ -1167,6 +1167,10 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_analyst_routes(app,views,photo_path,editable)
     from app.integration.incidents import register_incident_routes
     register_incident_routes(app,views)
+    from app.integration.direct_orders import register_routes as register_direct_order_routes
+    register_direct_order_routes(app, views)
+    from app.integration.annual_procurement import register_routes as register_annual_procurement_routes
+    register_annual_procurement_routes(app, views)
     from app.integration.maintenance_api import register_routes as register_maintenance_api_routes
     register_maintenance_api_routes(app, views)
     from app.integration.ml import register_ml_routes

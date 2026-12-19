@@ -11,6 +11,7 @@ import { PageHeader } from '@/shared/ui/PageHeader';
 import { EmptyState, ErrorState, LoadingState } from '@/shared/ui/States';
 import { ProcurementMonths } from '@/features/planning/ProcurementMonths';
 import { DemandWorkspace } from '@/features/planning/DemandWorkspace';
+import { AnnualProcurementBoard } from '@/features/planning/AnnualProcurementBoard';
 import '@/features/planning/workbook-workspace.css';
 import './director-sections.css';
 
@@ -69,9 +70,9 @@ function ProcurementPlans() {
 export function ProcurementPage() {
   const {profile} = useSession();
   const [params,setParams]=useSearchParams();
-  const section=params.get('section')??(params.has('book')?'xlsx':'demand');
-  const [visited,setVisited]=useState({demand:section!=='xlsx',xlsx:section==='xlsx'});
-  useEffect(()=>setVisited(current=>({...current,[section==='xlsx'?'xlsx':'demand']:true})),[section]);
+  const section=params.get('section')??(params.has('book')?'xlsx':'annual');
+  const [visited,setVisited]=useState({annual:section==='annual',demand:section==='demand',xlsx:section==='xlsx'});
+  useEffect(()=>setVisited(current=>({...current,[section==='xlsx'?'xlsx':section==='demand'?'demand':'annual']:true})),[section]);
   const scope=`${profile?.userId}:${profile?.siteId}:${profile?.role}`;
   return <div className="space-y-6">
     <PageHeader title="Закупки" description={profile?.siteName}/>
@@ -80,10 +81,14 @@ export function ProcurementPage() {
     {DEMO_MODE ? <EmptyState title="Нет сохранённых планов" description="Планы закупок доступны на рабочем сервере."/>
       : <div key={scope} className="space-y-4">
         <nav aria-label="Виды потребности" className="flex flex-wrap gap-2">
-          <Button variant="secondary" aria-pressed={section!=='xlsx'} onClick={()=>setParams(old=>{const next=new URLSearchParams(old);next.set('section','demand');return next;})}>Потребность по версии плана</Button>
+          <Button variant="secondary" aria-pressed={section==='annual'} onClick={()=>setParams(old=>{const next=new URLSearchParams(old);next.set('section','annual');return next;})}>Годовой план закупок</Button>
+          <Button variant="secondary" aria-pressed={section==='demand'} onClick={()=>setParams(old=>{const next=new URLSearchParams(old);next.set('section','demand');return next;})}>Потребность по версии плана</Button>
           <Button variant="secondary" aria-pressed={section==='xlsx'} onClick={()=>setParams(old=>{const next=new URLSearchParams(old);next.set('section','xlsx');return next;})}>Сводки из XLSX</Button>
         </nav>
-        {(visited.demand||section!=='xlsx')&&<div hidden={section==='xlsx'} inert={section==='xlsx'}>
+        {(visited.annual||section==='annual')&&<div hidden={section!=='annual'} inert={section!=='annual'}>
+          <AnnualProcurementBoard/>
+        </div>}
+        {(visited.demand||section==='demand')&&<div hidden={section!=='demand'} inert={section!=='demand'}>
           <DemandWorkspace role={profile?.role??'director'} scope={scope}/>
         </div>}
         {(visited.xlsx||section==='xlsx')&&<div hidden={section!=='xlsx'} inert={section!=='xlsx'}><ProcurementPlans/></div>}

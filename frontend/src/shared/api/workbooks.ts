@@ -309,7 +309,8 @@ export const workbooks = {
   normDecide:(id:string,version:number,link:LinkCoordinate,command:WorkbookNormCommand)=>
     request<WorkbookNormDecision>(normReview(id,version,link,{}),post(command)),
   list: (offset: number) => request<WorkbookPage>(`${root}?offset=${offset}`),
-  details: (id: string, version: number) => request<WorkbookVersion>(ver(id,version)),
+  details: (id: string, version: number, includeAnalysis = false) =>
+    request<WorkbookVersion>(`${ver(id,version)}${includeAnalysis ? '?include_analysis=true' : ''}`),
   versions: (id: string, offset: number, signal?:AbortSignal) => request<WorkbookPage>(`${versions(id)}?offset=${offset}`,{signal}),
   diff: (id:string,version:number,base:number,offset:number,signal?:AbortSignal) => {
     const query=diffPagination(offset);
@@ -324,7 +325,8 @@ export const workbooks = {
     body.append('idempotency_key',key);
     return request<WorkbookVersion>(`${versions(id)}/from-file`,{method:'POST',body});
   },
-  download: (id: string, version: number) => `${ver(id,version)}/xlsx`,
+  download: (id: string, version: number, includeAnalysis = false) =>
+    `${ver(id,version)}/xlsx${includeAnalysis ? '?include_analysis=true' : ''}`,
   remove: (id:string, version:number) => request<void>(`${book(id)}?${new URLSearchParams({expected_version:String(version)})}`,{method:'DELETE'}),
   upload: async (file: File, kind?:WorkbookType) => {
     const body = new FormData(); body.append('file',file);
@@ -342,16 +344,20 @@ export const workbooks = {
     request<WorkbookVersion>(`${book(id)}/type`,{method:'PATCH',body:JSON.stringify({expected_type:current,document_type:next})}),
   catalog: (id: string, version: number) => request<{import_id: string}>(`${ver(id,version)}/catalog`,{method:'POST'}),
   catalogPreview: (id:string, version:number) => request<CatalogPreview>(`${ver(id,version)}/catalog/preview`),
-  search: (id:string, version:number, q:string) =>
-    request<{matches:WorkbookSearchMatch[];truncated:boolean}>(`${ver(id,version)}/search?${new URLSearchParams({q})}`),
-  cells: (id: string, version: number, sheet: string, offset: number, find = '') => {
+  search: (id:string, version:number, q:string, includeAnalysis = false) => {
+    const query = new URLSearchParams({q});
+    if (includeAnalysis) query.set('include_analysis', 'true');
+    return request<{matches:WorkbookSearchMatch[];truncated:boolean}>(`${ver(id,version)}/search?${query}`);
+  },
+  cells: (id: string, version: number, sheet: string, offset: number, find = '', includeAnalysis = false) => {
     const query = new URLSearchParams({offset: String(offset)});
     if (sheet) query.set('sheet', sheet);
     if (find) query.set('find', find);
+    if (includeAnalysis) query.set('include_analysis', 'true');
     return request<WorkbookSheet>(`${ver(id,version)}/cells?${query}`);
   },
-  saveCells: (id: string, version: number, command: SaveWorkbookCells) =>
-    request<WorkbookCellsSaved>(`${ver(id,version)}/cells`,post(command)),
+  saveCells: (id: string, version: number, command: SaveWorkbookCells, includeAnalysis = false) =>
+    request<WorkbookCellsSaved>(`${ver(id,version)}/cells${includeAnalysis ? '?include_analysis=true' : ''}`,post(command)),
   issuedOrders: (q: string, offset: number) => request<IssuedOrders>(`${root}/issued-orders?${new URLSearchParams({q,offset:String(offset)})}`),
   orderRows: (id: string, version: number, offset: number) => request<OrderRows>(`${ver(id,version)}/order-changes?offset=${offset}`),
   orderPreview: (id: string, version: number, body: OrderInput) =>

@@ -1,5 +1,5 @@
 import { readQueries } from "@/shared/api/readQueries";
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { isShortString, useWorkspaceState } from "@/shared/lib/workspaceState";
 import { Link } from "react-router-dom";
 import { useApiQuery } from "@/shared/lib/useApiQuery";
@@ -20,16 +20,34 @@ const ObjectWorks=lazy(()=>import('@/features/planning/ObjectWorks'));
 
 export function EquipmentPage() {
   const { profile } = useSession();
-  if(!DEMO_MODE&&profile?.trainingSite&&profile.role==='chief_engineer')return <div className="space-y-5">
-    <PageHeader title={profile.siteName} actions={<Link className={buttonClassName('secondary')} to="/planning?mode=documents">Загрузить документы</Link>}/>
-    <nav aria-label="Разделы объекта" className="flex flex-wrap gap-4 text-accent">
-      <Link to="/settings/equipment">Работы и регламенты</Link>
-      <Link to="/settings/workforce">Сотрудники и смены</Link>
-    </nav>
-    <Suspense fallback={<LoadingState/>}><ObjectWorks/></Suspense>
-    <EquipmentRegistry/>
-  </div>;
+  if(!DEMO_MODE&&profile?.trainingSite&&profile.role==='chief_engineer')return <SchoolObjectPage siteName={profile.siteName} siteId={profile.siteId}/>;
   return !DEMO_MODE && profile?.role !== 'executor' ? <EquipmentRegistry/> : <LegacyEquipmentPage/>;
+}
+
+function SchoolObjectPage({siteName,siteId}:{siteName:string;siteId?:string}) {
+  const registryQuery=useApiQuery(readQueries.registry.load,[siteId],undefined,readQueries.registry.key);
+  const equipmentCount=registryQuery.data?.registry.items.length??0;
+  const [chosenTab,setChosenTab]=useState<'equipment'|'works'|null>(null);
+  const activeTab=chosenTab??(equipmentCount>0?'equipment':'works');
+  return <div className="space-y-5">
+    <PageHeader title={siteName} actions={<Link className={buttonClassName('secondary')} to="/planning?mode=documents">Загрузить документы</Link>}/>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Представление объекта">
+        <button type="button" role="tab" aria-selected={activeTab==='equipment'} onClick={()=>setChosenTab('equipment')}
+          className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition ${activeTab==='equipment'?'bg-accent text-accent-ink':'bg-surface text-ink-soft hover:bg-surface-raised'}`}>
+          Оборудование {registryQuery.status==='success'?`(${equipmentCount})`:''}
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab==='works'} onClick={()=>setChosenTab('works')}
+          className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition ${activeTab==='works'?'bg-accent text-accent-ink':'bg-surface text-ink-soft hover:bg-surface-raised'}`}>
+          Работы из графика
+        </button>
+      </div>
+      <nav aria-label="Разделы объекта" className="flex flex-wrap gap-4 text-sm text-accent">
+        <Link className="hover:underline" to="/settings/workforce">Сотрудники и смены</Link>
+      </nav>
+    </div>
+    {activeTab==='works'?<Suspense fallback={<LoadingState/>}><ObjectWorks/></Suspense>:<EquipmentRegistry/>}
+  </div>;
 }
 
 function LegacyEquipmentPage() {

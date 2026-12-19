@@ -212,9 +212,10 @@ def register_routes(app, views):
 
     @app.get(BASE + "/{book_id}/versions/{version}/search")
     def search_workbook(book_id: UUID, response: Response, q: str = Query(min_length=1, max_length=160),
-                        version: int = Path(ge=1, le=2_147_483_647), v=Depends(views)):
+                        version: int = Path(ge=1, le=2_147_483_647),
+                        include_analysis: bool = Query(False), v=Depends(views)):
         _read_guard(v)
-        info = read_version(v, book_id, version, include_content=True)
+        info = read_version(v, book_id, version, include_content=True, include_analysis=include_analysis)
         response.headers.update(CACHE)
         needle = q.strip().casefold()
         if not needle:
@@ -235,9 +236,9 @@ def register_routes(app, views):
     @app.get(path)
     def cells(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
               sheet: str | None = Query(None, max_length=255), offset: int = Query(0, ge=0, le=5000),
-              find: str = Query("", max_length=160), v=Depends(views)):
+              find: str = Query("", max_length=160), include_analysis: bool = Query(False), v=Depends(views)):
         _read_guard(v)
-        info = read_version(v, book_id, version, include_content=True)
+        info = read_version(v, book_id, version, include_content=True, include_analysis=include_analysis)
         content = bytes(info["content"])
         names, title, rows = _sheet(content, sheet, info["document_type"])
         latest = v.session.scalar(text("SELECT max(version) FROM source_workbook_versions WHERE site_id=:site AND book_id=:book"),
@@ -301,7 +302,8 @@ def register_routes(app, views):
 
     @app.post(path, response_model=WorkbookCellsResult)
     def save_cells(book_id: UUID, command: WorkbookCellsSave, response: Response,
-                   version: int = Path(ge=1, le=2_147_483_647), v=Depends(views)):
+                   version: int = Path(ge=1, le=2_147_483_647),
+                   include_analysis: bool = Query(False), v=Depends(views)):
         require_editor(v)
         response.headers.update(CACHE)
         actor, site = v.principal.user_id, v.principal.site_id
@@ -320,17 +322,17 @@ def register_routes(app, views):
                 identity_fields.pop(field)
         digest = sha256(json.dumps(identity_fields, sort_keys=True).encode()).hexdigest()
         with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
-            current = lock_book(v, book_id)
+            current = lock_book(v, book_id, include_analysis=include_analysis)
             previous = v.rows("audit_events", audit_event_id=identity)
             if previous:
                 result = previous[0].after_snapshot
                 if result["digest"] != digest or result["base"] != version:
                     raise HTTPException(409, "Ключ повторного сохранения относится к другим правкам.")
-                return dict(workbook=read_version(v, book_id, result["version"]),
+                return dict(workbook=read_version(v, book_id, result["version"], include_analysis=include_analysis),
                             registry_saved=result["registry_saved"], last_row=result["last_row"], schedule=result.get("schedule"))
             if current != version:
                 raise HTTPException(409, "Книга уже изменилась. Откройте последнюю версию.")
-            original = read_version(v, book_id, version, include_content=True)
+            original = read_version(v, book_id, version, include_content=True, include_analysis=include_analysis)
             if command.expected_type is not None and command.expected_type != original["document_type"]:
                 raise HTTPException(409, "Тип графика уже изменился. Откройте документ заново.")
             if command.document_type is not None and command.document_type != original["document_type"]:
@@ -398,7 +400,7 @@ def register_routes(app, views):
                     choices[command.rename_sheet] = previous_choice
                 options = {**options, "sheets": choices}
             saved = append_version(v, book_id, current, updated, sha256(updated).hexdigest(), options,
-                                   sheet_count=len(final_sheets))
+                                   sheet_count=len(final_sheets), include_analysis=include_analysis)
             if saved["version"] != current:
                 v.session.execute(text("""
                     INSERT INTO source_workbook_equipment(site_id,book_id,version,sheet_name,row_number,equipment_id)

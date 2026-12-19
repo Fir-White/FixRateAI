@@ -9,6 +9,7 @@ from sqlalchemy import text
 from app.schemas.assistant import AgentStep,ToolSelection,FinalReply
 from ml_service.app.providers.aitunnel import AITunnelClient,AITunnelConfig,AITunnelFailure
 from ml_service.app.providers.ollama import OllamaClient,OllamaConfig,OllamaFailure
+from .gigachat_provider import GigaChatAssistantClient,GigaChatConfig,GigaChatFailure
 from .tools import available,catalog,describe,validate_arguments,invoke,preflight,fingerprint,bounded,EXPECTED_PRINCIPAL
 from .attachments import SCOPE,COOKIE_EFFECTS,HUMAN_SECRET,owned,public as public_file,image_inputs
 from .read_transport import read as read_tool,safe_arguments,result_summary
@@ -32,7 +33,7 @@ SLOTS=threading.BoundedSemaphore(2)
 logger=logging.getLogger(__name__)
 MAX_STEPS=12
 MAX_TOOL_CALLS=20
-PROVIDER_FAILURES=(AITunnelFailure,OllamaFailure)
+PROVIDER_FAILURES=(AITunnelFailure,OllamaFailure,GigaChatFailure)
 
 def now():return datetime.now(timezone.utc)
 def dump(value):return json.dumps(value,ensure_ascii=False,default=str)
@@ -194,7 +195,7 @@ async def propose(app,session,principal,thread,tool,args,explanation,headers,tur
         if args['body'].get('expected_model') not in (None,before['model_token']):
             raise HTTPException(409,'Выбор модели изменился. Подготовьте новую карточку.')
         args['body']['expected_model']=before['model_token']
-        destination=('локальная Ollama' if model['provider']=='ollama' else 'облачный AI Tunnel') if model else None
+        destination=('GigaChat' if model['provider']=='gigachat' else 'локальная Ollama' if model['provider']=='ollama' else 'облачный AI Tunnel') if model else None
         model_note=(f"Контекст будет передан в {destination}: {model['model']}.\n" if model else
                     'Нет выбранной модели. При изменении выбора потребуется новая карточка.\n')
         explanation=(f"Оборудование: {before['equipment_name']} ({before['equipment_code']}).\n"
@@ -297,6 +298,8 @@ def provider_config(selection=None):
 
 def provider(selection=None):
     config=provider_config(selection)
+    if isinstance(config,GigaChatConfig):
+        return GigaChatAssistantClient(config)
     return OllamaClient(config) if isinstance(config,OllamaConfig) else AITunnelClient(config)
 
 def turn_timeout_seconds(selection=None):
@@ -308,6 +311,8 @@ def turn_timeout_seconds(selection=None):
 def configured(selection=None):
     try:
         config=provider_config(selection)
+        if isinstance(config,GigaChatConfig):
+            return dict(available=bool(config.credentials),model_ref=config.model_ref)
         return dict(available=True if isinstance(config,OllamaConfig) else bool(config.api_key),model_ref=config.model_ref)
     except ValueError:return dict(available=False,model_ref=None)
 
@@ -357,7 +362,7 @@ def incomplete_answer(question,trace,reason):
     ranking=any(word in question for word in ('результатив','эффективн','лучш','рейтинг')) and any(word in question for word in ('работник','сотрудник','исполнител'))
     if ranking:
         return 'Пока не могу достоверно назвать самого результативного работника: сопоставимую статистику по сотрудникам подтвердить не удалось. Это не означает, что данных в системе нет. За какой период сравниваем и по какому критерию — принятым работам, трудозатратам или соблюдению сроков?'
-    if reason in ('AITUNNEL_TIMEOUT','OLLAMA_TIMEOUT'):
+    if reason in ('AITUNNEL_TIMEOUT','OLLAMA_TIMEOUT','GIGACHAT_TIMEOUT'):
         return 'Не удалось завершить проверку за отведённое время. По полученным сведениям надёжный ответ пока не подтверждён. Уточните объект или период, чтобы я проверил более узкий запрос.'
     if any(s.get('code')==403 for s in trace) and not any(s['status']=='completed' and s['tool']!='describe_tool' for s in trace):
         return 'Не удалось получить необходимые сведения: часть данных недоступна для вашей роли. Это не означает, что записей нет. Уточните доступный объект или обратитесь к пользователю с нужными правами.'

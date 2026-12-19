@@ -127,14 +127,38 @@ class Views:
                    if e.status == "planned" and not any(o.status in ("completed", "cancelled")
                        for o in self.rows("work_orders", schedule_entry_id=e.schedule_entry_id))]
         history = self.history(item.equipment_id)
+        linked_orders = []
+        for link in self.rows("work_order_equipment", equipment_id=item.equipment_id):
+            for ord_row in self.rows("work_orders", work_order_id=link.work_order_id):
+                if ord_row.status not in ("completed", "cancelled"):
+                    linked_orders.append(ord_row)
+        linked_orders.sort(key=lambda o: (o.planned_start_at or o.regulatory_deadline_at))
+        next_due = iso(min((e.regulatory_deadline_on for e in entries), default=None))
+        active_op = None
+        if linked_orders:
+            first_ord = linked_orders[0]
+            if not next_due:
+                due_iso = first_ord.operation_snapshot.get("worksheet_due_date")
+                if due_iso:
+                    next_due = str(due_iso)
+                elif first_ord.regulatory_deadline_at:
+                    next_due = iso(first_ord.regulatory_deadline_at.date())
+            ord_code = first_ord.operation_snapshot.get("code")
+            ord_title = first_ord.operation_snapshot.get("title")
+            if ord_code and ord_title:
+                active_op = f"{ord_code} · {ord_title}"
+            elif ord_title:
+                active_op = str(ord_title)
         return dict(id=str(item.equipment_id), siteId=str(item.site_id), siteName=site.name,
                     equipmentType=typ.name if typ else "Не указан", inventoryCode=item.asset_code,
                     name=item.name, location=item.location or "", commissionedOn=iso(item.commissioned_on),
                     state={"under_repair": "out_of_service"}.get(item.status, item.status),
                     revision=item.revision, dataOrigin=item.properties.get("data_origin"),
-                    nextDueDate=iso(min((e.regulatory_deadline_on for e in entries), default=None)),
+                    assetKind=item.properties.get("asset_kind"),
+                    inventoryStatus=item.properties.get("inventory_status"),
+                    nextDueDate=next_due,
                     lastServiceAt=history[0]["acceptedAt"] if history else None,
-                    activeOperation=None,systemId=str(item.system_id),parentEquipmentId=str(item.parent_equipment_id) if item.parent_equipment_id else None,
+                    activeOperation=active_op,systemId=str(item.system_id),parentEquipmentId=str(item.parent_equipment_id) if item.parent_equipment_id else None,
                     linkedOperations=[dict(code=b.rule.operation.code,title=b.rule.operation.title,frequency=b.rule.source_text,
                         crewSize=b.rule.required_people,normValue=str(b.rule.norm_hours) if b.rule.norm_hours is not None else None,
                         normUnit=b.rule.schedule_parameters.get("norm_unit","unconfirmed"),published=b.rule.publication_status=="published") for b in bindings if not b.rule.schedule_parameters.get("superseded_binding")])
@@ -161,7 +185,7 @@ class Views:
                 result.append(dict(id=str(review.acceptance_review_id), equipmentId=str(equipment_id),
                     performedAt=review.decision_context.get("performed_at") or iso(order.completed_at), acceptedAt=iso(review.reviewed_at),
                     operation=order.operation_snapshot.get('title') or (rule.operation.title if rule else 'Работа'),
-                    engineer=user.full_name, taskCode=str(order.work_order_id)[:8], runtimeHours=None))
+                    engineer=user.full_name, taskCode=order.operation_snapshot.get('code') or str(order.work_order_id)[:8], runtimeHours=None))
         return sorted(result, key=lambda x: x["acceptedAt"], reverse=True)
 
     def operation(self, order):
@@ -237,9 +261,15 @@ class Views:
         open_order = order.status not in ("completed", "cancelled")
         overdue = bool(open_order and deadline is not None and deadline <= now)
         remaining = max(0, int((deadline-now).total_seconds()//60)) if open_order and deadline is not None else None
-        return dict(id=str(order.work_order_id), code=str(order.work_order_id)[:8], title=title,
+        snap_code = order.operation_snapshot.get("code")
+        display_code = (
+            snap_code
+            if snap_code and (order.operation_snapshot.get("training_segment") or order.operation_snapshot.get("direct_order") or str(snap_code).startswith("НР-"))
+            else str(order.work_order_id)[:8]
+        )
+        return dict(id=str(order.work_order_id), code=display_code, title=title,
              equipmentId=str(eq.equipment_id) if eq else None, equipmentIds=[str(link.equipment_id) for link in links],
-             equipmentName=eq.name if eq else "Не указано",
+             equipmentName=eq.name if eq else (order.operation_snapshot.get("service_target") or "Не указано"),
             operationCode=code, maintenanceType=kind, state=TASK_STATES.get(order.status, order.status),
              isOverdue=overdue, deadlineBreached=bool(deadline and any(r.decision=="accepted" and r.reviewed_at>=deadline for r in self.rows("acceptance_reviews",work_order_id=order.work_order_id))),
              mandatoryDueDate=iso(due_date),sourceDate=iso(entry.source_date or entry.regulatory_deadline_on) if entry else None,

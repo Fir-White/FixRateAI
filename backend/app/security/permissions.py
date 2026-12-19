@@ -18,7 +18,7 @@ GATES = {
     "edit_source_workbook": ("chief_engineer",),
     "confirm_task_instructions": ("chief_engineer",),
     "procurement_read": ("chief_engineer", "director"),
-    "confirm_procurement": ("chief_engineer",),
+    "confirm_procurement": ("chief_engineer", "director"),
     "site_access": ("chief_engineer", "admin"),
     "approve_exception": ("chief_engineer",),
 }

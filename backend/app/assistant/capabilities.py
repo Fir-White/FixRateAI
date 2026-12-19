@@ -205,6 +205,13 @@ def extra_tools(T,P,ALL,PLAN,EDIT,OPERATE):
       T('canonical_calendar','События нормативного календаря','GET',P+'/calendar',ALL),
       T('equipment_executions','Принятая история выполнения оборудования','GET',P+'/equipment/{equipment_id}/executions',ALL),
       T('ai_models','Доступные модели фотоанализа','GET',P+'/ai/models',ALL),
+      T('direct_task_create','Создать разовый или внеплановый наряд ТО и назначить исполнителю','POST',P+'/tasks/direct',OPERATE,'write'),
+      T('direct_task_assign','Назначить или сменить исполнителя и плановое время наряда','POST',P+'/tasks/{task_id}/direct-assign',OPERATE,'write',before='task_read'),
+      T('annual_procurement_read','Показать годовой план закупок, поставщиков, бюджет и дефицит по объекту','GET',P+'/annual-procurement',('director','chief_engineer'),'read'),
+      T('annual_procurement_supplier_create','Добавить поставщика оборудования и комплектующих','POST',P+'/annual-procurement/suppliers',('director','chief_engineer'),'write'),
+      T('annual_procurement_item_create','Добавить годовую позицию закупки с расчётом срока заказа и бюджета','POST',P+'/annual-procurement/items',('director','chief_engineer'),'write'),
+      T('annual_procurement_item_order','Зафиксировать размещение заказа у поставщика','POST',P+'/annual-procurement/items/{item_id}/order',('director','chief_engineer'),'write'),
+      T('annual_procurement_item_receive','Зафиксировать полное или частичное поступление товара на объект','POST',P+'/annual-procurement/items/{item_id}/receive',('director','chief_engineer'),'write'),
     )
 
 def excluded_routes():

@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict
 import json
 
+from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -223,6 +224,23 @@ def undo_import(v,analysis_id):
     db=v.session
     params=dict(site=v.principal.site_id,id=analysis_id)
     stats=Counter()
+    dispatched=db.execute(text("""SELECT work_order_id, status
+        FROM work_orders WHERE site_id=:site AND operation_snapshot->>'analysis_id'=:analysis_text
+        ORDER BY work_order_id FOR UPDATE"""),
+        dict(params,analysis_text=str(analysis_id))).mappings().all()
+    if any(order["status"] not in ("assigned","cancelled") for order in dispatched):
+        raise HTTPException(409,"По выданным нарядам уже начато выполнение. Отмена импорта недоступна.")
+    active_orders=[order["work_order_id"] for order in dispatched if order["status"]=="assigned"]
+    if active_orders:
+        db.execute(text("""UPDATE work_assignments SET status='cancelled', released_at=now()
+            WHERE site_id=:site AND work_order_id=ANY(CAST(:ids AS uuid[]))
+              AND status IN ('assigned','active')"""),dict(params,ids=active_orders))
+        db.execute(text("""UPDATE work_orders SET status='cancelled', revision=revision+1
+            WHERE site_id=:site AND work_order_id=ANY(CAST(:ids AS uuid[]))
+              AND status='assigned'"""),dict(params,ids=active_orders))
+        for wid in active_orders:
+            _audit(v,"work_orders",wid,"undo_training_assign",dict(analysis_id=str(analysis_id)))
+        stats["cancelled_orders"]=len(active_orders)
     rows=db.execute(text("""SELECT f.*,e.revision AS current_revision,e.status,e.serial_number
         FROM document_import_effects f JOIN equipment e USING(site_id,equipment_id)
         JOIN workbook_analysis_runs r USING(site_id,analysis_id)

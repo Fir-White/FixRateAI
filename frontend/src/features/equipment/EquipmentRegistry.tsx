@@ -92,11 +92,20 @@ const RegistryRow = memo(function RegistryRow({item, system, canConfigure}: {ite
     if(service.norm_unit === 'person_hour' && service.norm_value !== null) total.hours += Number(service.norm_value); else total.incomplete = true;
     totals.set(service.maintenance_type, total);
   }
-  return <tr><td><Link className="font-semibold text-accent" to={`/equipment/${encodeURIComponent(item.equipment_id)}`}>{item.name}</Link><p className="font-mono">{item.asset_code}</p><p>{system?.name} · {item.location || 'Расположение не указано'}</p>{item.status !== 'active' && <p>{item.status === 'retired' ? 'Списано' : 'В ремонте'}</p>}</td>
+  const assetKind = item.properties?.asset_kind;
+  const invStatus = item.properties?.inventory_status;
+  return <tr><td><Link className="font-semibold text-accent" to={`/equipment/${encodeURIComponent(item.equipment_id)}`}>{item.name}</Link>
+    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+      <span className="font-mono text-xs">{item.asset_code}</span>
+      {assetKind === 'zone' && <span className="rounded-full border border-line bg-white/[0.04] px-2 py-0.5 text-[11px] text-muted">Зона обслуживания</span>}
+      {assetKind === 'equipment' && <span className="rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] text-accent">Оборудование</span>}
+      {invStatus === 'provisional_from_schedule' && <span className="rounded-full border border-amber-400/35 bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-300" title="Код присвоен автоматически из Excel-графика — сверить с паспортом">Сверить инв. №</span>}
+    </div>
+    <p>{system?.name} · {item.location || 'Расположение не указано'}</p>{item.status !== 'active' && <p>{item.status === 'retired' ? 'Списано' : 'В ремонте'}</p>}</td>
     <td>{!item.services.length ? 'Регламенты не заданы' : item.services.map(service => <div key={service.binding_id} className="registry-operation"><strong>{service.maintenance_type} · {service.title}</strong><p>{service.source_text || 'Периодичность не указана'}</p><p>{service.norm_value ?? 'Нет нормы'} {service.norm_unit === 'person_hour' ? 'чел.-ч' : service.norm_unit === 'elapsed_hour' ? 'ч длительности' : '(единица не подтверждена)'} · {service.crew_size} чел. · {service.enabled ? 'Действует' : 'Черновик'}</p></div>)}</td>
     <td>{[...totals].map(([type, value]) => <p key={type}><strong>{type}: {value.hours.toLocaleString('ru-RU')} чел.-ч</strong>{value.incomplete && <small>Известная часть; есть неподтверждённые нормы</small>}</p>)}{!totals.size && 'Нет данных'}<small>Дневная и месячная нагрузка — в календаре.</small></td>
     <td>{item.components.filter(part => !part.removed_on).map(part => <p key={part.component_id}><strong>{part.name}</strong><br/>{Number(part.current_usage).toLocaleString('ru-RU')} {usageUnits[part.usage_unit]} · {part.remaining_usage === null ? 'Ресурс не задан' : `остаток ${Number(part.remaining_usage).toLocaleString('ru-RU')} ${usageUnits[part.usage_unit]}`}<small><ComponentResourceEstimate estimate={part.normative_replacement}/></small></p>)}{!item.components.some(part => !part.removed_on) && 'Не внесены'}</td>
-    {canConfigure && <td><Link className="text-accent underline" to={`/settings/equipment?equipment=${encodeURIComponent(item.equipment_id)}`}>Работы и регламенты</Link></td>}</tr>;
+    {canConfigure && <td><Link className="text-accent hover:underline" to={`/equipment/${encodeURIComponent(item.equipment_id)}`}>Открыть карточку</Link></td>}</tr>;
 });
 
 function SystemGroups({systems, onSaved}: {systems: RegistrySystem[]; onSaved: () => void}) {

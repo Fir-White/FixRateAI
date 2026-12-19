@@ -70,7 +70,7 @@ const WorkbookPreparation=lazy(()=>import('./WorkbookPreparation').then(module=>
 
 export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, workspaceActions, scheduleIssues, issueCount=scheduleIssues.length, checkingSchedule,
   keepCalendarCurrent, scheduleUpdateFailed, scheduleOptions, reviewSettings, report, hasReport=false, finishReview, onDiscardSettings, onClose, onLatest, onSaved,
-  canPrepare, preparationYear, onPreparationApplied, workspaceDialogs, replacementLocked, replacementOpen=false}: {
+  canPrepare, preparationYear, onPreparationApplied, workspaceDialogs, replacementLocked, replacementOpen=false, includeAnalysis=false}: {
   book: WorkbookVersion; initialSheet: string; mayEdit: boolean; onClose: () => void; onLatest: (version: number) => void;
   onSaved: (result: WorkbookCellsSaved, sheet: string) => void; kind:WorkbookType;
   metadata:(busy:boolean)=>ReactNode;
@@ -83,6 +83,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   hasReport?:boolean;
   finishReview?:(sheet:string)=>void;
   canPrepare?:boolean; preparationYear?:number; onPreparationApplied?:()=>void;
+  includeAnalysis?:boolean;
 }) {
   const {profile,registerSessionRecovery,recoverSession}=useSession();
   const location=useLocation();
@@ -158,11 +159,11 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   const changed=dirty||kind!==book.document_type||scheduleOptions!==undefined;
   const hasUnsavedWork=changed||unconfirmedSave!==null;
   const editingPaused=busy||sessionExpired||unconfirmedSave!==null;
-  const query = useApiQuery(() => workbooks.cells(book.book_id,book.version,sheet,offset),
-    [book.book_id,book.version,sheet,offset,retry], undefined, `workbook-cells:${book.book_id}:${book.version}:${sheet}:${offset}`,
+  const query = useApiQuery(() => workbooks.cells(book.book_id,book.version,sheet,offset,'',includeAnalysis),
+    [book.book_id,book.version,sheet,offset,retry,includeAnalysis], undefined, `workbook-cells:${book.book_id}:${book.version}:${sheet}:${offset}:${includeAnalysis}`,
     {retainOnUnavailable:true});
-  const search=useApiQuery(()=>find?workbooks.search(book.book_id,book.version,find):Promise.resolve({matches:[],truncated:false}),
-    [book.book_id,book.version,find],undefined,find?`workbook-search:${book.book_id}:${book.version}:${find}`:undefined);
+  const search=useApiQuery(()=>find?workbooks.search(book.book_id,book.version,find,includeAnalysis):Promise.resolve({matches:[],truncated:false}),
+    [book.book_id,book.version,find,includeAnalysis],undefined,find?`workbook-search:${book.book_id}:${book.version}:${find}:${includeAnalysis}`:undefined);
   const data = query.data;
   const visibleSheet = data?.sheet;
   useEffect(()=>{
@@ -377,7 +378,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
     setError('');
     let result:WorkbookCellsSaved;
     try {
-      result=await workbooks.saveCells(book.book_id,book.version,attempt.command);
+      result=await workbooks.saveCells(book.book_id,book.version,attempt.command,includeAnalysis);
     } catch (reason) {
       if (!(reason instanceof ApiError)||reason.status===408||reason.status>=500) {
         setUnconfirmedSave(attempt);

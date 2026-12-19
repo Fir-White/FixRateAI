@@ -21,6 +21,7 @@ import { ChecklistSummary } from "@/entities/execution/ChecklistSummary";
 import { Callout } from "@/shared/ui/Callout";
 import { InfoItem, InfoList } from "@/shared/ui/InfoList";
 import { CrewSelectionPanel } from "@/features/assignment/CrewSelectionPanel";
+import { DirectAssignPanel } from "@/features/assignment/DirectOrderControls";
 import { TaskInstructionChange } from "@/features/instructions/TaskInstructionChange";
 import {
   EngineerDecisionBadge,
@@ -64,6 +65,12 @@ export function TaskDetailPage() {
 
   const { task, execution, review, decision } = query.data;
   const canOpenQuality = canOpenSection(profile?.role, "quality");
+  const isDirectAssignable = !task.maintenanceRuleId;
+  const canDirectAssign =
+    !DEMO_MODE &&
+    isDirectAssignable &&
+    canOperate(profile?.role) &&
+    ["draft", "assigned", "rework_required"].includes(task.state);
 
   return (
     <div className="space-y-6 task-detail-page">
@@ -80,7 +87,7 @@ export function TaskDetailPage() {
         description={[task.code, profile?.siteName, task.summary].filter(Boolean).join(" · ")}
         actions={
           <>
-            {!DEMO_MODE && query.data.allowedActions?.includes("forecast") && <Button variant="secondary" disabled={busy} onClick={async () => {
+            {!DEMO_MODE && !!task.maintenanceRuleId && query.data.allowedActions?.includes("forecast") && <Button variant="secondary" disabled={busy} onClick={async () => {
               setBusy(true); setNotice("");
               try { const result = await maintenanceApi.forecast(task.id, task.revision); navigate(`/comparisons/${result.run.runId}`); }
               catch (error) { setNotice(error instanceof Error ? error.message : "Ошибка прогноза"); }
@@ -94,7 +101,11 @@ export function TaskDetailPage() {
                 Перейти к приёмке
               </Link>
             ) : null}
-            {(["draft","assigned","in_progress","rework_required"].includes(task.state)) && canOperate(profile?.role) ? (
+            {canDirectAssign ? (
+              <Button disabled={busy} onClick={() => setShowCrewSelection(v => !v)}>
+                {task.assignees.length ? "Сменить исполнителя" : "Назначить исполнителя"}
+              </Button>
+            ) : (["draft","assigned","in_progress","rework_required"].includes(task.state)) && canOperate(profile?.role) && !isDirectAssignable ? (
               <Button disabled={DEMO_MODE||busy||!task.equipmentId} aria-describedby={!task.equipmentId ? "assignment-blocker" : undefined} title={DEMO_MODE ? "Нужно подключение к серверу" : undefined} onClick={() => setShowCrewSelection(true)}>
                 Подобрать бригаду
               </Button>
@@ -109,7 +120,7 @@ export function TaskDetailPage() {
         }
       />
 
-      {!task.equipmentId && canOperate(profile?.role) && ["draft","assigned","in_progress","rework_required"].includes(task.state) &&
+      {!isDirectAssignable && !task.equipmentId && canOperate(profile?.role) && ["draft","assigned","in_progress","rework_required"].includes(task.state) &&
         <div id="assignment-blocker"><Callout tone="warning" title="Подбор бригады недоступен">
           Задание не связано с оборудованием. Сначала уточните связь у ответственного за регламент.
         </Callout></div>}
@@ -118,8 +129,22 @@ export function TaskDetailPage() {
       {showCancellation&&query.data.allowedActions?.includes('cancel')&&<Card className="space-y-3 p-5"><h2 className="font-semibold">Отмена задания до начала выполнения</h2><p className="text-sm text-muted">Назначения освободятся. Задание и история сохранятся.</p><label className="block text-sm"><FieldCaption>Причина отмены</FieldCaption><textarea aria-label="Причина отмены" disabled={busy} className="mt-1 w-full rounded-lg border border-line bg-canvas p-3" value={cancelReason} onChange={e=>setCancelReason(e.target.value)}/></label><Button variant="secondary" disabled={busy||!cancelReason.trim()} onClick={async()=>{
         setBusy(true);setNotice("");try{await maintenanceApi.cancel(task.id,task.revision,cancelReason.trim());setShowCancellation(false);setShowCrewSelection(false);setRefreshToken(value=>value+1);}catch(failure){setNotice(failure instanceof Error?failure.message:"Отмена не выполнена");setRefreshToken(value=>value+1);}finally{setBusy(false);}
       }}>Подтвердить отмену задания</Button></Card>}
-      {assignedTaskId === task.id && <Callout tone="success" title="Бригада назначена">Состав и время сохранены.</Callout>}
-      {showCrewSelection && canOperate(profile?.role) && !DEMO_MODE &&
+      {assignedTaskId === task.id && <Callout tone="success" title="Исполнитель назначен">Исполнитель и плановый интервал сохранены.</Callout>}
+      {showCrewSelection && canDirectAssign && (
+        <DirectAssignPanel
+          key={`${task.id}:${task.revision}`}
+          task={task}
+          timezone={profile?.timezone ?? "Asia/Yekaterinburg"}
+          onClose={() => setShowCrewSelection(false)}
+          onAssigned={() => {
+            setShowCrewSelection(false);
+            setAssignedTaskId(task.id);
+            setNotice("");
+            setRefreshToken(value => value + 1);
+          }}
+        />
+      )}
+      {showCrewSelection && !isDirectAssignable && canOperate(profile?.role) && !DEMO_MODE &&
         (["draft","assigned","in_progress","rework_required"].includes(task.state)) &&
         <CrewSelectionPanel key={task.id} taskId={task.id} taskTitle={task.title} equipmentName={task.equipmentName} onClose={() => setShowCrewSelection(false)} onAssigned={() => {
           setShowCrewSelection(false); setAssignedTaskId(task.id); setNotice(""); setRefreshToken(value => value + 1);
@@ -217,7 +242,16 @@ export function TaskDetailPage() {
 
         <div className="space-y-6">
           <Card>
-            <CardHeader title="Бригада" />
+            <CardHeader
+              title="Бригада"
+              action={
+                canDirectAssign ? (
+                  <Button variant="ghost" size="sm" disabled={busy} onClick={() => setShowCrewSelection(v => !v)}>
+                    {task.assignees.length ? "Сменить" : "Назначить"}
+                  </Button>
+                ) : undefined
+              }
+            />
             {task.assignees.length ? (
               <ul className="divide-y divide-line">
                 {task.assignees.map((assignee) => (

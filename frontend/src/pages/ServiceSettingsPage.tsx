@@ -68,7 +68,7 @@ function EquipmentSettings({equipmentId,catalog,mayEdit,onSaved}: {equipmentId:s
   return <EquipmentEditor key={query.data?.revision??"new"} initial={query.data} catalog={catalog} mayEdit={mayEdit} onSaved={onSaved}/>;
 }
 
-function EquipmentEditor({initial,catalog,mayEdit,onSaved}: {initial:EquipmentRecord|null;catalog:ManagementCatalog;mayEdit:boolean;onSaved:(key:string)=>void}) {
+export function EquipmentEditor({initial,catalog,mayEdit,onSaved}: {initial:EquipmentRecord|null;catalog:ManagementCatalog;mayEdit:boolean;onSaved:(key:string)=>void}) {
   const [value,setValue]=useState<EquipmentInput>(initial ? {
     system_id:initial.system_id,equipment_type_id:initial.equipment_type_id??null,asset_code:initial.asset_code,name:initial.name,
     parent_equipment_id:initial.parent_equipment_id,serial_number:initial.serial_number,commissioned_on:initial.commissioned_on,

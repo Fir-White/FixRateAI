@@ -327,7 +327,8 @@ def _set_cell(document, cell, value, as_number):
         for child in _children(cell, name):
             cell.removeChild(child)
     if as_number and len(value) <= 128 and NUMBER.fullmatch(value):
-        cell.removeAttribute("t")
+        if cell.hasAttribute("t"):
+            cell.removeAttribute("t")
         target = _element(document, "v")
         cell.insertBefore(target, cell.firstChild)
     else:

@@ -99,7 +99,7 @@ export function PlanningPage() {
   if(profile?.trainingSite&&mayEditWorkbooks&&mayEditPlan&&!uploadPage&&!bookId&&!workspaceId&&
      (activeMode==='documents'||(activeMode==='workbooks'&&!mode))){
     return <div className="space-y-4" key={scope}>
-      <PageHeader title="Планирование" actions={<Link className="text-sm text-accent" to="/planning?mode=workbooks">Редактор Excel и другие инструменты</Link>}/>
+      <PageHeader title="Планирование"/>
       <Suspense fallback={<LoadingState/>}>
         {activeMode==='documents'?<DocumentAnalysis timezone={profile.timezone} school/>:<SavedTrainingPlans resume/>}
       </Suspense>

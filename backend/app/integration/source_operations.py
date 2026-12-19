@@ -1,91 +1,422 @@
 """Source facts, not approved rules. The parent analysis owns access and revocation."""
 import json
-from decimal import Decimal
+import re
+from datetime import date
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import text
 
-from app.document_analysis.source_calendar import source_calendar
+from app.document_analysis.source_calendar import normalize_maintenance_kind, source_calendar
 from app.schemas.registry import SystemCreate
-from .management import _audit,save_system
+from .management import _audit, save_system
+
+_DIRECT_ASSET_RE = re.compile(
+    r"(грщ|вру|ибп|щит|дгу|гпу|авр|насос|вентил|кондиц|кот[её]л|шкаф|трансформ|чиллер|двигат|теплообмен)",
+    re.IGNORECASE,
+)
 
 
-def register_school_source(v,analysis,content,checksum):
-    """Part of the upload transaction. A worksheet cannot enable school mode."""
-    db,site=v.session,v.principal.site_id
-    params=dict(site=site,id=analysis)
-    if not db.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"),params):
+def _infer_system_group(system_name: str | None) -> str | None:
+    low = (system_name or "").lower()
+    if any(tok in low for tok in ("электр", "освещ", "силов", "авр", "ибп", "дгу")):
+        return "electricity"
+    if any(tok in low for tok in ("вентил", "воздух", "кондиц", "свик", "дымоудал")):
+        return "air"
+    if any(tok in low for tok in ("вод", "канал", "сантех", "гвс", "хвс", "отопл", "тепло")):
+        return "water"
+    return None
+
+
+def _clean_space(value: str | None) -> str:
+    return re.sub(r"\s+", " ", (value or "").replace("(", " (").replace("( ", "(")).strip()
+
+
+def _short_section_prefix(section: str) -> str:
+    clean = re.sub(r"\s*\([^)]*\)", "", _clean_space(section)).strip(" .,-")
+    low = clean.lower()
+    if "электро-обогрев" in low or "электрообогрев" in low:
+        return "Системы электрообогрева"
+    if "внутреннее освещ" in low:
+        return "Внутреннее освещение"
+    if "наружное освещ" in low:
+        return "Наружное освещение"
+    if "электродвигат" in low:
+        return "Электродвигатели"
+    return clean[:60]
+
+
+def _expand_node_title(title: str) -> str:
+    m = re.match(r"^ГРЩ\s+(.+)$", title, re.IGNORECASE)
+    if m:
+        return f"Главный распределительный щит {m.group(1)} (ГРЩ {m.group(1)})"
+    m = re.match(r"^ВРУ[-\s]*(\d+.*)$", title, re.IGNORECASE)
+    if m:
+        return f"Вводно-распределительное устройство № {m.group(1)} (ВРУ-{m.group(1)})"
+    m = re.match(r"^Эл\.?\s*щит\.?\s*тех\.?\s*этаж\s*(.*)$", title, re.IGNORECASE)
+    if m:
+        suffix = m.group(1).strip()
+        return f"Электрощит технического этажа ({suffix})" if suffix else "Электрощит технического этажа"
+    m = re.match(r"^Эл\.?\s*щит\.?\s*(.+)$", title, re.IGNORECASE)
+    if m:
+        return f"Этажные электрощиты {m.group(1).strip()}"
+    if title.upper() == "ИБП":
+        return "Источник бесперебойного питания (ИБП)"
+    if title.upper() == "ИТП":
+        return "Индивидуальный тепловой пункт (ИТП)"
+    return title
+
+
+def _format_schedule_node(raw_title: str, section: str) -> tuple[str, str]:
+    title = _clean_space(raw_title)
+    sec_clean = _clean_space(section)
+    expanded = _expand_node_title(title)
+    if _DIRECT_ASSET_RE.search(title):
+        location = _short_section_prefix(sec_clean) if sec_clean else "Электрощитовая"
+        return expanded, location
+    prefix = _short_section_prefix(sec_clean)
+    if prefix:
+        return f"{prefix} — {expanded}", title
+    return expanded, "Основной объект"
+
+
+_EQUIP_RE = re.compile(r"(щит|грщ|вру|ибп|насос|вентилятор|чиллер|пву|автомат|кот[её]л|компрессор|трансформатор|генератор|шкаф|клапан|теплообмен|фильтр)", re.I)
+_ZONE_RE = re.compile(r"(паркинг|крыш|двор|фасад|подвал|этаж|коридор|лестниц|освещение|территор|помещен|холл|вестибюл)", re.I)
+
+def _classify_asset_kind(name: str) -> str:
+    text_val = name or ""
+    if _EQUIP_RE.search(text_val):
+        return "equipment"
+    return "zone" if _ZONE_RE.search(text_val) else "equipment"
+
+
+def _sync_schedule_equipment(v, analysis, checksum, plan, system_id, system_group: str | None) -> int:
+    """Create or update equipment cards from explicit child nodes in a hierarchical schedule."""
+    db, site = v.session, v.principal.site_id
+    sheet_name = plan.get("source") or ""
+    nodes: list[tuple[str, str, str, int]] = []
+    seen_keys: set[str] = set()
+    for task in plan.get("tasks") or []:
+        section = task.get("section") or ""
+        trow = task.get("row")
+        for part in task.get("parts") or []:
+            prow = part.get("row")
+            if prow == trow or not part.get("hours"):
+                continue
+            raw_title = (part.get("title") or "").strip()
+            if not raw_title:
+                continue
+            name, location = _format_schedule_node(raw_title, section)
+            norm_key = re.sub(r"\s+", " ", name.lower().replace("ё", "е")).strip()
+            if norm_key not in seen_keys:
+                seen_keys.add(norm_key)
+                nodes.append((norm_key, name, location, int(prow or 0)))
+    if not nodes:
+        return 0
+
+    existing_rows = db.execute(
+        text("""SELECT equipment_id, name, location, properties
+            FROM equipment WHERE site_id=:site AND system_id=:system AND status<>'retired'"""),
+        dict(site=site, system=system_id),
+    ).mappings().all()
+
+    by_name: dict[str, dict] = {}
+    by_source_row: dict[tuple[str, int], dict] = {}
+    for row in existing_rows:
+        norm = re.sub(r"\s+", " ", row["name"].lower().replace("ё", "е")).strip()
+        by_name[norm] = dict(row)
+        props = row["properties"] if isinstance(row["properties"], dict) else {}
+        srow = props.get("source_row")
+        ssheet = props.get("source_sheet") or ""
+        if srow is not None:
+            try:
+                by_source_row[(ssheet, int(srow))] = dict(row)
+            except (TypeError, ValueError):
+                pass
+
+    to_create: list[tuple[str, str, int]] = []
+    updated = 0
+    for norm_key, name, location, srow in nodes:
+        matched = by_name.get(norm_key)
+        if matched is None and srow:
+            matched = by_source_row.get((sheet_name, srow))
+        if matched is not None:
+            new_name = name[:256]
+            new_loc = location[:256]
+            if matched["name"] != new_name or (matched["location"] or "") != new_loc:
+                props = dict(matched["properties"] if isinstance(matched["properties"], dict) else {})
+                props.update(source_sheet=sheet_name, source_row=srow, analysis_id=str(analysis))
+                db.execute(
+                    text("""UPDATE equipment
+                        SET name=:name, location=:location, properties=CAST(:props AS jsonb), revision=revision+1
+                        WHERE site_id=:site AND equipment_id=:eq_id"""),
+                    dict(
+                        name=new_name,
+                        location=new_loc,
+                        props=json.dumps(props, ensure_ascii=False),
+                        site=site,
+                        eq_id=matched["equipment_id"],
+                    ),
+                )
+                _audit(v, "equipment", matched["equipment_id"], "update_schedule_equipment",
+                       dict(analysis_id=str(analysis), source_sha256=checksum, source_row=srow,
+                            before_name=matched["name"], after_name=new_name))
+                updated += 1
+        else:
+            to_create.append((name, location, srow))
+
+    if not to_create:
+        return updated
+    eq_type_id = db.scalar(text("SELECT equipment_type_id FROM equipment_types WHERE code='EXCEL-NODE'"))
+    if not eq_type_id:
+        eq_type_id = db.scalar(
+            text("""INSERT INTO equipment_types(code,name)
+                VALUES ('EXCEL-NODE','Оборудование из графика ТО')
+                ON CONFLICT(code) DO UPDATE SET name=EXCLUDED.name
+                RETURNING equipment_type_id""")
+        )
+    prefix = {"electricity": "ЭЛ", "air": "ВЗ", "water": "ВД"}.get(system_group or "", "ТО")
+    used_codes = {
+        row[0]
+        for row in db.execute(text("SELECT asset_code FROM equipment WHERE site_id=:site"), dict(site=site)).all()
+    }
+    seq = 1
+    created = 0
+    for name, location, srow in to_create:
+        while f"{prefix}-{seq:03d}" in used_codes:
+            seq += 1
+        asset_code = f"{prefix}-{seq:03d}"
+        used_codes.add(asset_code)
+        seq += 1
+        eq_id = uuid4()
+        props = dict(
+            data_origin="customer",
+            source_sheet=plan.get("source"),
+            source_row=srow,
+            analysis_id=str(analysis),
+            asset_kind=_classify_asset_kind(name),
+            inventory_status="provisional_from_schedule",
+        )
+        db.execute(
+            text("""INSERT INTO equipment(
+                equipment_id, site_id, system_id, equipment_type_id, asset_code, name, location, properties, status
+            ) VALUES (:id, :site, :system, :type_id, :code, :name, :location, CAST(:props AS jsonb), 'active')"""),
+            dict(
+                id=eq_id,
+                site=site,
+                system=system_id,
+                type_id=eq_type_id,
+                code=asset_code,
+                name=name[:256],
+                location=location[:256],
+                props=json.dumps(props, ensure_ascii=False),
+            ),
+        )
+        _audit(v, "equipment", eq_id, "import_schedule_equipment",
+               dict(analysis_id=str(analysis), source_sha256=checksum, source_row=srow, asset_code=asset_code))
+        created += 1
+    return created
+
+
+def _site_info(db, site):
+    return db.execute(
+        text("SELECT is_training, timezone FROM sites WHERE site_id=:site"),
+        dict(site=site),
+    ).mappings().first()
+
+
+def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
+    db, site = v.session, v.principal.site_id
+    params = dict(site=site, id=analysis)
+    if not plan or not plan.get("tasks") or not plan.get("system") or len(plan["system"]) > 256 or not plan.get("source"):
         return
-    if db.scalar(text("SELECT true FROM site_source_calendars WHERE site_id=:site AND analysis_id=:id"),params):
+    unlinked = db.scalar(text("""SELECT EXISTS(
+        SELECT 1 FROM site_source_operations
+        WHERE site_id=:site AND analysis_id=:id AND sheet=:sheet
+          AND NOT (operation ? 'reason') AND operation_template_id IS NULL
+    )"""), dict(params, sheet=plan["source"]))
+    if not unlinked:
         return
-    try:
-        plan=source_calendar(bytes(content),checksum)
-    except (ValueError,KeyError,OverflowError):
-        return  # Keep the document; the preview exposes invalid calendar parameters.
-    if not plan:
+    if not _locked:
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), dict(key=f"catalog:{site}"))
+    systems = db.execute(text("""SELECT system_id,revision,is_active FROM engineering_systems
+        WHERE site_id=:site AND lower(name)=lower(:name) FOR SHARE"""), dict(params, name=plan["system"])).all()
+    if len(systems) > 1 or (systems and not systems[0].is_active):
         return
-    store(db,site,analysis,plan)
-    if not plan["tasks"] or not plan.get("system") or len(plan["system"])>256:
-        return
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),dict(key=f"catalog:{site}"))
-    systems=db.execute(text("""SELECT system_id,revision,is_active FROM engineering_systems
-        WHERE site_id=:site AND lower(name)=lower(:name) FOR SHARE"""),dict(params,name=plan["system"])).all()
-    if len(systems)>1 or systems and not systems[0].is_active:
-        return
-    types=dict(db.execute(text("SELECT code,maintenance_type_id FROM maintenance_types")).all())
-    pending={}
-    rows=[]
+    types = dict(db.execute(text("SELECT code,maintenance_type_id FROM maintenance_types")).all())
+    pending = {}
+    rows = []
     for task in plan["tasks"]:
-        kind=task["kind"].upper().replace("ТО","TO")
-        type_id=types.get(kind) or types.get("DEMO-"+kind)
-        if kind not in ("TO1","TO2","TO3") or not type_id:
+        kind = normalize_maintenance_kind(task["kind"])
+        type_id = types.get(kind) or types.get("DEMO-" + kind)
+        if kind not in ("TO1", "TO2", "TO3") or not type_id:
             continue
         # A reusable template describes the work, not a particular month or its marks.
-        identity=[kind,task["section"],task["title"],[p["title"] for p in task["parts"]]]
-        code="EDU-"+sha256(json.dumps(identity,ensure_ascii=False).encode()).hexdigest()
-        pending[code]=dict(code=code,title=task["title"],kind=type_id)
-        rows.append((task["row"],code))
+        identity = [kind, task["section"], task["title"], [p["title"] for p in task["parts"]]]
+        code = "EDU-" + sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+        pending[code] = dict(code=code, title=task["title"], kind=type_id)
+        rows.append((task["row"], code))
     if not pending:
         return
+    created_system = 0
+    inferred_group = _infer_system_group(plan["system"])
     if systems:
-        system,revision,_=systems[0]
+        system, revision, _ = systems[0]
+        if inferred_group:
+            db.execute(
+                text("""UPDATE engineering_systems SET system_group=:grp
+                    WHERE site_id=:site AND system_id=:system AND system_group IS NULL"""),
+                dict(site=site, system=system, grp=inferred_group),
+            )
     else:
-        system=save_system(v,SystemCreate(name=plan["system"],
-            code="EDU-"+sha256(plan["system"].encode()).hexdigest()[:20]))["id"]
-        revision=1
-    params.update(system=system,sysrev=revision,sheet=plan["source"])
-    existing={r.code:r for r in db.execute(text("""SELECT code,operation_template_id,title,maintenance_type_id,
+        system = save_system(v, SystemCreate(
+            name=plan["system"],
+            code="EDU-" + sha256(plan["system"].encode()).hexdigest()[:20],
+            system_group=inferred_group,
+        ))["id"]
+        revision = 1
+        created_system = 1
+    params.update(system=system, sysrev=revision, sheet=plan["source"])
+    existing = {r.code: r for r in db.execute(text("""SELECT code,operation_template_id,title,maintenance_type_id,
             metadata_revision,is_active FROM operation_templates
             WHERE site_id=:site AND system_id=:system AND code=ANY(:codes) FOR SHARE"""),
-            dict(params,codes=list(pending)))}
-    create=[]
-    bindings={}
-    for code,item in pending.items():
-        previous=existing.get(code)
+            dict(params, codes=list(pending)))}
+    create = []
+    bindings = {}
+    for code, item in pending.items():
+        previous = existing.get(code)
         if previous:
-            if (previous.is_active and previous.title==item["title"] and previous.maintenance_type_id==item["kind"]):
-                bindings[code]=(previous.operation_template_id,previous.metadata_revision)
+            if previous.is_active and previous.title == item["title"] and previous.maintenance_type_id == item["kind"]:
+                bindings[code] = (previous.operation_template_id, previous.metadata_revision)
         else:
-            op=uuid4()
-            bindings[code]=(op,1)
-            create.append(dict(item,site=site,system=system,op=op))
+            op = uuid4()
+            bindings[code] = (op, 1)
+            create.append(dict(item, site=site, system=system, op=op))
     if create:
         db.execute(text("""INSERT INTO operation_templates(site_id,system_id,operation_template_id,code,title,maintenance_type_id)
-            VALUES (:site,:system,:op,:code,:title,:kind)"""),create)
+            VALUES (:site,:system,:op,:code,:title,:kind)"""), create)
         for item in create:
-            _audit(v,"operation_templates",item["op"],"import_school_operation",
-                   dict(analysis_id=str(analysis),source_sha256=checksum,system_id=str(system)))
-    links=[dict(params,row=row,op=bindings[code][0],rev=bindings[code][1]) for row,code in rows if code in bindings]
+            _audit(v, "operation_templates", item["op"], "import_school_operation",
+                   dict(analysis_id=str(analysis), source_sha256=checksum, system_id=str(system)))
+    links = [dict(params, row=row, op=bindings[code][0], rev=bindings[code][1]) for row, code in rows if code in bindings]
     if links:
         db.execute(text("""UPDATE site_source_operations SET system_id=:system,system_revision=:sysrev,
             operation_template_id=:op,operation_revision=:rev WHERE site_id=:site AND analysis_id=:id
-            AND sheet=:sheet AND source_row=:row"""),links)
+            AND sheet=:sheet AND source_row=:row AND operation_template_id IS NULL"""), links)
+    created_equipment = _sync_schedule_equipment(v, analysis, checksum, plan, system, inferred_group)
+    summary = dict(
+        school_operations=len(links),
+        school_created_operations=len(create),
+        school_excluded=len(plan.get("excluded", [])),
+        school_system_created=created_system,
+    )
+    if created_equipment:
+        summary["created_equipment"] = created_equipment
+    db.execute(text("""UPDATE workbook_analysis_runs
+        SET manifest = manifest || CAST(:summary AS jsonb)
+        WHERE site_id=:site AND analysis_id=:id"""),
+        dict(site=site, id=analysis, summary=json.dumps(summary)))
+
+
+def register_school_source(v, analysis, content, checksum, *, _locked=False):
+    """Part of the upload transaction (and idempotent 064->065 backfill). A worksheet cannot enable school mode."""
+    db, site = v.session, v.principal.site_id
+    params = dict(site=site, id=analysis)
+    info = _site_info(db, site)
+    if not info or not info["is_training"]:
+        return
+    plan = load(db, params, checksum)
+    if plan is not None and (not plan.get("source") or (plan.get("scenario") and not plan.get("training"))):
+        has_versions = db.scalar(
+            text("SELECT true FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id LIMIT 1"),
+            params,
+        )
+        if not has_versions:
+            try:
+                upgraded = source_calendar(bytes(content), checksum, training_site=True, timezone=info["timezone"])
+            except (ValueError, KeyError, OverflowError):
+                upgraded = None
+            if upgraded and upgraded.get("source"):
+                db.execute(text("DELETE FROM site_source_calendars WHERE site_id=:site AND analysis_id=:id"), params)
+                store(db, site, analysis, upgraded)
+                plan = upgraded
+    if plan is None:
+        try:
+            plan = source_calendar(bytes(content), checksum, training_site=True, timezone=info["timezone"])
+        except (ValueError, KeyError, OverflowError):
+            return  # Keep the document; the preview exposes invalid calendar parameters.
+        if not plan:
+            return
+        store(db, site, analysis, plan)
+    _bind_school_operations(v, analysis, checksum, plan, _locked=_locked)
+
+
+def backfill_school_registry(v, analysis_id, *, _locked=False):
+    """Ensure pre-065 source calendars and operations get registry links before plan mutation or on repeat registration."""
+    db, site = v.session, v.principal.site_id
+    params = dict(site=site, id=analysis_id)
+    info = _site_info(db, site)
+    if not info or not info["is_training"]:
+        return
+    row = db.execute(text("""SELECT r.source_sha256, r.manifest, w.content
+        FROM workbook_analysis_runs r
+        JOIN source_workbook_versions w USING(site_id,book_id,version)
+        WHERE r.site_id=:site AND r.analysis_id=:id"""), params).mappings().first()
+    if not row or row["manifest"].get("undone"):
+        return
+    register_school_source(v, analysis_id, bytes(row["content"]), row["source_sha256"], _locked=_locked)
+
+
+def reconfigure_scenario(v, analysis_id, scenario: dict):
+    """Update unconfirmed scenario assumptions (year, shift hours, TO share) while preserving registry bindings."""
+    db, site = v.session, v.principal.site_id
+    params = dict(site=site, id=analysis_id)
+    info = _site_info(db, site)
+    is_training = bool(info and info["is_training"])
+    tz = (info["timezone"] if info else None) or v.principal.timezone
+    row = db.execute(text("""SELECT r.source_sha256, w.content
+        FROM workbook_analysis_runs r
+        JOIN source_workbook_versions w USING(site_id,book_id,version)
+        WHERE r.site_id=:site AND r.analysis_id=:id"""), params).mappings().first()
+    if not row:
+        raise HTTPException(404, "Источник не найден.")
+    try:
+        plan = source_calendar(
+            bytes(row["content"]),
+            row["source_sha256"],
+            training_site=is_training or True,
+            timezone=tz,
+            scenario=scenario,
+        )
+    except (ValueError, KeyError, OverflowError) as exc:
+        raise HTTPException(422, str(exc) or "Проверьте сценарные параметры месяца и смены.") from None
+    if not plan or not plan.get("scenario", {}).get("unconfirmed"):
+        raise HTTPException(409, "Параметры смены жёстко заданы листом книги и не переопределяются сценарием.")
+    saved_links = {
+        (r.sheet, r.source_row): (r.system_id, r.system_revision, r.operation_template_id, r.operation_revision)
+        for r in db.execute(text("""SELECT sheet, source_row, system_id, system_revision,
+            operation_template_id, operation_revision FROM site_source_operations
+            WHERE site_id=:site AND analysis_id=:id AND operation_template_id IS NOT NULL"""), params)
+    }
+    db.execute(text("DELETE FROM site_source_calendars WHERE site_id=:site AND analysis_id=:id"), params)
+    store(db, site, analysis_id, plan)
+    for (sheet, s_row), (sys_id, sys_rev, op_id, op_rev) in saved_links.items():
+        db.execute(text("""UPDATE site_source_operations
+            SET system_id=:sys_id, system_revision=:sys_rev,
+                operation_template_id=:op_id, operation_revision=:op_rev
+            WHERE site_id=:site AND analysis_id=:id AND sheet=:sheet AND source_row=:row"""),
+            dict(params, sheet=sheet, row=s_row, sys_id=sys_id, sys_rev=sys_rev, op_id=op_id, op_rev=op_rev))
+    if is_training:
+        _bind_school_operations(v, analysis_id, row["source_sha256"], plan, _locked=True)
+    return plan
 
 
 def bind_registry(db,params,plan,*,lock=False):
     """Use registered identities for every action, not just dispatch."""
     if not db.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"),params):
+        return
+    if not plan.get("source"):
         return
     query="""SELECT f.source_row,f.operation_template_id,f.system_id,o.title,s.name
         FROM site_source_operations f JOIN operation_templates o USING(site_id,system_id,operation_template_id)
@@ -120,7 +451,7 @@ def store(db,site,analysis,plan):
     if not db.scalar(text("""INSERT INTO site_source_calendars(site_id,analysis_id,basis)
         VALUES (:site,:id,CAST(:basis AS jsonb)) ON CONFLICT DO NOTHING RETURNING true"""),params):
         return
-    rows=[dict(site=site,id=analysis,sheet=op.get("sheet",plan["source"]),row=op["row"],
+    rows=[dict(site=site,id=analysis,sheet=op.get("sheet") or plan.get("source") or "Sheet1",row=op["row"],
                data=json.dumps(op,default=str)) for op in plan["tasks"]+plan["excluded"]]
     if rows:
         db.execute(text("""INSERT INTO site_source_operations(site_id,analysis_id,sheet,source_row,operation)

@@ -55,7 +55,7 @@ export function workspaceNavigation(role: Role,training=false) {
     end: true,
   };
   if(training&&role==='chief_engineer')return {
-    primary:[home,{...sections.planning,label:'Планирование'},{...sections.equipment,label:'Объект',phoneLabel:'Объект'}],
+    primary:[home,{...sections.planning,label:'Планирование'},sections.tasks,sections.quality,{...sections.equipment,label:'Объект',phoneLabel:'Объект'}],
     more:[sections.workforce,sections.reports,sections.procurement,sections.assistant,sections.profile],
   };
   return {

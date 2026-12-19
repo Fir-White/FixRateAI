@@ -18,23 +18,23 @@ test('school object from Excel through acceptance',async({page,browser})=>{
   await page.getByRole('link',{name:'Загрузить документы объекта'}).click();
   await page.getByLabel('Выбрать файлы XLSX').setInputFiles(process.env.FIXRATE_DI_CALENDAR_TEST!);
   await page.getByRole('button',{name:'Начать анализ'}).click();
-  const board=page.getByRole('region',{name:'Учебный план ТО'});
+  const board=page.getByRole('region',{name:'План ТО'});
   await page.getByRole('region',{name:'Работы из документа'}).waitFor();
   await page.screenshot({path:join(process.env.FIXRATE_E2E_OUTPUT!,'school-works.png')});
   await page.getByRole('link',{name:'Объект',exact:true}).first().click();
   await expect(page.getByRole('button',{name:'Вне графика · 27'})).toBeVisible();
   await page.getByRole('link',{name:'Открыть в планировании'}).click();
   await board.getByRole('button',{name:'Сформировать план ТО'}).click();
-  for(const name of ['Согласовать план','Создать учебные наряды','Выдать учебные задания']){
+  for(const name of ['Согласовать план','Сформировать наряды','Выдать задания исполнителям']){
     await board.getByRole('button',{name,exact:true}).click();
     await board.getByRole('button',{name:'Подтвердить',exact:true}).click();
   }
-  await expect(board.getByText(/Учебные задания выданы/)).toBeVisible({timeout:15000});
+  await expect(board.getByText(/Задания выданы исполнителям/)).toBeVisible({timeout:15000});
   const saved=page.url();
   await page.goto('/planning');
   await expect(page).toHaveURL(saved);
-  await expect(board.getByText(/Учебные задания выданы/)).toBeVisible();
-  await expect(board.getByRole('button',{name:'Выдать учебные задания'})).toHaveCount(0);
+  await expect(board.getByText(/Задания выданы исполнителям/)).toBeVisible();
+  await expect(board.getByRole('button',{name:'Выдать задания исполнителям'})).toHaveCount(0);
   const plan=await (await page.request.get(`/api/v1/maintenance/document-analyses/${new URL(page.url()).searchParams.get('analysis')}/training-plan`)).json();
   expect(new Set(plan.jobs.map((j:{task_id:string})=>j.task_id)).size).toBe(173);
   const first=plan.jobs[0];
@@ -88,7 +88,7 @@ for(const width of [1440,390])test(`document background calendar ${width}px`,asy
   await page.getByLabel('Выбрать файлы XLSX').setInputFiles(process.env.FIXRATE_DI_CALENDAR_TEST!);
   await expect(page.getByRole('checkbox',{name:/Разрешаю передать/})).not.toBeChecked();
   await page.getByRole('button',{name:'Начать анализ'}).click();
-  const board=page.getByRole('region',{name:'Учебный план ТО'});
+  const board=page.getByRole('region',{name:'План ТО'});
   const works=page.getByRole('region',{name:'Работы из документа'});
   await works.getByRole('button',{name:'Вне графика · 27'}).click();
   await expect(works.getByText(/Нет отметок/).first()).toBeVisible();
@@ -111,7 +111,7 @@ for(const width of [1440,390])test(`document background calendar ${width}px`,asy
   const url=page.url();
   for(const route of ['/chief-engineer','/planning']){
     await page.goto(route);
-    const link=page.getByRole('link',{name:/Открыть учебный план/}).first();
+    const link=page.getByRole('link',{name:/Открыть план ТО/}).first();
     await expect(link).toBeVisible();
     await expect(page.getByText('Графиков пока нет',{exact:true})).toHaveCount(0);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);

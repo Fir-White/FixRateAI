@@ -249,6 +249,7 @@ def process(engine, job, models=None):
             USING (site_id,book_id,version)"""), job).mappings().first()
         if not source:
             return False
+        site_meta = conn.execute(text("SELECT is_training, timezone FROM sites WHERE site_id=:site_id"), job).mappings().one()
         codes={row["asset_code"]:row for row in conn.execute(text("""SELECT e.asset_code,e.equipment_id,
             e.name,e.revision,e.site_id,e.serial_number,s.code AS system_code,s.name AS system_name FROM equipment e
             JOIN engineering_systems s ON s.site_id=e.site_id AND s.system_id=e.system_id
@@ -261,7 +262,7 @@ def process(engine, job, models=None):
         from app.document_analysis.source_calendar import from_document
         from .source_operations import store
         try:
-            calendar=from_document(document)
+            calendar=from_document(document, training_site=bool(site_meta["is_training"]), timezone=site_meta["timezone"])
         except (ValueError,KeyError,OverflowError):
             calendar=None  # The preview reports invalid calendar parameters separately.
         if calendar:

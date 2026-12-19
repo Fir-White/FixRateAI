@@ -26,7 +26,23 @@ class AnalysisLimit(Exception):
 
 
 def analyze_local(document):
-    """Keyword mentions are review candidates, not equipment or factual changes."""
+    """Keyword mentions and verified table columns are review candidates, not autowrites."""
+    from .structure import compact
+
+    all_cells = []
+    for sheet_name, sheet in document.sheets.items():
+        if sheet.state != "visible":
+            continue
+        for address, cell in sheet.cells.items():
+            if not cell.text or cell.formula is not None or cell.source_type == "e":
+                continue
+            try:
+                document.evidence(sheet_name, address, cell.text, 0, len(cell.text))
+            except ValueError:
+                continue
+            all_cells.append((sheet_name, address, cell.text))
+    _, mapped_nodes = compact(document, all_cells)
+
     class Local:
         def analyze(self, anchors, **_):
             claims=[]
@@ -50,6 +66,12 @@ def analyze_local(document):
         output=analyze_document(document,Local(),budget=None,allowed=True,max_cells=100,deadline=monotonic()+20)
     except ProviderError as error:
         raise AnalysisLimit("Слишком много кандидатов в одной ячейке") from error
+    if mapped_nodes:
+        by_id = {node["id"]: node for node in output["nodes"]}
+        for node in mapped_nodes:
+            by_id.setdefault(node["id"], node)
+        output["nodes"] = [by_id[k] for k in sorted(by_id)]
+        output["mapped"] = len(mapped_nodes)
     return dict(output,provider="local",coverage="partial")
 
 

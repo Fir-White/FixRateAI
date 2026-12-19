@@ -8370,6 +8370,7 @@
         "body": [
           "book_id",
           "external_consent",
+          "include_analysis",
           "request_id",
           "source_sha256",
           "version"
@@ -8609,7 +8610,10 @@
           "job_id",
           "request_id",
           "roster_key",
-          "time"
+          "scenario_year",
+          "shift_hours",
+          "time",
+          "to_share"
         ]
       },
       "response_schemas": {
@@ -9695,7 +9699,9 @@
           "book_id",
           "version"
         ],
-        "query": []
+        "query": [
+          "include_analysis"
+        ]
       },
       "response_schemas": {
         "200": {
@@ -9800,7 +9806,9 @@
           "book_id",
           "version"
         ],
-        "query": []
+        "query": [
+          "include_analysis"
+        ]
       },
       "response_schemas": {
         "200": {
@@ -9850,6 +9858,7 @@
         ],
         "query": [
           "find",
+          "include_analysis",
           "offset",
           "sheet"
         ]
@@ -9901,6 +9910,7 @@
           "version"
         ],
         "query": [
+          "include_analysis",
           "q"
         ]
       },
@@ -9991,7 +10001,9 @@
           "book_id",
           "version"
         ],
-        "query": [],
+        "query": [
+          "include_analysis"
+        ],
         "body": [
           "added",
           "delete_sheet",
@@ -13853,6 +13865,334 @@
       "response_schemas": {
         "200": {
           "application/json": {}
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "direct_task_create",
+      "title": "Создать разовый или внеплановый наряд ТО и назначить исполнителю",
+      "method": "POST",
+      "path": "/api/v1/maintenance/tasks/direct",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.direct_orders:register_routes.<locals>.create_direct_task",
+      "operation_id": "create_direct_task_api_v1_maintenance_tasks_direct_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "due_date",
+          "duration_minutes",
+          "equipment_id",
+          "executor_id",
+          "instructions",
+          "maintenance_type",
+          "planned_start_local",
+          "service_target",
+          "title"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "direct_task_assign",
+      "title": "Назначить или сменить исполнителя и плановое время наряда",
+      "method": "POST",
+      "path": "/api/v1/maintenance/tasks/{task_id}/direct-assign",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.direct_orders:register_routes.<locals>.direct_assign_task",
+      "operation_id": "direct_assign_task_api_v1_maintenance_tasks__task_id__direct_assign_post",
+      "argument_fields": {
+        "path": [
+          "task_id"
+        ],
+        "query": [],
+        "body": [
+          "due_date",
+          "duration_minutes",
+          "executor_id",
+          "expected_revision",
+          "planned_start_local",
+          "reason"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "task_read",
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_read",
+      "title": "Показать годовой план закупок, поставщиков, бюджет и дефицит по объекту",
+      "method": "GET",
+      "path": "/api/v1/maintenance/annual-procurement",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.list_annual_procurement",
+      "operation_id": "list_annual_procurement_api_v1_maintenance_annual_procurement_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": [
+          "year"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_supplier_create",
+      "title": "Добавить поставщика оборудования и комплектующих",
+      "method": "POST",
+      "path": "/api/v1/maintenance/annual-procurement/suppliers",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.create_supplier",
+      "operation_id": "create_supplier_api_v1_maintenance_annual_procurement_suppliers_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "contact",
+          "inn",
+          "name",
+          "note"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_item_create",
+      "title": "Добавить годовую позицию закупки с расчётом срока заказа и бюджета",
+      "method": "POST",
+      "path": "/api/v1/maintenance/annual-procurement/items",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.create_annual_item",
+      "operation_id": "create_annual_item_api_v1_maintenance_annual_procurement_items_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "equipment_id",
+          "equipment_name",
+          "lead_time_days",
+          "needed_by",
+          "needed_month",
+          "note",
+          "plan_year",
+          "quantity",
+          "related_work_code",
+          "source_kind",
+          "supplier_id",
+          "title",
+          "unit",
+          "unit_price"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_item_order",
+      "title": "Зафиксировать размещение заказа у поставщика",
+      "method": "POST",
+      "path": "/api/v1/maintenance/annual-procurement/items/{item_id}/order",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.place_annual_order",
+      "operation_id": "place_annual_order_api_v1_maintenance_annual_procurement_items__item_id__order_post",
+      "argument_fields": {
+        "path": [
+          "item_id"
+        ],
+        "query": [],
+        "body": [
+          "note",
+          "ordered_qty",
+          "supplier_id",
+          "unit_price"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_item_receive",
+      "title": "Зафиксировать полное или частичное поступление товара на объект",
+      "method": "POST",
+      "path": "/api/v1/maintenance/annual-procurement/items/{item_id}/receive",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.receive_annual_order",
+      "operation_id": "receive_annual_order_api_v1_maintenance_annual_procurement_items__item_id__receive_post",
+      "argument_fields": {
+        "path": [
+          "item_id"
+        ],
+        "query": [],
+        "body": [
+          "note",
+          "received_qty"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
         }
       },
       "before_read": null,

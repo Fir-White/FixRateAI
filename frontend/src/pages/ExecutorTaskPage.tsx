@@ -245,7 +245,7 @@ export function ExecutorTaskPage(){
   return <div className="space-y-5 executor-editor"><Link to={taskList} className="ops-back" onClick={event=>{
    if(!dataRouter&&(dirty||busy||photoQueueLength>0)){event.preventDefault();setConfirmLeave(true);}
   }}><Icon name="back" size={17}/>Мои задания</Link>
-  <PageHeader title={task.title} description={[!field&&task.code, school?'Работа по системе':task.equipmentName, siteName].filter(Boolean).join(" · ")}/>
+  <PageHeader title={task.title} description={[task.code, school?'Работа по системе':task.equipmentName, siteName].filter(Boolean).join(" · ")}/>
    <div className="flex flex-wrap items-center gap-2"><TaskStateBadge state={task.state}/>{isTaskOverdue(task)&&<OverdueBadge/>}<span className="text-xs text-muted">{execution?`Попытка №${execution.attemptNumber}`:"Выполнение ещё не начато"}</span>{!field&&ask("Спросить ИИ по наряду")}</div>
   {field&&decision&&<Callout tone={decision.verdict==="accepted"?"success":"warning"} title={decision.verdict==="accepted"?"Работа принята":"Причина возврата"}>
     <p>{decision.reason}</p><p className="mt-2 text-sm text-muted">Проверяющий: {decision.decidedBy}</p>

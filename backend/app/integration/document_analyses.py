@@ -9,11 +9,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from app.catalog_excel import MAX_FILE
+from app.config import RuntimeSettings
 from app.document_analysis.gigachat import analysis_digest, released_cells
 from app.workbooks import workbook_filename
 from .management import _audit, _edit
-from .source_operations import bind_registry,register_school_source
+from .source_operations import backfill_school_registry, bind_registry, register_school_source
 from .workbooks import _checked, _persist_original, _require_populated_workbook, require_editor, read_version
+import os
 
 
 BASE = "/api/v1/maintenance/document-analyses"
@@ -37,6 +39,7 @@ class ExistingAnalysis(BaseModel):
     version: int = Field(ge=1, le=2147483647)
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     external_consent: bool = False
+    include_analysis: bool = False
 
 
 class RetryAnalysis(CancelAnalysis):
@@ -50,6 +53,16 @@ class ConfirmEvidence(BaseModel):
     equipment_revision: int = Field(ge=1,le=2147483647)
     preview_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     reason: str = Field(min_length=1,max_length=1000)
+
+
+def _external_ai_available() -> bool:
+    settings = RuntimeSettings.from_environment().document_ai
+    return bool(
+        not settings.local_only
+        and settings.provider != "local"
+        and os.getenv("GIGACHAT_CREDENTIALS", "").strip()
+        and os.getenv("DOCUMENT_AI_RELEASES", "").strip() not in ("", "{}")
+    )
 
 
 def _public_run(row):
@@ -228,7 +241,8 @@ def register_routes(app, views):
             raise HTTPException(409,"Внешний анализ временно недоступен: не настроен допуск и фильтрация содержимого.")
         response.headers["Cache-Control"]="private, no-store"
         return register_existing(v,command.request_id,command.book_id,command.version,command.source_sha256,
-                                 external_consent=command.external_consent)
+                                 external_consent=command.external_consent,
+                                 include_analysis=command.include_analysis)
 
     @app.get(BASE)
     def listing(response: Response, offset: int = Query(0,ge=0,le=1000000),overview:bool=False,
@@ -279,7 +293,7 @@ def register_routes(app, views):
                 WHERE t.site_id=page.site_id AND t.analysis_id=page.analysis_id ORDER BY t.revision DESC LIMIT 1)
                 training ON true ORDER BY page.created_at DESC,page.analysis_id"""),params).mappings()
         total = v.session.scalar(text("SELECT count(*) FROM workbook_analysis_runs WHERE site_id=:site"),params)
-        summary={}
+        summary={"external_available": _external_ai_available()}
         if overview and not offset and v.principal.role=="chief_engineer":
             summary["overview"]=dict(v.session.execute(text("""SELECT
                 (SELECT count(*) FROM engineering_systems WHERE site_id=:site AND is_active) AS systems,
@@ -310,8 +324,7 @@ def register_routes(app, views):
             result["approved_scope"]=_approved_scope(v,row,month)
         return result
 
-    @app.get(BASE+"/{analysis_id}/source-calendar")
-    def source_calendar_preview(analysis_id: UUID,response: Response,v=Depends(views)):
+    def _load_source_calendar(analysis_id: UUID, response: Response, v, *, allow_undone_history: bool = False):
         from app.document_analysis.source_calendar import source_calendar
         from app.security.permissions import permits
         require_editor(v)
@@ -325,7 +338,12 @@ def register_routes(app, views):
         # This read and the isolated educational solver use only the original XLSX.
         # The registry, approved scope and production publication keep their batch barriers.
         stopped=row["state"]=="cancelled"
-        if (row["error_code"] in ("ACCESS_REVOKED","INVALID_SOURCE") or row["manifest"].get("undone")
+        undone=bool(row["manifest"].get("undone"))
+        has_assigned_history = bool(allow_undone_history and undone and v.session.scalar(text("""
+            SELECT 1 FROM training_plan_versions
+            WHERE site_id=:site AND analysis_id=:id AND snapshot->>'action'='assign' LIMIT 1"""), params))
+        if (row["error_code"] in ("ACCESS_REVOKED","INVALID_SOURCE")
+                or (undone and not has_assigned_history)
                 or (stopped and not v.session.scalar(text("""SELECT 1 FROM training_plan_versions
                     WHERE site_id=:site AND analysis_id=:id LIMIT 1"""),params))):
             raise HTTPException(409,"Основание расчёта недоступно.")
@@ -339,18 +357,35 @@ def register_routes(app, views):
         if not original or sha256(original.content).hexdigest()!=row["source_sha256"] or (original.replaced and not v.session.scalar(text("""SELECT 1 FROM training_plan_versions
                 WHERE site_id=:site AND analysis_id=:id LIMIT 1"""),params)):
             raise HTTPException(409,"Версия книги изменилась.")
+        site_meta = v.session.execute(
+            text("SELECT is_training, timezone FROM sites WHERE site_id=:site"), params
+        ).mappings().one()
         try:
             from .source_operations import load
-            plan=load(v.session,params,row["source_sha256"]) or source_calendar(bytes(original.content),row["source_sha256"])
+            plan=load(v.session,params,row["source_sha256"])
+            if plan is None or (not plan.get("source") and not v.session.scalar(
+                    text("SELECT 1 FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id LIMIT 1"), params)):
+                computed = source_calendar(
+                    bytes(original.content),
+                    row["source_sha256"],
+                    training_site=bool(site_meta["is_training"]),
+                    timezone=site_meta["timezone"],
+                )
+                if computed is not None and (plan is None or computed.get("source")):
+                    plan = computed
             if plan:
                 bind_registry(v.session,params,plan)
-                plan.update(replaced=original.replaced,stopped=stopped,book_version=row["version"])
+                plan.update(replaced=original.replaced,stopped=stopped or undone,book_version=row["version"])
             return dict(calendar=plan)
         except (ValueError,KeyError,OverflowError):
             raise HTTPException(422,"Проверьте параметры месяца, смены и длительности в исходном графике.") from None
 
+    @app.get(BASE+"/{analysis_id}/source-calendar")
+    def source_calendar_preview(analysis_id: UUID,response: Response,v=Depends(views)):
+        return _load_source_calendar(analysis_id, response, v)
+
     from .training_plans import register_training
-    register_training(app,views,BASE+"/{analysis_id}/training-plan",source_calendar_preview)
+    register_training(app,views,BASE+"/{analysis_id}/training-plan",_load_source_calendar)
 
     @app.get(BASE+"/{analysis_id}/candidates")
     def candidates(analysis_id: UUID, response: Response, offset: int = Query(0,ge=0,le=1000000),
@@ -612,9 +647,12 @@ def register_routes(app, views):
         if command.external_consent:
             intent["external_consent"]=True
         with _edit(v,roles=("chief_engineer",),exact_roles=True,permission="edit_source_workbook"):
-            if not v.session.scalar(text("SELECT is_active FROM sites WHERE site_id=:site FOR SHARE"),{"site":site}):
+            site_row = v.session.execute(text("SELECT is_active, is_training FROM sites WHERE site_id=:site FOR SHARE"),{"site":site}).mappings().first()
+            if not site_row or not site_row["is_active"]:
                 raise HTTPException(403,"Объект недоступен.")
             v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{"key":str(receipt)})
+            if site_row["is_training"]:
+                v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),{"key":f"catalog:{site}"})
             prior = v.session.scalar(text("""SELECT after_snapshot FROM audit_events WHERE site_id=:site
                 AND actor_user_id=:actor AND entity_type='workbook_analysis_runs' AND entity_id=:receipt
                 AND action='retry'"""),dict(site=site,actor=actor,receipt=receipt))
@@ -645,9 +683,9 @@ def register_routes(app, views):
                     sha=row["source_sha256"],actor=actor,digest=row["input_digest"],consent=row["external_consent"])).mappings().first()
             if run is None:
                 raise HTTPException(409,"Анализ этой версии уже выполняется.")
-            if v.principal.training:
+            if site_row["is_training"]:
                 original=read_version(v,row["book_id"],row["version"],include_content=True)
-                register_school_source(v,run["analysis_id"],original["content"],row["source_sha256"])
+                register_school_source(v,run["analysis_id"],original["content"],row["source_sha256"],_locked=True)
             if row["state"] in ("cancelled","failed") and row["requested_by"]==actor:
                 v.session.execute(text("""UPDATE document_batch_members SET analysis_id=:new
                     WHERE site_id=:site AND analysis_id=:old"""),
@@ -701,15 +739,21 @@ def register_batch(v, request_id: UUID, files: list[tuple[str, bytes]], *, exter
             originals[checksum] = (name, content)
 
     with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
-        if not v.session.scalar(text("SELECT is_active FROM sites WHERE site_id=:site FOR SHARE"), {"site": site}):
+        site_row = v.session.execute(text("SELECT is_active, is_training FROM sites WHERE site_id=:site FOR SHARE"), {"site": site}).mappings().first()
+        if not site_row or not site_row["is_active"]:
             raise HTTPException(403, "Объект недоступен.")
         v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": str(receipt)})
+        if site_row["is_training"]:
+            v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key": f"catalog:{site}"})
         previous = v.session.scalar(text("""SELECT after_snapshot FROM audit_events
             WHERE site_id=:site AND actor_user_id=:actor AND entity_type='workbook_analysis_runs'
             AND entity_id=:receipt AND action='register_batch'"""), dict(site=site, actor=actor, receipt=receipt))
         if previous:
             if previous["digest"] != digest:
                 raise HTTPException(409, "Ключ повтора использован с другим пакетом.")
+            if site_row["is_training"]:
+                for entry in previous["response"]:
+                    backfill_school_registry(v, UUID(entry["analysis_id"]), _locked=True)
             return previous["response"]
 
         registered = {}
@@ -756,7 +800,7 @@ def register_batch(v, request_id: UUID, files: list[tuple[str, bytes]], *, exter
                                         version=1, source_sha256=checksum, state=run["state"], revision=run["revision"])
         response = [registered[key] for key in originals]
         for checksum in sorted(originals):
-            register_school_source(v,UUID(registered[checksum]["analysis_id"]),originals[checksum][1],checksum)
+            register_school_source(v,UUID(registered[checksum]["analysis_id"]),originals[checksum][1],checksum,_locked=True)
         v.session.execute(text("""INSERT INTO document_batch_members(site_id,batch_id,analysis_id)
             VALUES (:site,:batch,:analysis)"""),
             [dict(site=site,batch=receipt,analysis=entry["analysis_id"]) for entry in response])
@@ -764,17 +808,20 @@ def register_batch(v, request_id: UUID, files: list[tuple[str, bytes]], *, exter
         return response
 
 
-def register_existing(v, request_id: UUID, book_id: UUID, version: int, source_sha256: str, *, external_consent: bool = False) -> dict:
+def register_existing(v, request_id: UUID, book_id: UUID, version: int, source_sha256: str, *, external_consent: bool = False, include_analysis: bool = False) -> dict:
     """Register exactly one previously shared immutable version, never latest implicitly."""
     require_editor(v)
     site, actor = v.principal.site_id, v.principal.user_id
     receipt = uuid5(site, f"document-existing:{actor}:{request_id}")
     request_digest = sha256(f"{book_id}:{version}:{source_sha256}{':external-consent' if external_consent else ''}".encode()).hexdigest()
     with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
-        if not v.session.scalar(text("SELECT is_active FROM sites WHERE site_id=:site FOR SHARE"), {"site":site}):
+        site_row = v.session.execute(text("SELECT is_active, is_training FROM sites WHERE site_id=:site FOR SHARE"), {"site":site}).mappings().first()
+        if not site_row or not site_row["is_active"]:
             raise HTTPException(403, "Объект недоступен.")
         v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key":str(receipt)})
-        book = read_version(v, book_id, version, include_content=True)
+        if site_row["is_training"]:
+            v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"), {"key":f"catalog:{site}"})
+        book = read_version(v, book_id, version, include_content=True, include_analysis=include_analysis)
         if book["sha256"] != source_sha256 or sha256(bytes(book["content"])).hexdigest() != source_sha256:
             raise HTTPException(409, "Контрольная сумма исходной версии не совпадает.")
         previous = v.session.scalar(text("""SELECT after_snapshot FROM audit_events
@@ -783,6 +830,8 @@ def register_existing(v, request_id: UUID, book_id: UUID, version: int, source_s
         if previous:
             if previous["digest"] != request_digest:
                 raise HTTPException(409, "Ключ повтора использован с другими параметрами.")
+            if site_row["is_training"]:
+                backfill_school_registry(v, UUID(previous["response"]["analysis_id"]), _locked=True)
             return previous["response"]
         if external_consent:
             _check_billing(v,source_sha256)
@@ -809,6 +858,6 @@ def register_existing(v, request_id: UUID, book_id: UUID, version: int, source_s
             _check_run_author(v,run)
         result = dict(analysis_id=str(run["analysis_id"]),book_id=str(book_id),version=version,
                       source_sha256=source_sha256,state=run["state"],revision=run["revision"])
-        register_school_source(v,run["analysis_id"],book["content"],source_sha256)
+        register_school_source(v,run["analysis_id"],book["content"],source_sha256,_locked=True)
         _audit(v,"workbook_analysis_runs",receipt,"register_existing",dict(digest=request_digest,response=result))
         return result

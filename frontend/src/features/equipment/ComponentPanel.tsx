@@ -19,7 +19,32 @@ import {readLifecycleDraft,useLifecycleDraft,buildLifecycleAttempt,type Lifecycl
 import {newComponentForm,serializeComponentForm,type ComponentForm} from './componentLifecycleForm';
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'Не удалось сохранить';
-const blank = (day: string): ComponentInput => ({ position_code: '', name: '', installed_on: day, part_number: null, serial_number: null, usage_unit: 'hour', initial_usage: '', resource_limit: null, resource_basis: null });
+const blank = (day: string): ComponentInput => ({
+  position_code: '',
+  name: '',
+  installed_on: day,
+  part_number: null,
+  serial_number: null,
+  usage_unit: 'hour',
+  initial_usage: '0',
+  resource_limit: null,
+  resource_basis: null,
+  calendar_resource: { format_version: 1, count: 1, unit: 'year', anchor_on: day, month_end_rule: 'clip' },
+});
+function formatRemainingDays(days: number): string {
+  const abs = Math.abs(days);
+  const sign = days < 0 ? 'просрочено на ' : '';
+  if (abs >= 365) {
+    const years = Math.floor(abs / 365);
+    const months = Math.floor((abs % 365) / 30);
+    return `${sign}${years} г.${months ? ` ${months} мес.` : ''} (${abs} дн.)`;
+  }
+  if (abs >= 60) {
+    const months = Math.floor(abs / 30);
+    return `${sign}${months} мес. (${abs} дн.)`;
+  }
+  return `${sign}${abs} календ. дн.`;
+}
 
 export function ComponentPanel({equipmentId, onChanged}: {equipmentId: string; onChanged?: () => void}) {
   const {profile}=useSession();
@@ -77,7 +102,7 @@ function PartCard({part, mayEdit, mayRecord, today, onSaved}: {part: InstalledCo
       setMode(previous => previous === kind ? null : kind);
     }}>{label}</Button>;
   return <Card className="space-y-4 p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-semibold">{part.name}</h3><p className="text-sm text-muted">{part.position_code} · {part.part_number || 'Без артикула'} · установлена {formatDate(part.installed_on)}</p></div><span className="text-sm">{part.removed_on ? `Снята ${formatDate(part.removed_on)}` : 'Установлена'}</span></div>
-    <dl className="grid gap-3 sm:grid-cols-3"><div><dt className="text-xs text-muted">Наработка</dt><dd>{Number(part.current_usage).toLocaleString('ru-RU')} {unit}</dd></div><div><dt className="text-xs text-muted">Норматив ресурса</dt><dd>{calendar?`${calendar.count} календ. ${calendar.unit==='month'?'мес.':'лет'}`:part.resource_limit === null ? 'Не указан' : `${Number(part.resource_limit).toLocaleString('ru-RU')} ${unit}`}</dd></div><div><dt className="text-xs text-muted">Остаток ресурса</dt><dd className={part.resource_state === 'exhausted' ? 'text-danger' : ''}>{calendar?days==null?'Дата неизвестна':`${days} календ. дн.`:part.remaining_usage === null ? 'Нет норматива' : `${Number(part.remaining_usage).toLocaleString('ru-RU')} ${unit}`}</dd></div></dl>
+    <dl className="grid gap-3 sm:grid-cols-3"><div><dt className="text-xs text-muted">Наработка</dt><dd>{Number(part.current_usage).toLocaleString('ru-RU')} {unit}</dd></div><div><dt className="text-xs text-muted">Норматив ресурса</dt><dd>{calendar?`${calendar.count} календ. ${calendar.unit==='month'?'мес.':'лет'}`:part.resource_limit === null ? 'Не указан' : `${Number(part.resource_limit).toLocaleString('ru-RU')} ${unit}`}</dd></div><div><dt className="text-xs text-muted">Остаток ресурса</dt><dd className={part.resource_state === 'exhausted' ? 'text-danger' : ''}>{calendar?days==null?'Дата неизвестна':formatRemainingDays(days):part.remaining_usage === null ? 'Нет норматива' : `${Number(part.remaining_usage).toLocaleString('ru-RU')} ${unit}`}</dd></div></dl>
     {calendar&&<p className="text-sm text-muted">Опора: {calendar.anchor_on?formatDate(calendar.anchor_on):'не указана'}. {calendar.month_end_rule==='clip'?'Отсутствующее число ограничивается концом целевого месяца.':'Без исходного числа в целевом месяце дата остаётся неизвестной.'} Календарный срок не переводится в часы эксплуатации.</p>}
     {part.resource_basis && <p className="text-xs text-muted">Источник: {part.resource_basis}</p>}
     <div className="space-y-1 border-t border-line pt-3 text-sm">
@@ -94,7 +119,7 @@ function PartCard({part, mayEdit, mayRecord, today, onSaved}: {part: InstalledCo
       </div>
       {mayRecord && opened.reading && <div hidden={mode !== 'reading'}><ReadingForm part={part} onSaved={onSaved}/></div>}
       {mayReadReminder&&opened.reminder&&<div hidden={mode!=='reminder'} inert={mode!=='reminder'}>
-        <ReminderPanel scope={`${profile?.userId}:${profile?.siteId}:${profile?.role}`} mayWrite={profile?.role==='chief_engineer'} componentId={part.component_id}/>
+        <ReminderPanel scope={`${profile?.userId}:${profile?.siteId}:${profile?.role}`} mayWrite={profile?.role==='chief_engineer'||profile?.role==='director'} componentId={part.component_id}/>
       </div>}
     </>}
     {mayEdit&&opened.edit&&<div hidden={mode!=='edit'} inert={mode!=='edit'}><ResourceForm part={part} scope={scope} blocked={blocked.replace} onSaved={onSaved}

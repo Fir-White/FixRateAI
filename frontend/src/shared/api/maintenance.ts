@@ -88,6 +88,25 @@ export const maintenanceApi = {
       body: JSON.stringify({expected_revision: revision, start_local: startLocal, end_local: endLocal, crew_id: crewId,executor_ids:executorIds,individual_only:individualOnly})}),
   assignCrew: (taskId: string, command: CrewAssignmentCommand, crewId: string | null) =>
     request<TaskBundle>(`${base}/tasks/${id(taskId)}/assign`, {method: "POST", body: JSON.stringify({...command, crew_id: crewId})}),
+  createDirectTask: (payload: {
+    title: string;
+    maintenance_type: "ТО1" | "ТО2" | "ТО3";
+    equipment_id?: string | null;
+    service_target?: string | null;
+    executor_id?: string | null;
+    planned_start_local: string;
+    duration_minutes: number;
+    due_date: string;
+    instructions?: string | null;
+  }) => request<TaskBundle>(`${base}/tasks/direct`, {method: "POST", body: JSON.stringify(payload)}),
+  directAssignTask: (taskId: string, payload: {
+    expected_revision: number;
+    executor_id: string;
+    planned_start_local: string;
+    duration_minutes: number;
+    due_date?: string | null;
+    reason?: string | null;
+  }) => request<TaskBundle>(`${base}/tasks/${id(taskId)}/direct-assign`, {method: "POST", body: JSON.stringify(payload)}),
   start: (taskId: string, revision: number) => request<TaskBundle>(`${base}/tasks/${id(taskId)}/start`, {method: "POST", body: JSON.stringify({expected_revision: revision})}),
   cancel: (taskId:string,revision:number,reason:string) => request<TaskBundle>(`${base}/tasks/${id(taskId)}/cancel`,{method:"POST",body:JSON.stringify({expected_revision:revision,reason})}),
   saveReport: (taskId: string, revision: number, narrative: string, answers: Record<string, string | null>, protocol?:{actual:import("@/shared/types/domain").ActualExecution|null;readings:import("@/shared/types/domain").Reading[]}) => request<TaskBundle>(`${base}/tasks/${id(taskId)}/report`, {method: "PUT", body: JSON.stringify({expected_revision: revision, narrative, answers,...(protocol?{actual:protocol.actual?Object.fromEntries(Object.entries(protocol.actual).map(([k,v])=>[k,v||null])):null,readings:protocol.readings.filter(r=>r.value!==""&&r.measured_at!=="")}:{} )})}),

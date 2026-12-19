@@ -116,7 +116,7 @@ def register_routes(app,views):
     def upsert_line(draft_id:UUID,plan_revision:int,command:ProcurementLineCommand,response:Response,v=Depends(views)):
         response.headers['Cache-Control']='private, no-store'
         if plan_revision<1:raise HTTPException(422,'Нужна точная положительная версия')
-        with _edit(v,roles=('chief_engineer',),exact_roles=True,permission='confirm_procurement'):
+        with _edit(v,roles=('chief_engineer','director'),exact_roles=True,permission='confirm_procurement'):
             catalog_lock(v)
             version=get_version(v,draft_id,plan_revision)
             equipment_id,snapshot=_source_snapshot(v,version,command.source)

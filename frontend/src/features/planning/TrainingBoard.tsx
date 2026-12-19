@@ -1,25 +1,34 @@
 import {useRef,useState} from 'react';
-import {useSearchParams} from 'react-router-dom';
+import {Link,useSearchParams} from 'react-router-dom';
 import {request} from '@/shared/api/request';
 import {useApiQuery} from '@/shared/lib/useApiQuery';
 import {Button,buttonClassName} from '@/shared/ui/Button';
 import type {Calendar} from './SourceCalendar';
+import {PlanLoadChart} from './PlanLoadChart';
+import {PlanRecommendations} from './PlanRecommendations';
+import type {ExcelAutoFixRequest} from './AnalysisExcelEditor';
 
 type Job={id:string;day:number;start:string;end:string;offset:number;duration:number;worker:number;
   locked:boolean;order?:string;title:string;kind:string;minutes:number;row:number;window:number[];period:string;points?:number[]};
-type Action='calculate'|'move'|'unlock'|'approve'|'release'|'revise'|'assign';
+type Action='calculate'|'configure'|'move'|'rebalance_move'|'unlock'|'approve'|'release'|'revise'|'assign';
 type Plan={revision:number;replaced:boolean;stopped:boolean;state:'empty'|'draft'|'approved'|'released';jobs:Job[];loads:number[];order_count:number;
   roster_key?:string;action?:Action;change?:{previous:string;current:string;row:number};history:{revision:number;action:Action}[]};
 const labels={empty:'Исходный график',draft:'Черновик',approved:'Согласован',released:'Наряды созданы'};
-const actions={calculate:'Расчёт',move:'Перенос',unlock:'Снято закрепление',approve:'Согласование',release:'Учебные наряды',revise:'Новый черновик',assign:'Выдано исполнителям'};
+const actions:Record<Action,string>={calculate:'Расчёт',configure:'Параметры сценария',move:'Перенос',rebalance_move:'Выравнивание',unlock:'Снято закрепление',approve:'Согласование',release:'Наряды созданы',revise:'Новый черновик',assign:'Выдано исполнителям'};
 const num=(n:number)=>n.toLocaleString('ru-RU',{maximumFractionDigits:2});
+const hrs=(m:number)=>{
+  const total=Math.round(m);
+  if(total<60)return `${num(m)} мин`;
+  const h=Math.floor(total/60),rem=total%60;
+  return rem?`${h} ч ${rem} мин`:`${h} ч`;
+};
 const short=(s:string)=>`${s.slice(8,10)}.${s.slice(5,7)} ${s.slice(11)}`;
 const clock=(minute:number)=>`${String(Math.floor((minute+480)%1440/60)).padStart(2,'0')}:${String(minute%60).padStart(2,'0')}`;
 const employee=(n:number)=>`Сотрудник ${n}`;
-const field='min-w-0 rounded-lg border border-line bg-transparent px-2 py-2 text-sm text-ink';
-const panel='min-w-0 rounded-2xl border border-line bg-white/[0.02] p-4';
+const field='min-w-0 rounded-lg border border-line bg-canvas-soft px-3 py-2 text-sm text-ink transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-line-strong focus:border-accent';
+const panel='min-w-0 rounded-2xl border border-line/70 bg-surface p-5';
 
-export function TrainingBoard({source,path,works}:{source:Calendar;path:string;works?:React.ReactNode}){
+export function TrainingBoard({source,path,works,onScenarioChanged}:{source:Calendar;path:string;works?:React.ReactNode;onScenarioChanged?:()=>void}){
   const [params,setParams]=useSearchParams();
   const rev=Number(params.get('trainingVersion'))||0;
   const [refresh,reload]=useState(0);
@@ -29,16 +38,19 @@ export function TrainingBoard({source,path,works}:{source:Calendar;path:string;w
   if(!plan)return <div role="status">{query.error||'Открываем план…'}{query.error&&<Button onClick={()=>{
     const next=new URLSearchParams(params);next.delete('trainingVersion');setParams(next);reload(n=>n+1);
   }}>Последняя версия</Button>}</div>;
-  return <>{!plan.revision?works:null}<Board key={`${path}:${rev}:${plan.revision}`} source={source} path={path} plan={plan} selected={selected} select={select} reload={()=>reload(n=>n+1)}/>
+  return <>{!plan.revision?works:null}<Board key={`${path}:${rev}:${plan.revision}`} source={source} path={path} plan={plan} selected={selected} select={select} reload={()=>reload(n=>n+1)} onScenarioChanged={onScenarioChanged}/>
     {!!plan.revision&&<details><summary className="cursor-pointer">Состав работ · вне графика: {source.excluded.length}</summary>{works}</details>}</>;
 }
 
-function Board({source,path,plan,reload,selected,select}:{source:Calendar;path:string;plan:Plan;reload:()=>void;selected:number;select:(n:number)=>void}){
+function Board({source,path,plan,reload,selected,select,onScenarioChanged}:{source:Calendar;path:string;plan:Plan;reload:()=>void;selected:number;select:(n:number)=>void;onScenarioChanged?:()=>void}){
   const [params,setParams]=useSearchParams();
   const [editor,edit]=useState<{job:Job;day:number;time:string}|null>(null);
   const [confirm,ask]=useState<Action|null>(null);
   const [busy,setBusy]=useState(false);
   const [failure,fail]=useState('');
+  const [scenarioYear,setScenarioYear]=useState(()=>String(source.scenario?.year??Number(source.month.slice(0,4))));
+  const [shiftHours,setShiftHours]=useState(()=>source.scenario?.shift_hours??'22');
+  const [toSharePct,setToSharePct]=useState(()=>String(Math.round(Number(source.scenario?.to_share??0.6667)*100)));
   const key=useRef({intent:'',id:''});
   function version(v:number){
     const next=new URLSearchParams(params);
@@ -53,16 +65,52 @@ function Board({source,path,plan,reload,selected,select}:{source:Calendar;path:s
     setBusy(true);fail('');
     try{
       const result=await request<{revision:number}>(path,{method:'POST',body:JSON.stringify({...body,request_id:key.current.id})});
-      if(action==='move'&&editor)select(editor.day);
+      if((action==='move'||action==='rebalance_move')&&typeof extra.day==='number')select(extra.day);
+      else if(action==='move'&&editor)select(editor.day);
+      if(action==='configure'&&onScenarioChanged)onScenarioChanged();
       version(result.revision);
       reload();
     }catch(e){fail(e instanceof Error?e.message:'Не удалось сохранить. Повторите действие.');}
     finally{setBusy(false);}
   }
+  function openExcelRow(row:number,hint:string){
+    const next=new URLSearchParams(params);
+    next.set('tab','excel');
+    next.set('excelRow',String(row));
+    next.set('excelHint',hint);
+    next.delete('excelFromDay');
+    next.delete('excelToDay');
+    setParams(next);
+  }
+  function openExcelAutoFix(req:ExcelAutoFixRequest){
+    const next=new URLSearchParams(params);
+    next.set('tab','excel');
+    next.set('excelMode',req.mode);
+    next.set('excelRow',String(req.row));
+    next.set('excelTitle',req.title);
+    if(req.fromPct)next.set('excelFromPct',String(req.fromPct));else next.delete('excelFromPct');
+    if(req.afterPct)next.set('excelAfterPct',String(req.afterPct));else next.delete('excelAfterPct');
+    if(req.mode==='move'){
+      next.set('excelFromDay',String(req.fromDay));
+      next.set('excelToDay',String(req.toDay));
+      next.delete('excelPartRows');
+      next.delete('excelTargetMin');
+      next.delete('excelCurrentMin');
+    } else {
+      next.set('excelFromDay',String(req.day));
+      next.delete('excelToDay');
+      next.set('excelPartRows',req.partRows.join(','));
+      next.set('excelTargetMin',String(req.targetMin));
+      next.set('excelCurrentMin',String(req.currentMin));
+    }
+    next.delete('excelHint');
+    setParams(next);
+  }
   const latest=plan.history[0]?.revision??0;
   const historical=plan.revision!==latest;
   const readOnly=plan.replaced||plan.stopped||plan.action==='assign';
   const draft=plan.state==='draft'&&!historical&&!readOnly;
+  const canConfigure=!!source.scenario?.unconfirmed&&!historical&&!readOnly&&(plan.state==='empty'||plan.state==='draft');
   const day=source.days[selected-1];
   const loads=plan.revision?plan.loads:source.days.map(d=>d.minutes);
   const jobs=plan.jobs.filter(j=>j.day===selected);
@@ -71,24 +119,31 @@ function Board({source,path,plan,reload,selected,select}:{source:Calendar;path:s
   const lead=(month.getDay()+6)%7;
   const tasks=new Map(source.tasks.map(t=>[t.row,t]));
   const total=loads.reduce((a,b)=>a+b,0);
+  const overloadedDays=loads.map((load,idx)=>load>source.capacity?{shift:idx+1,deficit:Math.ceil(load-source.capacity)}:null).filter((x):x is {shift:number;deficit:number}=>x!==null);
+  const totalDeficitMin=overloadedDays.reduce((acc,d)=>acc+d.deficit,0);
+  const freeFundHours=Math.max(0,(source.days.length*source.capacity-total)/60);
   const next=plan.state==='empty'?'calculate':draft?'approve':plan.state==='approved'?'release':plan.roster_key?'assign':'revise';
-  const button={calculate:'Сформировать план ТО',approve:'Согласовать план',release:'Создать учебные наряды',revise:'Новый черновик',assign:'Выдать учебные задания'};
-  const message={calculate:'CP-SAT перераспределит работы в исходных окнах. Ручные закрепления сохранятся.',
-    approve:'Согласовать расчёт, разделение комплекса по точкам и учебные границы дня и ночи? Для правок понадобится новый черновик.',
-    release:`Сформировать ${plan.jobs.length} учебных нарядов? Они останутся в этой версии, без уведомлений и реальных назначений.`,
-    assign:`Выдать ${plan.jobs.length} заданий трём учебным исполнителям объекта? Задания появятся в их рабочем дне. Отменить выдачу сменой версии нельзя.`,
+  const button:Record<Action,string>={calculate:'Сформировать план ТО',configure:'Применить параметры',approve:'Согласовать план',release:'Сформировать наряды',revise:'Новый черновик',assign:'Выдать задания исполнителям',move:'',rebalance_move:'',unlock:''};
+  const message:Record<Action,string>={calculate:'CP-SAT перераспределит работы в исходных окнах. Ручные закрепления сохранятся.',
+    configure:'',
+    approve:'Согласовать расчёт, разделение комплекса по точкам и границы дня и ночи? Для правок понадобится новый черновик.',
+    release:`Сформировать ${plan.jobs.length} нарядов по плану? Им будут присвоены номера без отправки исполнителям.`,
+    assign:`Выдать ${plan.jobs.length} заданий трём исполнителям объекта? Задания сразу появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
     revise:'Сохранить новый черновик на основе этой версии? Предыдущая версия останется в истории.',
-    move:'',unlock:''};
+    move:'',rebalance_move:'',unlock:''};
   const error=failure&&<div role="alert" className="text-sm text-rose-300">{failure} <Button size="sm" variant="ghost"
     onClick={()=>{version(0);reload();}}>Обновить</Button></div>;
-  return <section aria-label="Учебный план ТО" className="space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-          <span className="rounded-full bg-accent/10 px-3 py-1 text-accent">Учебный режим</span>
-          <span role="status">{labels[plan.state]}{plan.revision>0&&` · v${plan.revision}`}</span>
+  return <section aria-label="План ТО" className="space-y-5">
+    <header className="flex flex-wrap items-end justify-between gap-4">
+      <div className="min-w-0 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="rounded-md bg-accent/12 px-2 py-0.5 font-medium text-accent">Тестовый контур</span>
+          {source.scenario?.unconfirmed&&<span className="rounded-md bg-amber-400/10 px-2 py-0.5 font-medium text-amber-200">Сценарные допущения</span>}
+          <span role="status" className="font-medium text-ink-soft">
+            {plan.action==='assign'?'Задания выданы исполнителям':labels[plan.state]}{plan.revision>0&&` · v${plan.revision}`}
+          </span>
         </div>
-        <h3 className="mt-2 break-words text-2xl font-semibold first-letter:uppercase">{dateName}</h3>
+        <h3 className="break-words text-2xl font-semibold tracking-tight first-letter:uppercase">{dateName}</h3>
         <p className="text-sm text-muted">{source.system} · смены 08:00–08:00 · {source.timezone}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -99,6 +154,7 @@ function Board({source,path,plan,reload,selected,select}:{source:Calendar;path:s
           </select>
           <a className={buttonClassName('secondary')} href={`${path}/export.xlsx?revision=${plan.revision}`}>Скачать Excel</a>
         </>}
+        {plan.action==='assign'&&<Link className={buttonClassName('primary')} to="/tasks">Назначенные работы →</Link>}
         {historical?<Button onClick={()=>version(0)}>К последней версии</Button>:!readOnly&&<>
           {draft&&<Button variant="secondary" disabled={busy||!!editor} onClick={()=>ask('calculate')}>Оптимизировать</Button>}
           {plan.state==='approved'&&<Button variant="secondary" disabled={busy} onClick={()=>ask('revise')}>Исправить</Button>}
@@ -106,41 +162,113 @@ function Board({source,path,plan,reload,selected,select}:{source:Calendar;path:s
             {busy?'Сохраняем…':button[next]}</Button>
         </>}
       </div>
-    </div>
-    {plan.action==='assign'&&<p role="status" className="text-accent">Учебные задания выданы. Исполнители могут открыть их в рабочем дне.</p>}
-    {plan.replaced&&<p role="status">Книга заменена. Сохранённый план доступен только для чтения.</p>}
-    {plan.stopped&&<p role="status">Анализ остановлен. Сохранённый план доступен только для чтения.</p>}
+    </header>
+    {plan.replaced&&<p role="status" className="text-sm text-muted">Книга заменена. Сохранённый план доступен только для чтения.</p>}
+    {plan.stopped&&<p role="status" className="text-sm text-muted">Анализ остановлен. Сохранённый план доступен только для чтения.</p>}
     {confirm&&!historical&&!readOnly&&<div className={`${panel} space-y-3`} role="group" aria-label="Подтверждение">
-      <p>{message[confirm]}</p><Button disabled={busy} onClick={()=>void save(confirm)}>Подтвердить</Button>
-      <Button variant="ghost" disabled={busy} onClick={()=>ask(null)}>Отмена</Button></div>}
+      <p className="text-sm">{message[confirm]}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={busy} onClick={()=>void save(confirm)}>Подтвердить</Button>
+        <Button variant="ghost" disabled={busy} onClick={()=>ask(null)}>Отмена</Button>
+      </div>
+    </div>}
     {!editor&&error}
     {plan.change&&<p className="text-sm text-accent">Строка {plan.change.row}: {short(plan.change.previous)} → {short(plan.change.current)}</p>}
-    <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-      {[[plan.order_count?'Учебных нарядов':'Выполнений',plan.order_count||source.count],
-        [plan.revision?'Занято по плану':'Норма по книге',`${num(total/60)} ч`],
-        ['Пик смены',`${num(Math.max(...loads))} / ${source.capacity} мин`],['Резерв смены',`${source.reserve} мин`]].map(([title,value])=>
-        <div key={title} className="rounded-xl bg-white/[0.045] px-3 py-3"><p className="text-xs text-muted">{title}</p>
-          <p className="mt-1 text-lg font-semibold tabular-nums">{value}</p></div>)}
+
+    <div className="overflow-hidden rounded-2xl border border-line/70 bg-surface">
+      <div className="grid grid-cols-2 divide-y divide-line/60 md:grid-cols-4 md:divide-x md:divide-y-0">
+        {[[plan.order_count?'Нарядов ТО':'Выполнений',plan.order_count||source.count],
+          [plan.revision?'Занято по плану':'Норма по книге',`${num(total/60)} ч`],
+          ['Пик смены',`${hrs(Math.max(...loads))} / ${hrs(source.capacity)}`],
+          ['Резерв смены',hrs(source.reserve)]].map(([title,value])=>
+          <div key={title} className="px-5 py-4">
+            <p className="text-xs font-medium text-muted">{title}</p>
+            <p className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-ink">{value}</p>
+          </div>)}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-line/60 bg-canvas-soft/60 px-5 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+          <span className={overloadedDays.length?'font-medium text-rose-200':'text-ink-soft'}>
+            <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${overloadedDays.length?'bg-rose-400':'bg-accent'}`} aria-hidden="true"/>
+            <strong className={overloadedDays.length?'font-semibold text-rose-200':'font-semibold text-ink'}>
+              {overloadedDays.length?`Дефицит в ${overloadedDays.length} смен.`:'Персонала достаточно'}
+            </strong>
+            <span className="ml-1.5 text-muted tabular-nums">
+              {overloadedDays.length
+                ?`нехватка ${hrs(totalDeficitMin)} (смены ${overloadedDays.slice(0,4).map(d=>d.shift).join(', ')})`
+                :`3 сотрудника · свободно ${num(freeFundHours)} ч`}
+            </span>
+          </span>
+          <span className="text-muted">
+            Материалы по книге: <strong className="font-medium text-ink-soft">0 позиций</strong>{' '}
+            <Link to="/procurement" className="ml-1 font-semibold text-accent hover:underline">Ведомость →</Link>
+          </span>
+        </div>
+        {source.scenario?.unconfirmed&&<details className="w-full sm:w-auto">
+          <summary className="cursor-pointer font-semibold text-accent">
+            Параметры сценария ({source.scenario.year} г., {source.scenario.shift_hours} ч)
+          </summary>
+          <div className="mt-3 space-y-3 rounded-xl border border-line/70 bg-surface p-4 text-sm">
+            <p className="text-xs text-muted">В исходном Excel нет листа параметров смен — значения используются как сценарное допущение.</p>
+            {canConfigure&&<div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs text-ink-soft">Год расчёта
+                <input className={`${field} mt-1 block w-28`} type="number" min={2024} max={2100} disabled={busy}
+                  value={scenarioYear} onChange={e=>setScenarioYear(e.target.value)}/></label>
+              <label className="text-xs text-ink-soft">Фонд смены, ч
+                <input className={`${field} mt-1 block w-28`} type="number" min={1} max={24} step={0.5} disabled={busy}
+                  value={shiftHours} onChange={e=>setShiftHours(e.target.value)}/></label>
+              <label className="text-xs text-ink-soft">Доля ТО, %
+                <input className={`${field} mt-1 block w-28`} type="number" min={10} max={100} step={1} disabled={busy}
+                  value={toSharePct} onChange={e=>setToSharePct(e.target.value)}/></label>
+              <Button size="sm" variant="secondary" disabled={busy} onClick={()=>void save('configure',{
+                scenario_year:Number(scenarioYear),
+                shift_hours:Number(shiftHours),
+                to_share:Math.min(1,Math.max(0.05,Number(toSharePct)/100)),
+              })}>Применить и пересчитать</Button>
+            </div>}
+          </div>
+        </details>}
+      </div>
     </div>
-    <p className="text-sm text-ink-soft">{plan.revision?'Время округлено вверх до минуты. Выберите смену и откройте работу для просмотра.':
-      'Сформируйте план, чтобы получить время каждой работы и распределение по трём условным сотрудникам. Первая версия сохранится автоматически.'}
-      {' '}День 08–20, ночь 20–08 — учебное допущение. Производственные наряды не создаются.</p>
-    <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(22rem,0.9fr)_minmax(0,1.1fr)]">
-      <div className={`${panel} space-y-3`}>
-        <h4 className="font-semibold">Нагрузка по сменам</h4>
-        <div className="grid grid-cols-7 gap-1 text-center text-xs">
-          {['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(s=><span className="pb-1 text-muted" key={s}>{s}</span>)}
+    {!plan.revision&&<p className="text-xs text-muted">Нажмите «Сформировать план ТО», чтобы распределить работы по сменам и сотрудникам (дневной обход 08–20, ночной 20–08).</p>}
+    {!historical&&!plan.replaced&&!plan.stopped&&(
+      <PlanRecommendations
+        source={source}
+        loads={loads}
+        jobs={plan.jobs}
+        revision={plan.revision}
+        draft={draft}
+        canRevise={!readOnly&&(plan.state==='approved'||plan.state==='released')}
+        canConfigure={canConfigure}
+        assigned={plan.action==='assign'}
+        busy={busy}
+        onSelectDay={select}
+        onApplyMove={(jobId,targetDay,time)=>void save('rebalance_move',{job_id:jobId,day:targetDay,time})}
+        onOpenExcelRow={openExcelRow}
+        onOpenExcelAutoFix={openExcelAutoFix}
+        onStartRevise={()=>ask('revise')}
+        onApplyConfigure={({shift_hours,to_share})=>void save('configure',{
+          scenario_year:Number(scenarioYear),
+          shift_hours,
+          to_share,
+        })}
+      />
+    )}
+    <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(22rem,0.88fr)_minmax(0,1.12fr)]">
+      <div className={`${panel} space-y-4`}>
+        <h4 className="text-base font-semibold">Нагрузка по сменам</h4>
+        <div className="grid grid-cols-7 gap-1.5 text-center text-xs">
+          {['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(s=><span className="pb-1 font-medium text-muted" key={s}>{s}</span>)}
           {source.days.map((d,i)=><button key={d.date} type="button" disabled={busy||!!editor} onClick={()=>select(i+1)}
-            aria-label={`Смена ${i+1}, ${employee(d.worker)}, ${num(loads[i])} мин`} aria-pressed={i+1===selected}
+            aria-label={`Смена ${i+1}, ${employee(d.worker)}, ${hrs(loads[i])}`} aria-pressed={i+1===selected}
             style={i===0?{gridColumnStart:lead+1}:undefined}
-            className="min-h-12 min-w-0 rounded-lg border border-transparent bg-white/[0.04] px-1 py-2 text-sm hover:border-line-strong aria-pressed:border-accent aria-pressed:bg-accent/10 aria-pressed:text-accent">
-            {i+1}<span className="mt-1 block h-1 overflow-hidden rounded-full bg-white/10">
+            className="min-h-12 min-w-0 rounded-lg border border-transparent bg-canvas-soft px-1 py-2 text-sm font-medium tabular-nums transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-line-strong hover:bg-surface-raised aria-pressed:border-accent aria-pressed:bg-accent/12 aria-pressed:text-accent">
+            {i+1}<span className="mt-1.5 block h-1 overflow-hidden rounded-full bg-white/10">
               <span className={`block h-full rounded-full ${loads[i]>source.capacity?'bg-rose-400':loads[i]>source.capacity*.9?'bg-amber-400':'bg-accent'}`}
                 style={{width:`${Math.min(100,loads[i]*100/source.capacity)}%`}}/></span>
           </button>)}
         </div>
-        <p className="text-xs text-muted">Полоска — доля фонда ТО. Жёлтая — занято более 90%.</p>
-        <div className="border-t border-line pt-3">
+        <div className="border-t border-line/60 pt-3">
           {[1,2,3].map(n=>{
             const shifts=source.days.map((d,i)=>d.worker===n?i:-1).filter(i=>i>=0);
             return <div key={n} className="flex flex-wrap items-center justify-between gap-1 py-2 text-sm">
@@ -152,22 +280,22 @@ function Board({source,path,plan,reload,selected,select}:{source:Calendar;path:s
       <div className={panel}>
         <div className="flex flex-wrap justify-between gap-2 border-b border-line pb-3">
           <h4 className="font-semibold">{day.date.split('-').reverse().join('.')} · {employee(day.worker)}</h4>
-          <span className="text-sm text-accent">{num(loads[selected-1])} из {source.capacity} мин</span>
+          <span className="text-sm tabular-nums text-accent">{hrs(loads[selected-1])} из {hrs(source.capacity)}</span>
         </div>
         {!plan.revision&&day.jobs.map((j,i)=><div className="border-b border-line py-3 last:border-0" key={i}>
-          <p className="text-xs font-semibold text-accent">{j.period} · {num(j.minutes)} мин · {tasks.get(j.row)?.kind}</p>
+          <p className="text-xs font-semibold text-accent">{j.period} · {hrs(j.minutes)} · {tasks.get(j.row)?.kind}</p>
           <p className="mt-1 break-words text-sm">{tasks.get(j.row)?.title}</p>
           {j.points&&<p className="text-xs text-muted">Точки {j.points.join(', ')}</p>}</div>)}
         {jobs.map(j=><details key={`${plan.revision}:${j.id}`} className="border-b border-line py-3 last:border-0">
           <summary className="cursor-pointer break-words">
             <span className="font-semibold tabular-nums text-accent">{j.start.slice(11)}–{j.end.slice(11)}</span>
-            <span className="text-xs text-muted"> {j.end.slice(0,10)!==day.date?'(+1) ':''}· {j.kind} · {j.duration} мин {j.locked?' · закреплено':''}</span>
+            <span className="text-xs text-muted tabular-nums"> {j.end.slice(0,10)!==day.date?'(+1) ':''}· {j.kind} · {hrs(j.duration)} {j.locked?' · закреплено':''}</span>
             <span className="mt-1 block text-sm">{j.title}</span>
             {j.order&&<span className="text-xs text-accent">Наряд {j.order}</span>}
           </summary>
           <div className="mt-2 space-y-2 text-sm">
-            <p className="text-muted">{j.period} · числа {j.window.join('–')} · норма {num(j.minutes)} мин · строка {j.row}</p>
-            {j.order&&<p>Учебный наряд · {employee(j.worker)} · {short(j.start)} — {short(j.end)}</p>}
+            <p className="text-muted">{j.period} · числа {j.window.join('–')} · норма {hrs(j.minutes)} · строка {j.row}</p>
+            {j.order&&<p>Наряд {j.order} · {employee(j.worker)} · {short(j.start)} — {short(j.end)}</p>}
             <ul className="list-inside list-disc break-words text-xs text-ink-soft">
               {tasks.get(j.row)?.parts.filter(p=>!j.points||j.points.includes(p.row)).map(p=><li key={p.row}>{p.row}. {p.title}</li>)}</ul>
             {draft&&<div className="flex gap-2">
@@ -193,10 +321,20 @@ function Board({source,path,plan,reload,selected,select}:{source:Calendar;path:s
         </div>}
       </div>
     </div>
+    {!!plan.revision&&(
+      <PlanLoadChart
+        days={source.days}
+        loads={loads}
+        jobs={plan.jobs}
+        capacity={source.capacity}
+        selectedDay={selected}
+        onSelectDay={select}
+      />
+    )}
     <details className={panel}>
       <summary className="cursor-pointer font-semibold">Основание расчёта и замечания</summary>
       <div className="mt-3 space-y-2 break-words text-sm">
-        <p>{source.source} · {source.parameters} · {source.roster}</p><p className="break-all text-xs text-muted">SHA-256: {source.sha256}</p>
+        <p>{[source.source,source.parameters,source.roster].filter(Boolean).join(' · ')}</p><p className="break-all text-xs text-muted">SHA-256: {source.sha256}</p>
         {source.review.map(r=><p key={r}>{r}</p>)}
         {source.split.length>0&&<p>Работы разделены по точкам внутри окна: строки {source.split.join(', ')}.</p>}
       </div>

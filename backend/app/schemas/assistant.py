@@ -42,7 +42,7 @@ class MessageCreate(Input):
         return self
 
 class ChatModelPreference(Input):
-    provider:Literal['ollama','aitunnel']
+    provider:Literal['ollama','aitunnel','gigachat']
     model:str=Field(min_length=1,max_length=128,pattern=r'^[A-Za-z0-9._][A-Za-z0-9._:/-]*$')
     expected_revision:int=Field(ge=0)
 

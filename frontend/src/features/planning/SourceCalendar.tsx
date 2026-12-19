@@ -5,11 +5,15 @@ import {Callout} from '@/shared/ui/Callout';
 import {TrainingBoard} from './TrainingBoard';
 
 type Job={row:number;minutes:number;period:string;window:[number,number];points?:number[]};
-type Work={row:number;title:string;kind?:string;frequency?:string;sheet?:string;minutes?:number;reason?:string;end?:number};
-type Task=Work&{section:string;kind:string;frequency:string;source:string;title_cell?:string;
-  parts:{row:number;title:string;hours:string}[]};
-export type Calendar={month:string;system:string;source:string;parameters:string;roster:string|null;
-  training:boolean;timezone:string;sha256:string;
+type Part={row:number;title:string;hours:string};
+type Work={row:number;title:string;section?:string;kind?:string;frequency?:string;sheet?:string;minutes?:number;
+  reason?:string;end?:number;source?:string;title_cell?:string;parts?:Part[]};
+type Task=Work&{section:string;kind:string;frequency:string;source:string;title_cell?:string;parts:Part[]};
+export type ScenarioMeta={unconfirmed:boolean;year:number;month:number;explicit_year:boolean;
+  shift_hours:string;to_share:string;shift_begin:string;shift_end:string};
+export type Calendar={month:string;system:string;system_id?:string;registered_count?:number;registry_issue?:string;
+  source:string;parameters:string;roster:string|null;
+  training:boolean;timezone:string;sha256:string;scenario?:ScenarioMeta;
   capacity:number;reserve:number;count:number;minutes:number;overload:number;split:number[];review:string[];tasks:Task[];
   days:{date:string;minutes:number;shift:string|null;jobs:Job[];worker:number}[];
   excluded:Work[]};
@@ -17,26 +21,58 @@ const num=(n:number)=>n.toLocaleString('ru-RU',{maximumFractionDigits:2});
 
 export function WorkList({plan}:{plan:Calendar}){
   const [filter,choose]=useState(0);
-  const [limit,show]=useState(5);
+  const [limit,show]=useState(12);
   const rows=filter===1?plan.tasks:filter===2?plan.excluded:[...plan.tasks,...plan.excluded];
   return <section aria-label="Работы из документа" className="min-w-0 space-y-3 rounded-2xl border border-line p-4">
-    <h3 className="text-lg font-semibold">Работы из документа</h3>
-    {!!plan.days.length&&<p className="text-sm text-muted">Строки объединены в комплексы. Выполнений по отметкам: {plan.count}.</p>}
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div>
+        <h3 className="text-lg font-semibold">Работы из документа</h3>
+        {plan.system&&<p className="text-sm text-accent">{plan.system}{plan.source?` · лист «${plan.source}»`:''}</p>}
+      </div>
+      {typeof plan.registered_count==='number'&&plan.registered_count>0&&
+        <span className="rounded-full border border-accent/30 bg-accent/10 px-3 py-1 text-xs font-semibold text-accent">
+          В БД объекта: {plan.registered_count} шабл. ТО
+        </span>}
+    </div>
+    {!!plan.days.length&&<p className="text-sm text-muted">Строки объединены в комплексы без умножения норм по вложенным точкам. Выполнений по отметкам за месяц: <strong>{plan.count}</strong> ({num((plan.minutes||0)/60)} ч).</p>}
     {!plan.days.length&&<p>Распознаны работы без календаря. Для расчёта нужны даты, смены и доступный фонд времени.</p>}
+    {plan.registry_issue&&<Callout tone="warning">{plan.registry_issue}</Callout>}
+    {plan.review&&plan.review.length>0&&<details className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 text-sm" open>
+      <summary className="cursor-pointer font-semibold text-amber-200">Замечания и допущения разбора ({plan.review.length})</summary>
+      <ul className="mt-2 list-inside list-disc space-y-1 text-ink-soft">
+        {plan.review.map(note=><li key={note}>{note}</li>)}
+      </ul>
+    </details>}
     <div className="flex flex-wrap gap-2">
       {['Все работы','В графике','Вне графика'].map((name,i)=><button key={name} type="button"
-        aria-pressed={filter===i} onClick={()=>{choose(i);show(5);}}
+        aria-pressed={filter===i} onClick={()=>{choose(i);show(12);}}
         className="rounded-lg border border-line px-3 py-2 text-sm aria-pressed:border-accent aria-pressed:text-accent">
         {name} · {[plan.tasks.length+plan.excluded.length,plan.tasks.length,plan.excluded.length][i]}</button>)}
     </div>
-    {rows.slice(0,limit).map(row=><div key={`${row.sheet??plan.source}:${row.row}`} className="grid gap-x-5 gap-y-1 break-words border-t border-line pt-2 text-sm sm:grid-cols-[2fr_1fr_1fr]">
-      <div><strong>{row.title||'Название не определено'}</strong>
-        <p className="text-xs text-muted">{row.sheet??plan.source} · {row.end&&row.end!==row.row?`строки ${row.row}–${row.end}`:`строка ${row.row}`} · {row.kind||'Вид ТО не указан'}</p></div>
-      <span>{row.frequency||'Периодичность не указана'}</span>
-      <span>{row.minutes?`${num(row.minutes)} мин`:'Время не указано'}</span>
-      {row.reason&&<p className="text-amber-300 sm:col-span-3">{row.reason}</p>}
-    </div>)}
-    {rows.length>limit&&<button className="py-2 text-sm text-accent" onClick={()=>show(n=>n+20)}>Показать ещё · осталось {rows.length-limit}</button>}
+    {rows.slice(0,limit).map(row=>{
+      const nested=row.parts&&row.parts.length>1?row.parts:[];
+      return <div key={`${row.sheet??plan.source}:${row.row}`} className="grid gap-x-5 gap-y-1 break-words border-t border-line pt-2.5 text-sm sm:grid-cols-[2fr_1fr_1fr]">
+        <div>
+          <strong>{row.title||'Название не определено'}</strong>
+          {row.section&&<p className="text-xs text-ink-soft">{row.section}</p>}
+          <p className="text-xs text-muted">
+            {row.sheet??plan.source} · {row.end&&row.end!==row.row?`строки ${row.row}–${row.end}`:`строка ${row.row}`}
+            {row.title_cell?` (${row.title_cell}${row.source?`, ${row.source}`:''})`:''}
+            {' · '}{row.kind||'Вид ТО не указан'}
+          </p>
+          {nested.length>0&&<details className="mt-1 text-xs text-ink-soft">
+            <summary className="cursor-pointer text-accent">Точки и подпункты комплекса ({nested.length})</summary>
+            <ul className="mt-1 space-y-0.5 pl-2">
+              {nested.map(p=><li key={p.row}>стр. {p.row}: {p.title}{p.hours?` · ${p.hours} ч`:''}</li>)}
+            </ul>
+          </details>}
+        </div>
+        <span>{row.frequency||'Периодичность не указана'}</span>
+        <span>{row.minutes?`${num(row.minutes)} мин`:'Время не указано'}</span>
+        {row.reason&&<p className="text-amber-300 sm:col-span-3">{row.reason}</p>}
+      </div>;
+    })}
+    {rows.length>limit&&<button className="py-2 text-sm text-accent" onClick={()=>show(n=>n+30)}>Показать ещё · осталось {rows.length-limit}</button>}
   </section>;
 }
 
@@ -86,11 +122,13 @@ function Month({plan}:{plan:Calendar}){
 }
 
 export function SourceCalendar({path,children}:{path:string;children:ReactNode}){
-  const query=useApiQuery(()=>request<{calendar:Calendar|null}>(`${path}/source-calendar`),[path]);
-  if(query.status==='loading')return <p role="status">Проверяем календарные отметки…</p>;
+  const [calendarNonce,setCalendarNonce]=useState(0);
+  const query=useApiQuery(()=>request<{calendar:Calendar|null}>(`${path}/source-calendar`),[path,calendarNonce]);
+  if(query.status==='loading'&&!query.data)return <p role="status">Проверяем календарные отметки…</p>;
   if(!query.data?.calendar)return <>{query.error&&<p role="alert">{query.error}</p>}{children}</>;
   const plan=query.data.calendar;
-  return <>{plan.training?<TrainingBoard source={plan} path={`${path}/training-plan`} works={<WorkList plan={plan}/>}/>:
+  return <>{plan.training?<TrainingBoard source={plan} path={`${path}/training-plan`} works={<WorkList plan={plan}/>}
+    onScenarioChanged={()=>setCalendarNonce(n=>n+1)}/>:
     <><WorkList plan={plan}/>{!!plan.days.length&&<Month plan={plan}/>}</>}
     <details><summary className="cursor-pointer">Распознавание и расчёт по утверждённым регламентам</summary>
       <div className="mt-3 space-y-3">{children}</div>

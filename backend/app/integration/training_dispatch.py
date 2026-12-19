@@ -31,6 +31,36 @@ def roster(v,lock=False):
     return {r.slot:r.user_id for r in rows} if len(valid)==3 else {}
 
 
+def _service_target_and_instructions(system_name: str, task: dict | None, selected_points: list[int] | None):
+    if not task:
+        return system_name, None
+    parts = task.get("parts") or []
+    point_titles = [
+        p["title"]
+        for p in parts
+        if p.get("hours") and (not selected_points or p["row"] in selected_points)
+    ]
+    check_titles = [p["title"] for p in parts if not p.get("hours")]
+    if point_titles and len(parts) > 1:
+        shown = ", ".join(point_titles[:4])
+        if len(point_titles) > 4:
+            shown += f" (+{len(point_titles) - 4})"
+        target = f"{system_name} · {shown}"
+    elif task.get("section"):
+        target = f"{system_name} · {task['section']}"
+    else:
+        target = system_name
+
+    lines = []
+    if check_titles and len(parts) > 1:
+        lines.append("Проверки по комплексу:")
+        lines.extend(f"• {c}" for c in check_titles)
+    if point_titles and len(parts) > 1:
+        lines.append("Обслуживаемые узлы / точки:")
+        lines.extend(f"• {pt}" for pt in point_titles)
+    return target, ("\n".join(lines) if lines else None)
+
+
 def fingerprint(workers):
     return sha256(str(sorted(workers.items())).encode()).hexdigest() if workers else None
 
@@ -64,12 +94,13 @@ def dispatch(v,source,plan,expected):
     system=source["system_id"]
     checks=[]
     templates={}
+    tasks_by_row={t["row"]:t for t in source["tasks"]}
     for task in source["tasks"]:
         op=task["operation_id"]
         if op in templates:
             continue
         check=uuid4()
-        prompt=f"Учебная проверка: {task['title']}"
+        prompt=f"Выполнить и подтвердить: {task['title']}"
         templates[op]=(op,check,prompt)
         checks.append(dict(site=site,op=op,check=check,prompt=prompt))
     db.execute(text("""INSERT INTO checklist_templates(site_id,operation_template_id,checklist_template_id,item_code,prompt,input_kind)
@@ -83,23 +114,57 @@ def dispatch(v,source,plan,expected):
     if len(templates)!=len(checks):
         raise HTTPException(409,"Изменились учебные чек-листы.")
     orders=[]
+    order_eq_links=[]
+    eq_rows=db.execute(text("""SELECT equipment_id,asset_code,name,location,properties->>'source_row' AS source_row
+        FROM equipment WHERE site_id=:site AND system_id=:system AND status<>'retired'"""),
+        dict(site=site,system=system)).mappings().all()
+    eq_by_row={int(r["source_row"]):r for r in eq_rows if r["source_row"] and str(r["source_row"]).isdigit()}
+    year_num, month_num = map(int, source["month"].split("-"))
     for j in jobs:
         op,check,prompt=templates[j["operation_id"]]
         user,start,end=intervals[j["id"]]
         identity=uuid4()
         j["task_id"]=str(identity)
+        task_meta = tasks_by_row.get(j["row"])
+        service_target, instructions = _service_target_and_instructions(source["system"], task_meta, j.get("points"))
+        win = j.get("window") or [j["day"], j["day"]]
+        if win[0] == win[-1]:
+            due_date_iso = end.astimezone(zone).date().isoformat()
+            deadline_at = end
+        else:
+            due_day = datetime(year_num, month_num, win[-1], 23, 59, tzinfo=zone)
+            deadline_at = max(end, due_day)
+            due_date_iso = f"{year_num:04d}-{month_num:02d}-{win[-1]:02d}"
         snapshot=dict(data_origin="synthetic_demo",training_source=args["sha"],training_segment=j["id"],
             analysis_id=plan["analysis_id"],revision=plan["revision"],row=j["row"],sheet=source["source"],
             training_slot=j["worker"],points=j.get("points"),minutes=j["minutes"],operation_template_id=str(op),
             planning_duration_minutes=j["duration"],norm_unit="elapsed_hour",
-            title=f"Учебный · {j['order']} · {j['title']}",code=j["order"],maintenance_type=j["kind"],
+            title=j["title"],code=j["order"],maintenance_type=j["kind"],
+            service_target=service_target,worksheet_due_date=due_date_iso,
+            **({"instructions": instructions} if instructions else {}),
             checklist=[dict(id=str(check),text=prompt,answerKind="text",unit=None,required=True,
                             visualVerifiability="not_verifiable",photoRequired=False)])
         orders.append(dict(site=site,id=identity,system=system,actor=v.principal.user_id,user=user,
-            start=start,end=end,hours=Decimal(str(j["minutes"]))/60,snapshot=json.dumps(snapshot,default=str)))
+            start=start,end=end,deadline=deadline_at,hours=Decimal(str(j["minutes"]))/60,snapshot=json.dumps(snapshot,default=str)))
+        point_rows = list(j.get("points") or [])
+        if not point_rows and task_meta:
+            point_rows = [p["row"] for p in (task_meta.get("parts") or []) if p.get("hours") and p.get("row")]
+        seen_eq=set()
+        for prow in point_rows:
+            eq_row=eq_by_row.get(int(prow)) if prow is not None else None
+            if eq_row and eq_row["equipment_id"] not in seen_eq:
+                seen_eq.add(eq_row["equipment_id"])
+                order_eq_links.append(dict(
+                    site=site,system=system,order_id=identity,eq_id=eq_row["equipment_id"],
+                    snap=json.dumps(dict(name=eq_row["name"],asset_code=eq_row["asset_code"],location=eq_row["location"]),ensure_ascii=False),
+                ))
     db.execute(text("""INSERT INTO work_orders(site_id,work_order_id,system_id,origin,status,created_by,
-        planned_start_at,planned_end_at,required_people_snapshot,norm_hours_snapshot,norm_hours_basis_snapshot,operation_snapshot)
-        VALUES (:site,:id,:system,'manual','assigned',:actor,:start,:end,1,:hours,'per_person',CAST(:snapshot AS jsonb))"""),orders)
+        planned_start_at,planned_end_at,regulatory_deadline_at,required_people_snapshot,norm_hours_snapshot,norm_hours_basis_snapshot,operation_snapshot)
+        VALUES (:site,:id,:system,'manual','assigned',:actor,:start,:end,:deadline,1,:hours,'per_person',CAST(:snapshot AS jsonb))"""),orders)
+    if order_eq_links:
+        db.execute(text("""INSERT INTO work_order_equipment(site_id,system_id,work_order_id,equipment_id,asset_snapshot)
+            VALUES (:site,:system,:order_id,:eq_id,CAST(:snap AS jsonb))
+            ON CONFLICT DO NOTHING"""),order_eq_links)
     db.execute(text("""INSERT INTO work_assignments(site_id,work_order_id,user_id,assigned_by,start_at,end_at,reason)
         VALUES (:site,:id,:user,:actor,:start,:end,'Учебная симуляция, не производственный допуск')"""),orders)
     for order in orders:

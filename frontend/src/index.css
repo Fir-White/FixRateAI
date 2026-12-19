@@ -14,9 +14,9 @@ html:has(.auth-pending) { scrollbar-gutter: auto; }
   --default-transition-duration: var(--motion-fast);
   --default-transition-timing-function: var(--ease-standard);
   --font-sans:
-    "Segoe UI", Inter, "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
+    "Manrope", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   --font-mono:
-    "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 
   --color-canvas: #050d12;
   --color-canvas-soft: #081219;
@@ -57,20 +57,8 @@ html:has(.auth-pending) { scrollbar-gutter: auto; }
 
   body {
     margin: 0;
-    min-height: 100vh;
+    min-height: 100dvh;
     background-color: var(--color-canvas);
-    background-image:
-      radial-gradient(
-        58rem 36rem at 105% -8%,
-        rgb(23 132 96 / 0.18),
-        transparent 62%
-      ),
-      radial-gradient(
-        44rem 32rem at -12% 105%,
-        rgb(14 96 92 / 0.1),
-        transparent 66%
-      );
-    background-attachment: fixed;
   }
 
   button,

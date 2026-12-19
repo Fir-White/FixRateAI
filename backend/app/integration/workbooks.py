@@ -39,10 +39,11 @@ def _not_found(*, headers=None):
     return HTTPException(404, "Исходная книга или версия не найдена.", headers=headers)
 
 
-def read_version(v, book_id: UUID, version: int, *, include_content: bool = False) -> dict:
+def read_version(v, book_id: UUID, version: int, *, include_content: bool = False, include_analysis: bool = False) -> dict:
     fields = _FIELDS + (",w.content,w.schedule_options" if include_content else "")
+    table = "source_workbooks" if include_analysis else "shared_source_workbooks"
     found = v.session.execute(text(f"""
-        SELECT {fields} FROM shared_source_workbooks b JOIN source_workbook_versions w USING(site_id,book_id)
+        SELECT {fields} FROM {table} b JOIN source_workbook_versions w USING(site_id,book_id)
         WHERE b.site_id=:site AND b.book_id=:book_id AND w.version=:version
     """), dict(site=v.principal.site_id, book_id=book_id, version=version)).mappings().first()
     if found is None:
@@ -81,10 +82,11 @@ def _version_diff(book_id, base, target, *, offset, limit, summary_only, deadlin
                 target=dict(version=target["version"], sha256=target["sha256"]))
 
 
-def lock_book(v, book_id):
+def lock_book(v, book_id, *, include_analysis: bool = False):
     where = dict(site=v.principal.site_id, book=book_id)
-    if v.session.scalar(text("""
-        SELECT book_id FROM shared_source_workbooks WHERE site_id=:site AND book_id=:book FOR UPDATE
+    table = "source_workbooks" if include_analysis else "shared_source_workbooks"
+    if v.session.scalar(text(f"""
+        SELECT book_id FROM {table} WHERE site_id=:site AND book_id=:book FOR UPDATE
     """), where) is None:
         raise _not_found()
     return v.session.scalar(text("""
@@ -130,10 +132,10 @@ def change_type(v, book, kind):
            dict(before=book["document_type"], document_type=kind))
 
 
-def append_version(v, book_id, current, content, checksum, schedule_options=None, *, sheet_count):
+def append_version(v, book_id, current, content, checksum, schedule_options=None, *, sheet_count, include_analysis: bool = False):
     """Append under the caller's authorized book lock."""
     lock_source_digest(v, checksum, sharing=True)
-    original = read_version(v, book_id, current)
+    original = read_version(v, book_id, current, include_analysis=include_analysis)
     options = v.session.scalar(text("""SELECT schedule_options FROM source_workbook_versions
         WHERE site_id=:site AND book_id=:book AND version=:version"""),
         dict(site=v.principal.site_id, book=book_id, version=current))
@@ -152,7 +154,7 @@ def append_version(v, book_id, current, content, checksum, schedule_options=None
                content=content, actor=v.principal.user_id, options=Jsonb(schedule_options), count=sheet_count))
     _audit(v, "source_workbooks", book_id, "save_version",
            dict(version=current + 1, base_version=current, sha256=checksum))
-    return read_version(v, book_id, current + 1)
+    return read_version(v, book_id, current + 1, include_analysis=include_analysis)
 
 
 def store_original(v, filename: str, content: bytes, document_type: WorkbookType | None = None) -> tuple[dict, bool]:
@@ -535,9 +537,10 @@ def register_routes(app, views):
             return result
 
     @app.get(BASE + "/{book_id}/versions/{version}/xlsx")
-    def download_workbook(book_id: UUID, version: int = Path(ge=1, le=2_147_483_647), v=Depends(views)):
+    def download_workbook(book_id: UUID, version: int = Path(ge=1, le=2_147_483_647),
+                          include_analysis: bool = Query(False), v=Depends(views)):
         _read_guard(v)
-        row = read_version(v, book_id, version, include_content=True)
+        row = read_version(v, book_id, version, include_content=True, include_analysis=include_analysis)
         filename = row["filename"] if version == 1 else f"{row['filename'][:-5]}-v{version}.xlsx"
         return Response(bytes(row["content"]), media_type=XLSX_MIME, headers={
             **CACHE, "X-Content-Type-Options": "nosniff",
@@ -545,10 +548,11 @@ def register_routes(app, views):
         })
 
     @app.get(BASE + "/{book_id}/versions/{version}", response_model=WorkbookVersion)
-    def version_details(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647), v=Depends(views)):
+    def version_details(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
+                        include_analysis: bool = Query(False), v=Depends(views)):
         _read_guard(v)
         response.headers.update(CACHE)
-        return read_version(v, book_id, version)
+        return read_version(v, book_id, version, include_analysis=include_analysis)
 
     @app.post(BASE + "/{book_id}/versions/{version}/catalog", status_code=201, response_model=CatalogSaved)
     def catalog_from_version(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647), v=Depends(views)):
