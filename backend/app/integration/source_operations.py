@@ -244,13 +244,30 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
         WHERE site_id=:site AND lower(name)=lower(:name) FOR SHARE"""), dict(params, name=plan["system"])).all()
     if len(systems) > 1 or (systems and not systems[0].is_active):
         return
-    types = dict(db.execute(text("SELECT code,maintenance_type_id FROM maintenance_types")).all())
+    # A fresh object created without demo seeds has no maintenance kinds yet.
+    # The source workbook carries the kind; create the referenced dictionary row
+    # instead of silently dropping every operation of the uploaded schedule.
+    for task in plan["tasks"]:
+        raw_kind = (task.get("kind") or "").strip()
+        code = normalize_maintenance_kind(raw_kind)[:32]
+        if not code:
+            continue
+        db.execute(
+            text("""INSERT INTO maintenance_types(code,name)
+                VALUES (:code,:name) ON CONFLICT(code) DO NOTHING"""),
+            dict(code=code, name=raw_kind[:128] or code),
+        )
+    types = {
+        str(code).upper(): type_id
+        for code, type_id in db.execute(text("SELECT code,maintenance_type_id FROM maintenance_types")).all()
+    }
     pending = {}
     rows = []
     for task in plan["tasks"]:
-        kind = normalize_maintenance_kind(task["kind"])
+        raw_kind = (task.get("kind") or "").strip()
+        kind = normalize_maintenance_kind(raw_kind)
         type_id = types.get(kind) or types.get("DEMO-" + kind)
-        if kind not in ("TO1", "TO2", "TO3") or not type_id:
+        if not kind or not type_id:
             continue
         # A reusable template describes the work, not a particular month or its marks.
         identity = [kind, task["section"], task["title"], [p["title"] for p in task["parts"]]]
@@ -304,15 +321,15 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
         db.execute(text("""UPDATE site_source_operations SET system_id=:system,system_revision=:sysrev,
             operation_template_id=:op,operation_revision=:rev WHERE site_id=:site AND analysis_id=:id
             AND sheet=:sheet AND source_row=:row AND operation_template_id IS NULL"""), links)
-    created_equipment = _sync_schedule_equipment(v, analysis, checksum, plan, system, inferred_group)
+    # Schedule points stay source-scoped points until an explicit asset match
+    # identifies equipment. Do not invent inventory assets for every row.
     summary = dict(
         school_operations=len(links),
         school_created_operations=len(create),
         school_excluded=len(plan.get("excluded", [])),
         school_system_created=created_system,
+        source_tasks=len(plan.get("tasks", [])),
     )
-    if created_equipment:
-        summary["created_equipment"] = created_equipment
     db.execute(text("""UPDATE workbook_analysis_runs
         SET manifest = manifest || CAST(:summary AS jsonb)
         WHERE site_id=:site AND analysis_id=:id"""),

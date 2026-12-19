@@ -11,7 +11,7 @@ import {SavedTrainingPlans} from '@/features/planning/SavedTrainingPlans';
 import { LoadingState } from '@/shared/ui/States';
 import { workbooks } from '@/shared/api/workbooks';
 import { useMediaQuery } from '@/shared/lib/useMediaQuery';
-import { Button } from '@/shared/ui/Button';
+import { Button, buttonClassName } from '@/shared/ui/Button';
 const PlanningWorkspaceEntry=lazy(()=>import('@/features/planning/PlanningWorkspaceEntry'));
 const DocumentAnalysis=lazy(()=>import('@/features/planning/DocumentAnalysis'));
 const WorkspaceSourceAttachment=lazy(()=>import('@/features/planning/WorkspaceSourceAttachment'));
@@ -96,12 +96,20 @@ export function PlanningPage() {
     return '/planning?'+query;
   }
   if(uploadPage&&!mayEditWorkbooks)return <Navigate to="/planning" replace/>;
-  if(!DEMO_MODE&&mayEditWorkbooks&&mayEditPlan&&!uploadPage&&!bookId&&!workspaceId&&
-     (activeMode==='documents'||(activeMode==='workbooks'&&!mode))){
-    return <div className="space-y-4" key={scope}>
-      <PageHeader title="Планирование"/>
+  const unifiedChief=!DEMO_MODE&&profile?.role==='chief_engineer'&&hasPermission(profile,'edit_plan');
+  const unifiedDocuments=mode==='documents'&&!bookId&&!workspaceId;
+  const unifiedPlans=!mode&&!bookId&&!workspaceId&&!params.has('catalog')&&!params.has('draft')&&!uploadPage&&!params.has('upload_type');
+  if(unifiedChief&&(unifiedDocuments||unifiedPlans)){
+    return <div className="space-y-5" key={scope}>
       <Suspense fallback={<LoadingState/>}>
-        {activeMode==='documents'?<DocumentAnalysis timezone={profile?.timezone} school/>:<SavedTrainingPlans resume/>}
+        {unifiedDocuments?<DocumentAnalysis timezone={profile?.timezone}/>:<div className="space-y-5">
+          <PageHeader title="Планирование" description={profile?.siteName}/>
+          <div className="flex flex-wrap gap-2">
+            <Link to="/planning?mode=documents" className={buttonClassName('primary')}>Документы и загрузка</Link>
+            <Link to="/equipment?section=works" className={buttonClassName('secondary')}>Работы объекта</Link>
+          </div>
+          <SavedTrainingPlans hub/>
+        </div>}
       </Suspense>
     </div>;
   }

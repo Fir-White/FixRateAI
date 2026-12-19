@@ -10,12 +10,11 @@ from sqlalchemy.exc import OperationalError
 
 from app.catalog_excel import MAX_FILE
 from app.config import RuntimeSettings
-from app.document_analysis.gigachat import analysis_digest, released_cells
+from app.document_analysis.gigachat import analysis_digest, released_cells, released_checksums
 from app.workbooks import workbook_filename
 from .management import _audit, _edit
 from .source_operations import backfill_school_registry, bind_registry, register_school_source
 from .workbooks import _checked, _persist_original, _require_populated_workbook, require_editor, read_version
-import os
 
 
 BASE = "/api/v1/maintenance/document-analyses"
@@ -55,14 +54,13 @@ class ConfirmEvidence(BaseModel):
     reason: str = Field(min_length=1,max_length=1000)
 
 
-def _external_ai_available(site_id=None) -> bool:
+def _external_ai_available(site_id) -> bool:
     from app import ai_settings
     settings = RuntimeSettings.from_environment().document_ai
     return bool(
         not settings.local_only
         and settings.provider != "local"
         and ai_settings.credentials_configured(site_id)
-        and os.getenv("DOCUMENT_AI_RELEASES", "").strip() not in ("", "{}")
     )
 
 
@@ -294,7 +292,11 @@ def register_routes(app, views):
                 WHERE t.site_id=page.site_id AND t.analysis_id=page.analysis_id ORDER BY t.revision DESC LIMIT 1)
                 training ON true ORDER BY page.created_at DESC,page.analysis_id"""),params).mappings()
         total = v.session.scalar(text("SELECT count(*) FROM workbook_analysis_runs WHERE site_id=:site"),params)
-        summary={"external_available": _external_ai_available(v.principal.site_id)}
+        external_releases = released_checksums(v.principal.site_id)
+        summary = {
+            "external_available": bool(external_releases) and _external_ai_available(v.principal.site_id),
+            "external_release_sha256": external_releases,
+        }
         if overview and not offset and v.principal.role=="chief_engineer":
             summary["overview"]=dict(v.session.execute(text("""SELECT
                 (SELECT count(*) FROM engineering_systems WHERE site_id=:site AND is_active) AS systems,
@@ -685,7 +687,7 @@ def register_routes(app, views):
                     sha=row["source_sha256"],actor=actor,digest=row["input_digest"],consent=row["external_consent"])).mappings().first()
             if run is None:
                 raise HTTPException(409,"Анализ этой версии уже выполняется.")
-            original=read_version(v,row["book_id"],row["version"],include_content=True)
+            original=read_version(v,row["book_id"],row["version"],include_content=True,include_analysis=True)
             register_school_source(v,run["analysis_id"],original["content"],row["source_sha256"],_locked=True)
             if row["state"] in ("cancelled","failed") and row["requested_by"]==actor:
                 v.session.execute(text("""UPDATE document_batch_members SET analysis_id=:new

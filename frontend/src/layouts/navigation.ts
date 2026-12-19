@@ -70,8 +70,21 @@ export function workspaceNavigation(role: Role,_training=false) {
     ],
   };
   if(role==='chief_engineer')return {
-    primary:[home,{...sections.planning,label:'Планирование'},sections.tasks,sections.quality,{...sections.equipment,label:'Объект',phoneLabel:'Объект'}],
-    more:[sections.calendar,sections.procurement,sections.workforce,sections.reports,sections.assistant,sections.profile],
+    primary:[
+      home,
+      {...sections.planning,label:'Планирование'},
+      {...sections.equipment,label:'Объект',phoneLabel:'Объект'},
+    ],
+    more:[
+      sections.tasks,
+      sections.quality,
+      sections.procurement,
+      sections.calendar,
+      sections.workforce,
+      sections.reports,
+      sections.assistant,
+      sections.profile,
+    ],
   };
   return {
     primary: [home, ...primary.map(key => sections[key])],

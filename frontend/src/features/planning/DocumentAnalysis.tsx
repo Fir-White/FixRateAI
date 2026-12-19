@@ -6,21 +6,20 @@ import {Button} from '@/shared/ui/Button';
 import {Callout} from '@/shared/ui/Callout';
 import {useSession} from '@/shared/session/SessionContext';
 import {hasPermission} from '@/shared/lib/roles';
-import {SourceCalendar} from './SourceCalendar';
+import {TrainingBoard} from './TrainingBoard';
 import {AnalysisExcelEditor} from './AnalysisExcelEditor';
+import type {Calendar} from './SourceCalendar';
 
 const base='/api/v1/maintenance/document-analyses';
 const DocumentMonth=lazy(()=>import('./DocumentMonth'));
 type Page<T>={items:T[];total:number};
-const metrics={systems:'Системы',equipment:'Оборудование',operations:'Операции ТО',regulations:'Регламенты',members:'Участники',conflicts:'Конфликты реестра'};
-type Overview=Record<keyof typeof metrics,number>;
 type Run={analysis_id:string;book_id?:string;filename:string;version:number;state:string;revision:number;error_code?:string;batch_pending?:boolean;
   training_revision?:number;training_state?:string;created_at?:string;updated_at?:string;external_consent?:boolean;
-   source_sha256:string;manifest:{provider?:string;candidate_count?:number;relation_count?:number;linked_rows?:number;
+  source_sha256:string;manifest:{provider?:string;candidate_count?:number;relation_count?:number;linked_rows?:number;
     created_systems?:number;created_equipment?:number;updated_equipment?:number;unchanged_equipment?:number;
     school_operations?:number;school_created_operations?:number;school_excluded?:number;school_system_created?:number;
-    registry_review?:number;registry_conflicts?:number;registry_waiting?:number;undone?:boolean;cancelled_orders?:number;
-    retired_equipment?:number;preserved_equipment?:number;restored_equipment?:number;retired_systems?:number;
+    source_tasks?:number;registry_review?:number;registry_conflicts?:number;registry_waiting?:number;undone?:boolean;
+    cancelled_orders?:number;retired_equipment?:number;preserved_equipment?:number;restored_equipment?:number;retired_systems?:number;
     progress?:{finished:number;total:number;skipped:number;reused:number;mapped:number};mapped?:number;reused_blocks?:number;
     blocks_finished?:number;blocks_total?:number;external_requests?:number;issues?:(string|{code:string})[]}};
 type Candidate={id:string;kind:string;value:string;evidence:{sheet:string;address:string};
@@ -30,8 +29,23 @@ type Candidate={id:string;kind:string;value:string;evidence:{sheet:string;addres
   material?:{modification:string;unit:string;asset_code?:string;state:string;price?:string;currency?:string;price_analysis_id?:string};
   relations?:{id:string;kind:string;target_id:string}[]};
 type Match={state:string;preview_sha256?:string;previous_analysis_id?:string;matches:{equipment_id:string;name:string;revision:number}[]};
-const states:Record<string,string>={queued:'В очереди',running:'Анализируется',partial:'Нужна проверка',
-  completed:'Завершён',failed:'Ошибка анализа',cancelled:'Отменён'};
+type CalendarResponse={calendar:Calendar|null;notice?:string};
+const states:Record<string,string>={queued:'В очереди',running:'Обрабатывается',partial:'Нужна проверка',
+  completed:'Готово',failed:'Не удалось обработать',cancelled:'Остановлено'};
+const stateTone:Record<string,string>={queued:'bg-white/[0.06] text-ink-soft',running:'bg-accent/15 text-accent',
+  partial:'bg-amber-400/10 text-amber-200',completed:'bg-accent/15 text-accent',failed:'bg-rose-400/10 text-rose-200',
+  cancelled:'bg-white/[0.06] text-muted'};
+const errorLabels:Record<string,string>={
+  INVALID_SOURCE:'Не удалось прочитать файл как книгу Excel. Проверьте формат .xlsx и загрузите файл снова.',
+  ANALYSIS_LIMIT:'Документ слишком большой для полного анализа. Файл сохранён, доступна известная часть.',
+  EXTERNAL_OUTCOME_UNKNOWN:'Неизвестно, списана ли оплата внешнего запроса. Повторный анализ отключён до сверки с провайдером.',
+  EXTERNAL_QUOTA:'Внешний ИИ ограничил запросы. Выполнен локальный разбор без передачи данных.',
+  EXTERNAL_UNAVAILABLE:'Внешний ИИ недоступен. Выполнен локальный разбор без передачи данных.',
+  EXTERNAL_DISABLED:'Внешняя обработка отключена. Выполнен локальный разбор.',
+  EXTERNAL_NOT_CONFIGURED:'Внешняя обработка не настроена. Выполнен локальный разбор.',
+  EXTERNAL_SCOPE_POLICY_REQUIRED:'Для этой версии нет действующего разрешения на внешнюю обработку. Выполнен локальный разбор.',
+  ACCESS_REVOKED:'Доступ к документу отозван.',
+};
 const kinds:Record<string,string>={equipment:'Оборудование',component:'Комплектующее',system:'Система',location:'Место',
   operation:'Работа',norm:'Регламент',periodicity:'Периодичность',route:'Маршрут',point:'Точка обхода',time_window:'Окно',
   mark:'Отметка',shift:'Смена',price:'Цена',resource:'Ресурс',duration:'Длительность',labor:'Трудозатраты',
@@ -45,6 +59,8 @@ const effects:Record<string,string>={create:'Оборудование добав
   support:'Подтверждено источником без изменения полей',changed:'Запись изменилась после импорта',
   conflict:'Противоречие в источниках',waiting:'Ожидается система',confirmed:'Связь подтверждена инженером'};
 const message=(e:unknown)=>e instanceof Error?e.message:'Нет ответа от сервера';
+const errorText=(code?:string)=>code?(errorLabels[code]??'Не удалось завершить обработку документа. Файл сохранён.'):'';
+const sessionStates:Record<string,string>={draft:'Черновик',approved:'Согласован',released:'Наряды сформированы'};
 
 function EvidenceMatch({path}:{path:string}) {
   const [match,setMatch]=useState<Match>();
@@ -98,21 +114,24 @@ function Pager({offset,total,size,onChange}:{offset:number;total:number;size:num
 
 function Candidates({id,waiting}:{id:string;waiting:boolean}){
   const [offset,setOffset]=useState(0);
-  const [view,setView]=useState('all');
+  const [view,setView]=useState('review');
   const path=`${base}/${encodeURIComponent(id)}/candidates`;
   const query=useApiQuery(()=>request<Page<Candidate>>(`${path}?offset=${offset}&limit=25&view=${view}`),[path,offset,waiting,view]);
-  if(!query.data)return <p role="status">{query.error||'Загрузка источников…'}</p>;
+  if(!query.data)return <p role="status">{query.error||'Загрузка уточнений…'}</p>;
   const {items,total}=query.data;
   const names=new Map(items.map(n=>[n.id,n.value]));
   return <div className="space-y-3">
-    <label>Показать <select value={view} onChange={e=>{setOffset(0);setView(e.target.value);}}>
-      <option value="all">Все значения</option><option value="applied">Применённые и подтверждённые</option>
-      <option value="review">Требуют проверки</option>
-    </select></label>
-    {!total&&<p>{view==='all'?'Нет распознанных значений. Исходная книга сохранена.':'Нет записей по этому фильтру.'}</p>}
-    {items.map(n=><article key={n.id} className="space-y-2 border-t py-3 [overflow-wrap:anywhere]">
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <label className="text-sm">Показать <select className="ml-2 rounded-lg border border-line bg-canvas-soft px-3 py-2 text-ink" value={view} onChange={e=>{setOffset(0);setView(e.target.value);}}>
+        <option value="review">Требуют проверки</option><option value="applied">Применённые и подтверждённые</option>
+        <option value="all">Все распознанные значения</option>
+      </select></label>
+      <p className="text-sm text-muted">Найдено: {total}</p>
+    </div>
+    {!total&&<p>{view==='all'?'Нет распознанных значений. Исходная книга сохранена.':view==='review'?'Нет значений, требующих проверки.':'Нет записей по этому фильтру.'}</p>}
+    {items.map(n=><article key={n.id} className="space-y-2 rounded-xl border border-line p-3 [overflow-wrap:anywhere]">
       <p className="text-sm text-muted">{kinds[n.kind]??n.kind} · {n.evidence.sheet}!{n.evidence.address}</p>
-      <strong>{n.value}</strong>
+      <strong className="break-words">{n.value}</strong>
       {n.effect&&effects[n.effect]&&<p>{effects[n.effect]}</p>}
       {n.verified_row&&<details>
         <summary className="cursor-pointer">Исходные ячейки строки</summary>
@@ -163,11 +182,11 @@ function ImportActions({run,onChanged}:{run:Run;onChanged:()=>void}){
     }catch(e){setError(message(e));setBusy(false);}
   }
   return <div className="space-y-2">
-    {!confirm?<Button onClick={()=>setConfirm(true)}>{running?'Остановить анализ':'Отменить импорт'}</Button>:<>
-      <p>{running?'Остановить обработку этой книги? Уже отправленные запросы могут быть платными.':
-        'Отозвать данные этого импорта? Новые записи без зависимостей будут выведены из использования. Ручные правки и история сохранятся.'}</p>
+    {!confirm?<Button variant="secondary" onClick={()=>setConfirm(true)}>{running?'Остановить анализ':'Отменить импорт'}</Button>:<>
+      <p>{running?'Остановить обработку этого файла? Уже отправленные внешние запросы могут быть оплачены.': 
+        'Отозвать изменения этого импорта? Новые записи без зависимостей будут выведены из использования. Ручные правки и история сохранятся.'}</p>
       <Button disabled={busy} onClick={()=>void submit()}>{running?'Подтвердить остановку':'Подтвердить отмену импорта'}</Button>
-      <Button disabled={busy} onClick={()=>setConfirm(false)}>Назад</Button>
+      <Button variant="ghost" disabled={busy} onClick={()=>setConfirm(false)}>Назад</Button>
     </>}
     {error&&<p role="alert">{error}</p>}
   </div>;
@@ -179,7 +198,7 @@ function RetryAnalysis({run,onChanged}:{run:Run;onChanged:()=>void}){
   const [busy,setBusy]=useState(false);
   const [error,fail]=useState('');
   const key=useRef('');
-  if(run.error_code==='EXTERNAL_OUTCOME_UNKNOWN')return <Callout tone="warning">Неизвестно, списана ли оплата. Повтор заблокирован до сверки с провайдером.</Callout>;
+  if(run.error_code==='EXTERNAL_OUTCOME_UNKNOWN')return <Callout tone="warning">Неизвестно, списана ли оплата. Повтор анализа заблокирован до сверки с провайдером.</Callout>;
   async function retry(){
     if(busy)return;
     setBusy(true);fail('');
@@ -187,14 +206,21 @@ function RetryAnalysis({run,onChanged}:{run:Run;onChanged:()=>void}){
     try{
       const result=await request<Run>(`${base}/${run.analysis_id}/retry`,{method:'POST',body:JSON.stringify({
         expected_revision:run.revision,request_id:key.current,external_consent:consent})});
-      setParams({mode:'documents',analysis:result.analysis_id});onChanged();
+      setParams(previous=>{
+        const next=new URLSearchParams(previous);
+        next.set('mode','documents');
+        next.set('analysis',result.analysis_id);
+        next.delete('tab');next.delete('trainingVersion');
+        return next;
+      });
+      onChanged();
     }catch(e){fail(message(e));setBusy(false);}
   }
   return <details className="rounded-xl border border-line p-3 text-sm">
     <summary className="cursor-pointer font-semibold">Повторить анализ</summary>
-    <p className="my-2">Создастся новый анализ. Сохранённый план останется в прежней версии.</p>
+    <p className="my-2">Создастся новый анализ. Сохранённые версии плана останутся прежними.</p>
     {run.external_consent&&<label className="mb-3 block"><input type="checkbox" checked={consent} disabled={busy}
-      onChange={e=>allow(e.target.checked)}/> Разрешаю повторную передачу одобренных ячеек в GigaChat. Запросы без подходящего кеша могут быть платными.</label>}
+      onChange={e=>allow(e.target.checked)}/> Разрешаю повторно передать одобренные технические ячейки в GigaChat. Запросы без кеша могут быть платными.</label>}
     <Button disabled={busy||!!run.external_consent&&!consent} onClick={()=>void retry()}>Начать повторный анализ</Button>
     {error&&<p role="alert">{error}</p>}
   </details>;
@@ -202,29 +228,118 @@ function RetryAnalysis({run,onChanged}:{run:Run;onChanged:()=>void}){
 
 function BackgroundStatus({run}:{run:Run}){
   const p=run.manifest.progress;
-  const seconds=run.created_at&&run.updated_at?Math.max(0,Math.floor((Date.parse(run.updated_at)-Date.parse(run.created_at))/1000)):0;
   const active=run.state==='running'||run.state==='queued';
-  const incomplete=run.manifest.blocks_total!==run.manifest.blocks_finished;
-  if(!active)return <p role="status" className="text-xs text-muted">
-    {run.state==='failed'?`Ошибка анализа: ${run.error_code}. Проверьте документ.`:run.batch_pending?'Ожидаем остальные книги пакета.':
-      incomplete?'Анализ неполный. Проверьте замечания.':`Анализ завершён · ${run.manifest.provider==='gigachat'?'GigaChat':'локальный разбор'}`}
-  </p>;
+  if(!active)return null;
   return <div className="space-y-2 rounded-xl border border-line bg-accent/5 p-4 text-sm">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <strong role="status">{p?.total?`Проверяем документ · ${Math.floor(100*p.finished/p.total)} %`:
-        run.state==='queued'?'Файл принят · в очереди':'Проверяем структуру книги'}</strong>
-      {!!seconds&&<span className="tabular-nums text-muted">{Math.floor(seconds/60)} мин {seconds%60} с</span>}
-    </div>
-    {!!p?.total&&<progress className="block h-2 w-full overflow-hidden rounded-full appearance-none bg-white/10 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" aria-label="Проверено блоков" value={p.finished} max={p.total}/>}
-    {!!p?.skipped&&<p>Часть документа не проверена. Проверьте замечания.</p>}
-    <p className="text-muted">Можно закрыть страницу. Результат придёт в уведомления. Перед выходом сохраните правки.</p>
+    <strong role="status">{run.state==='queued'?'Файл сохранён, ожидает обработки':p?.total?`Обработано блоков: ${p.finished} из ${p.total}`:'Проверяем структуру книги'}</strong>
+    {!!p?.total&&<progress className="block h-2 w-full overflow-hidden rounded-full appearance-none bg-white/10 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" aria-label="Обработано блоков" value={p.finished} max={p.total}/>}
+    <p className="text-muted">Обработка продолжается на сервере. Можно закрыть страницу — результат останется в документах и уведомлениях.</p>
   </div>;
 }
 
-function AnalysisResult({id,listed,timezone,refreshing,onChanged}:{id:string;listed?:Run;timezone?:string;refreshing:boolean;onChanged:()=>void}){
+function formatMinutes(minutes:number|null|undefined){
+  if(minutes===null||minutes===undefined)return 'Длительность не указана';
+  return minutes<60?`${Math.round(minutes)} мин`:`${(minutes/60).toLocaleString('ru-RU',{maximumFractionDigits:2})} ч`;
+}
+
+function WorksTab({calendar,notice,onSwitchTab,onOpenRow}:{calendar:Calendar|null;notice?:string;onSwitchTab:(tab:string)=>void;onOpenRow:(row:number,sheet?:string)=>void}){
+  const [showAllTasks,setShowAllTasks]=useState(false);
+  const [showAllExcluded,setShowAllExcluded]=useState(false);
+  if(!calendar)return <div className="space-y-3 rounded-xl border border-line p-4">
+    <h3 className="font-semibold">Работы из документа</h3>
+    <p className="text-sm text-muted">{notice||'В документе не найдены строки графика с явными днями, видом ТО и длительностью.'}</p>
+    <p className="text-sm text-muted">Файл сохранён. Можно открыть исходную таблицу, проверить распознанные значения или уточнить документ.</p>
+    <Button variant="secondary" onClick={()=>onSwitchTab('excel')}>Открыть исходную таблицу</Button>
+  </div>;
+  const tasks=calendar.tasks??[];
+  const excluded=calendar.excluded??[];
+  const hasCalendar=!!calendar.source&&!!calendar.days?.length&&tasks.length>0;
+  const total=calendar.count??tasks.length;
+  const visibleTasks=showAllTasks?tasks:tasks.slice(0,50);
+  const visibleExcluded=showAllExcluded?excluded:excluded.slice(0,20);
+  return <div role="region" aria-label="Работы из документа" className="space-y-5">
+    <section className="space-y-3 rounded-2xl border border-line p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <h3 className="text-base font-semibold">Работы из документа</h3>
+          <p className="text-sm text-muted">{calendar.system||'Система не определена'}{calendar.source?` · лист «${calendar.source}»`:''}</p>
+        </div>
+        {hasCalendar&&<Button onClick={()=>onSwitchTab('plan')}>Перейти к графику</Button>}
+      </div>
+      {hasCalendar?<p className="text-sm text-muted" role="status">
+        По отметкам книги: комплексов в графике — <strong className="text-ink">{tasks.length}</strong>, выполнений — <strong className="text-ink">{total}</strong>,
+        нагрузка — <strong className="text-ink">{formatMinutes(Number(calendar.minutes))}</strong>, вне графика — <strong className="text-ink">{excluded.length}</strong>.
+        Это предварительная оценка по исходным отметкам, а не утверждённые регламенты.
+      </p>:<p className="text-sm text-muted" role="status">
+        Работы сохранены списком: календарь по дням не сформирован. Записей — <strong className="text-ink">{tasks.length+excluded.length}</strong>.
+      </p>}
+      {calendar.review&&calendar.review.length>0&&<div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 text-sm text-amber-100">
+        <p className="font-semibold">Замечания к разбору ({calendar.review.length})</p>
+        <ul className="mt-2 list-inside list-disc space-y-1">{calendar.review.map(note=><li key={note}>{note}</li>)}</ul>
+      </div>}
+    </section>
+
+    {tasks.length>0&&<section className="space-y-2">
+      <h3 className="font-semibold">В графике · {tasks.length}</h3>
+      <div className="divide-y divide-line rounded-2xl border border-line">
+        {visibleTasks.map(task=>{
+          const sheet=calendar.source??'';
+          return <article key={`${sheet}:${task.row}`} className="space-y-1 p-4 [overflow-wrap:anywhere]">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <strong className="text-sm">{task.title||'Название не определено'}</strong>
+              <span className="rounded-md bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">В графике</span>
+            </div>
+            {task.section&&<p className="text-xs text-muted">{task.section}</p>}
+            <p className="text-sm text-ink-soft">{task.kind||'Вид ТО не указан'} · {task.frequency||'Периодичность не указана'} · {formatMinutes(task.minutes)}</p>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+              <span>Источник: {sheet||'книга'} · строка {task.row}{task.source?` · ${task.source}`:''}</span>
+              <button type="button" className="font-medium text-accent underline" onClick={()=>onOpenRow(task.row,sheet)}>Открыть строку в таблице</button>
+            </div>
+          </article>;
+        })}
+      </div>
+      {tasks.length>50&&!showAllTasks&&<Button variant="secondary" onClick={()=>setShowAllTasks(true)}>Показать все работы · осталось {tasks.length-50}</Button>}
+    </section>}
+
+    {excluded.length>0&&<section className="space-y-2">
+      <h3 className="font-semibold">{hasCalendar?'Вне графика и требуют проверки':'Требуют проверки или не включены в календарь'} · {excluded.length}</h3>
+      <p className="text-sm text-muted">Строки не удалены: сохранены причина и исходная позиция.</p>
+      <div className="divide-y divide-line rounded-2xl border border-line">
+        {visibleExcluded.map((row,index)=><article key={`${row.sheet??calendar.source}:${row.row}:${index}`} className="space-y-1 p-4 [overflow-wrap:anywhere]">
+          <strong className="text-sm">{row.title||'Название не определено'}</strong>
+          {row.section&&<p className="text-xs text-muted">{row.section}</p>}
+          <p className="text-sm text-ink-soft">{[row.kind||'Вид ТО не указан',row.frequency||'Периодичность не указана',row.minutes?formatMinutes(row.minutes):'Длительность не указана'].join(' · ')}</p>
+          {row.reason&&<p className="text-sm text-amber-200">{row.reason}</p>}
+          <p className="text-xs text-muted">Источник: {row.sheet??calendar.source??'книга'} · строка {row.row}</p>
+        </article>)}
+      </div>
+      {excluded.length>20&&!showAllExcluded&&<Button variant="secondary" onClick={()=>setShowAllExcluded(true)}>Показать все · осталось {excluded.length-20}</Button>}
+    </section>}
+  </div>;
+}
+
+function PlanTab({calendar,id}:{calendar:Calendar|null;id:string}){
+  const usable=!!calendar&&!!calendar.source&&!!calendar.days?.length&&(calendar.tasks?.length??0)>0;
+  if(!usable)return <div className="space-y-3 rounded-xl border border-line p-4">
+    <h3 className="font-semibold">График по документу</h3>
+    <p className="text-sm text-muted">{calendar?.review?.[0]||'В этом документе не найден календарь по дням и сменам. Сначала проверьте список работ и замечания к разбору.'}</p>
+    <p className="text-sm text-muted">Чтобы построить график, нужны работы с видом ТО, периодичностью, длительностью, явными днями месяца и сменами. Файл можно дополнить или исправить в исходной таблице.</p>
+  </div>;
+  return <TrainingBoard source={calendar} path={`${base}/${encodeURIComponent(id)}/training-plan`}/>;
+}
+
+function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onChanged:()=>void}){
   const {profile}=useSession();
   const [params,setParams]=useSearchParams();
-  const activeTab=params.get('tab')==='excel'?'excel':'plan';
+  const runQuery=useApiQuery(()=>request<Run>(`${base}/${encodeURIComponent(id)}`),[id],run=>pending(run));
+  const run=runQuery.data;
+  const calendarQuery=useApiQuery<CalendarResponse>(()=>{
+    if(!run)return Promise.resolve({calendar:null});
+    if(run.error_code==='ACCESS_REVOKED'||run.error_code==='INVALID_SOURCE'||run.manifest.undone)return Promise.resolve({calendar:null});
+    return request<{calendar:Calendar|null}>(`${base}/${encodeURIComponent(id)}/source-calendar`)
+      .catch(error=>({calendar:null,notice:message(error)}));
+  },[id,run?.state,run?.revision,run?.manifest?.undone,run?.error_code]);
+  const mayEditWorkbook=hasPermission(profile,'edit_source_workbook');
   const excelSheet=params.get('sheet')??'';
   const excelRow=Number(params.get('excelRow'))||null;
   const excelHint=params.get('excelHint')??'';
@@ -236,162 +351,146 @@ function AnalysisResult({id,listed,timezone,refreshing,onChanged}:{id:string;lis
   const excelCurrentMin=Number(params.get('excelCurrentMin'))||0;
   const excelAutoFix=excelRow?(
     (excelMode==='move'&&excelFromDay&&excelToDay)
-      ? {
-          mode:'move' as const,
-          row:excelRow,
-          fromDay:excelFromDay,
-          toDay:excelToDay,
-          title:params.get('excelTitle')??`Строка №${excelRow}`,
-          fromPct:Number(params.get('excelFromPct'))||undefined,
-          afterPct:Number(params.get('excelAfterPct'))||undefined,
-        }
+      ? {mode:'move' as const,row:excelRow,fromDay:excelFromDay,toDay:excelToDay,
+          title:params.get('excelTitle')??`Строка №${excelRow}`,fromPct:Number(params.get('excelFromPct'))||undefined,
+          afterPct:Number(params.get('excelAfterPct'))||undefined}
       : (excelMode==='norm'&&excelFromDay&&excelTargetMin)
-        ? {
-            mode:'norm' as const,
-            row:excelRow,
-            day:excelFromDay,
-            partRows:excelPartRows,
-            currentMin:excelCurrentMin,
-            targetMin:excelTargetMin,
-            title:params.get('excelTitle')??`Строка №${excelRow}`,
-            fromPct:Number(params.get('excelFromPct'))||undefined,
-            afterPct:Number(params.get('excelAfterPct'))||undefined,
-          }
+        ? {mode:'norm' as const,row:excelRow,day:excelFromDay,partRows:excelPartRows,currentMin:excelCurrentMin,
+            targetMin:excelTargetMin,title:params.get('excelTitle')??`Строка №${excelRow}`,
+            fromPct:Number(params.get('excelFromPct'))||undefined,afterPct:Number(params.get('excelAfterPct'))||undefined}
         : null
   ):null;
-  const mayEditWorkbook=hasPermission(profile,'edit_source_workbook');
-  const query=useApiQuery(()=>listed?Promise.resolve(listed):request<Run>(`${base}/${encodeURIComponent(id)}`),
-    [id,listed?.revision,listed?.state],run=>!listed&&pending(run));
-  const run=listed??query.data;
-  if(!run)return <p role="status">{query.error||'Загрузка результата…'}</p>;
+  if(!run){
+    return <section className="space-y-4" aria-label="Документ"><p role="status">{runQuery.error||'Загрузка результата…'}</p>
+      {runQuery.error&&<Button variant="secondary" onClick={()=>onChanged()}>Повторить</Button>}</section>;
+  }
   const m=run.manifest;
+  const tabParam=params.get('tab');
+  const activeTab=(['works','plan','review','excel','history'].includes(tabParam??'')
+    ? tabParam : params.get('excelRow')?'excel':params.has('trainingVersion')?'plan':'works') as 'works'|'plan'|'review'|'excel'|'history';
   const clearExcelParams=(p:URLSearchParams)=>{
-    p.delete('excelRow');
-    p.delete('excelHint');
-    p.delete('excelMode');
-    p.delete('excelFromDay');
-    p.delete('excelToDay');
-    p.delete('excelPartRows');
-    p.delete('excelTargetMin');
-    p.delete('excelCurrentMin');
-    p.delete('excelTitle');
-    p.delete('excelFromPct');
-    p.delete('excelAfterPct');
+    for(const key of ['excelRow','excelHint','excelMode','excelFromDay','excelToDay','excelPartRows',
+      'excelTargetMin','excelCurrentMin','excelTitle','excelFromPct','excelAfterPct'])p.delete(key);
   };
-  const switchTab=(next:'plan'|'excel')=>{
+  const switchTab=(next:string)=>{
     setParams(prev=>{
       const p=new URLSearchParams(prev);
-      if(next==='excel')p.set('tab','excel');
-      else {
-        p.delete('tab');
-        clearExcelParams(p);
-      }
+      if(next==='works')p.delete('tab');else p.set('tab',next);
+      if(next!=='excel')clearExcelParams(p);
       return p;
     });
   };
   const dismissExcelHint=()=>{
+    setParams(prev=>{const p=new URLSearchParams(prev);clearExcelParams(p);return p;});
+  };
+  const openExcelRow=(row:number,sheet?:string)=>{
     setParams(prev=>{
       const p=new URLSearchParams(prev);
+      p.set('tab','excel');
+      clearExcelParams(p);
+      p.set('excelRow',String(row));
+      if(sheet)p.set('sheet',sheet);else p.delete('sheet');
+      return p;
+    });
+  };
+  const backToDocuments=()=>{
+    setParams(prev=>{
+      const p=new URLSearchParams(prev);
+      p.delete('analysis');p.delete('tab');p.delete('trainingVersion');
       clearExcelParams(p);
       return p;
     });
   };
-  const info=<>
-    <h3 className="break-words font-semibold">{run.filename} · версия {run.version}</h3>
-    <p role="status">{m.undone?'Основания отозваны':states[run.state]} {run.error_code} {m.external_requests?`· запросов к GigaChat: ${m.external_requests}`:''}</p>
-    <ImportActions run={run} key={run.revision} onChanged={onChanged}/>
-    {run.batch_pending&&run.state==='partial'&&<p>Привязка строк начнётся после проверки остальных книг пакета.</p>}
-  </>;
-  return <section className="order-first min-w-0 space-y-4">
-    {run.book_id&&!m.undone&&(
-      <div role="tablist" aria-label="Представление графика" className="inline-flex flex-wrap gap-1.5 rounded-xl border border-line/70 bg-surface p-1">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab==='plan'}
-          onClick={()=>switchTab('plan')}
-          className={`rounded-lg px-4 py-2 text-sm font-medium transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${activeTab==='plan'?'bg-accent/15 text-accent border border-accent/40':'text-muted hover:text-ink border border-transparent'}`}
-        >
-          План и смены
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab==='excel'}
-          onClick={()=>switchTab('excel')}
-          className={`rounded-lg px-4 py-2 text-sm font-medium transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${activeTab==='excel'?'bg-accent/15 text-accent border border-accent/40':'text-muted hover:text-ink border border-transparent'}`}
-        >
-          Таблица Excel (исходник)
-        </button>
-      </div>
-    )}
-    {activeTab==='excel'&&run.book_id&&!m.undone?(
-      <AnalysisExcelEditor
-        bookId={run.book_id}
-        version={run.version}
-        initialSheet={excelSheet}
-        focusRow={excelRow}
-        focusHint={excelHint}
-        autoFix={excelAutoFix}
-        onDismissHint={dismissExcelHint}
-        mayEdit={mayEditWorkbook}
+  const reviewCount=m.registry_review??0;
+  const conflicts=m.registry_conflicts??0;
+  const error=errorText(run.error_code);
+  return <section className="min-w-0 space-y-4" aria-label="Документ">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <button type="button" className="text-sm font-medium text-accent underline" onClick={backToDocuments}>← Все документы</button>
+      <span className={`rounded-md px-2.5 py-1 text-xs font-semibold ${stateTone[run.state]??stateTone.queued}`} role="status">
+        {states[run.state]??run.state}
+      </span>
+    </div>
+    <header className="space-y-1">
+      <h3 className="break-words text-xl font-semibold">{run.filename} <span className="text-base font-normal text-muted">· версия {run.version}</span></h3>
+      <p className="text-sm text-muted">
+        {run.training_revision?`План v${run.training_revision} · ${sessionStates[run.training_state??'draft']??sessionStates.draft}`:''}
+        {run.training_revision?' · ':''}{run.created_at?new Date(run.created_at).toLocaleString('ru-RU'):''}
+      </p>
+    </header>
+    {error&&<Callout tone="danger">{error}</Callout>}
+    {m.undone&&<Callout tone="warning">Импорт отменён. Исходная книга и история сохранены.</Callout>}
+    {run.state==='cancelled'&&!m.undone&&<Callout>Анализ остановлен. Сохранённые ранее версии плана остаются доступными.</Callout>}
+    <BackgroundStatus run={run}/>
+    {!pending(run)&&!m.undone&&((m.blocks_total??0)>(m.blocks_finished??0))&&
+      <Callout tone="warning">Проверен не весь документ: обработано блоков {m.blocks_finished??0} из {m.blocks_total??0}. Ниже показаны только фактические результаты; дополните или проверьте исходную таблицу.</Callout>}
+    {!pending(run)&&!m.undone&&((m.registry_conflicts??0)+(m.registry_review??0)+(m.registry_waiting??0))>0&&
+      <Callout tone="warning">Найдено расхождений: {conflicts}. Требуют проверки: {reviewCount}. Ожидают данных: {m.registry_waiting??0}.</Callout>}
+    {!m.undone&&!pending(run)&&(run.state==='failed'||run.state==='cancelled'||m.blocks_total!==m.blocks_finished)&&
+      <RetryAnalysis key={run.revision} run={run} onChanged={onChanged}/>}
+    <div role="tablist" aria-label="Разделы документа" className="flex flex-wrap gap-1.5 rounded-xl border border-line/70 bg-surface p-1">
+      {([['works','Работы'],['plan','График'],['review','Проверка'],['excel','Исходная таблица'],['history','История']] as const).map(([key,label])=>
+        <button key={key} type="button" role="tab" aria-selected={activeTab===key} onClick={()=>switchTab(key)}
+          className={`rounded-lg px-3 py-2 text-sm font-medium transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${activeTab===key?'border border-accent/40 bg-accent/15 text-accent':'border border-transparent text-muted hover:text-ink'}`}>
+          {label}
+        </button>)}
+    </div>
+
+    {activeTab==='works'&&(pending(run)&&!calendarQuery.data
+      ? <p role="status">Читаем локальный результат…</p>
+      : <WorksTab calendar={calendarQuery.data?.calendar??null} notice={calendarQuery.data?.notice} onSwitchTab={switchTab} onOpenRow={openExcelRow}/>)}
+
+    {activeTab==='plan'&&(pending(run)&&!calendarQuery.data
+      ? <p role="status">Читаем график…</p>
+      : <PlanTab calendar={calendarQuery.data?.calendar??null} id={id}/>)}
+
+    {activeTab==='review'&&<div className="space-y-3">
+      <Callout>Здесь собраны значения, связи и противоречия, которые система не приняла автоматически. Подтверждённые сведения уже учтены в объекте и графике.</Callout>
+      <Candidates id={id} waiting={pending(run)}/>
+    </div>}
+
+    {activeTab==='excel'&&(run.book_id?
+      <AnalysisExcelEditor bookId={run.book_id} version={run.version} initialSheet={excelSheet} focusRow={excelRow}
+        focusHint={excelHint} autoFix={excelAutoFix} onDismissHint={dismissExcelHint} mayEdit={mayEditWorkbook}
         onOpenPlan={()=>switchTab('plan')}
         onSynced={(nextAnalysisId,_newVersion,sheet,openPlan)=>{
           setParams(prev=>{
             const p=new URLSearchParams(prev);
-            p.set('mode','documents');
-            p.set('analysis',nextAnalysisId);
-            if(openPlan){
-              p.delete('tab');
-              clearExcelParams(p);
-            } else {
-              p.set('tab','excel');
-              if(sheet)p.set('sheet',sheet);
-            }
+            p.set('mode','documents');p.set('analysis',nextAnalysisId);
+            if(openPlan){p.delete('tab');clearExcelParams(p);}else{p.set('tab','excel');if(sheet)p.set('sheet',sheet);}
             p.delete('trainingVersion');
             return p;
           });
           onChanged();
-        }}
-      />
-    ):<>
-    {!m.undone&&run.state!=='cancelled'&&<BackgroundStatus run={run}/>}
-    {!m.undone&&!pending(run)&&(run.state==='failed'||run.state==='cancelled'||m.blocks_total!==m.blocks_finished)&&
-      <RetryAnalysis key={run.revision} run={run} onChanged={onChanged}/>}
-    <SourceCalendarGate key={String(run.state==='cancelled')} path={`${base}/${encodeURIComponent(id)}`} enabled={!!timezone&&!m.undone&&(run.state!=='cancelled'||!!run.training_revision)&&!['ACCESS_REVOKED','INVALID_SOURCE'].includes(run.error_code??'')}>
-      {info}
-      {m.provider&&<>
-      <p>{m.provider==='gigachat'?'GigaChat':'Локальный анализ'} · обработано блоков: {m.blocks_finished} из {m.blocks_total}{m.mapped?` · распознано ячеек таблицы: ${m.mapped}`:''}</p>
-      <Callout>Найдено значений: {m.candidate_count}. Предложено связей: {m.relation_count??0}.
-        Автоматически привязано строк к оборудованию: {m.linked_rows??0}.</Callout>
-      {!m.undone&&!pending(run)&&<p>Создано систем: {(m.created_systems??0)+(m.school_system_created??0)}.
-        {m.school_operations?` Привязано шаблонов операций ТО: ${m.school_operations} (новых: ${m.school_created_operations??0}). `: ' '}
-        Добавлено оборудования: {m.created_equipment??0}. Дополнено: {m.updated_equipment??0}. Без изменений: {m.unchanged_equipment??0}.</p>}
-      {!m.undone&&!!(m.registry_conflicts||m.registry_review||m.registry_waiting)&&<Callout tone="warning">
-        Противоречий: {m.registry_conflicts??0}. Требуют проверки: {m.registry_review??0}. Ожидают данных: {m.registry_waiting??0}.
-      </Callout>}
-      {m.issues?.includes('EXTERNAL_QUOTA')?<Callout tone="warning">GigaChat ограничил запросы. Выполнен только локальный анализ, данные не передавались. Автоматические изменения не применены.</Callout>:
-        m.issues?.includes('EXTERNAL_UNAVAILABLE')?<Callout tone="warning">GigaChat недоступен. Выполнен только локальный анализ без изменений реестра.</Callout>:
-        m.issues?.some(i=>i!=='SEMANTIC_REVIEW_REQUIRED')&&<Callout tone="warning">Часть данных не удалось обработать. Проверьте источники.</Callout>}
-      {timezone&&!pending(run)&&!m.undone&&<Suspense fallback={<p>Загрузка подготовки…</p>}>
-        <DocumentMonth path={`${base}/${encodeURIComponent(id)}`} timezone={timezone}/>
-      </Suspense>}
-      {!m.undone&&<Candidates id={id} waiting={pending(run)||refreshing}/>}
-      </>}
-    </SourceCalendarGate>
-    </>}
+        }}/> :
+      <p>Исходная книга недоступна для этого документа.</p>)}
+
+    {activeTab==='history'&&<div className="space-y-4">
+      <section className="space-y-2 rounded-2xl border border-line p-4 text-sm">
+        <h3 className="font-semibold">Состояние документа</h3>
+        <p>Обработано блоков: {m.blocks_finished??0} из {m.blocks_total??0}. {m.provider==='gigachat'?'Внешняя проверка GigaChat':'Локальный разбор'}.</p>
+        {m.provider&&<p>Найдено значений: {m.candidate_count??0}. Предложено связей: {m.relation_count??0}. Автоматически привязано строк: {m.linked_rows??0}.</p>}
+        {!!(m.school_operations||m.school_created_operations||m.school_system_created||m.created_systems||m.created_equipment||m.updated_equipment)&&
+          <p>В модель объекта: систем создано — {m.school_system_created??m.created_systems??0}, шаблонов работ привязано — {m.school_operations??0} (новых — {m.school_created_operations??0}), вне графика — {m.school_excluded??0}.</p>}
+        {run.error_code&&<p className="text-muted">Код ошибки: {run.error_code}</p>}
+        <ImportActions run={run} key={run.revision} onChanged={onChanged}/>
+      </section>
+      {timezone&&!pending(run)&&!m.undone&&<details className="rounded-xl border border-line p-3">
+        <summary className="cursor-pointer font-semibold">Дополнительно: расчёт по утверждённым регламентам</summary>
+        <div className="mt-3"><Suspense fallback={<p>Загрузка подготовки…</p>}><DocumentMonth path={`${base}/${encodeURIComponent(id)}`} timezone={timezone}/></Suspense></div>
+      </details>}
+    </div>}
   </section>;
 }
 
-function SourceCalendarGate({path,enabled,children}:{path:string;enabled:boolean;children:React.ReactNode}){
-  return enabled?<SourceCalendar path={path}>{children}</SourceCalendar>:<>{children}</>;
-}
-
-export default function DocumentAnalysis({timezone,school=false}:{timezone?:string;school?:boolean}){
+export default function DocumentAnalysis({timezone}:{timezone?:string;school?:boolean}){
+  const {profile}=useSession();
   const [params,setParams]=useSearchParams();
   const selected=params.get('analysis')??'';
   const [offset,setOffset]=useState(0);
+  const [uploadOpen,setUploadOpen]=useState(!selected);
   const [files,setFiles]=useState<File[]>([]);
+  const [fingerprints,setFingerprints]=useState<{files:File[];values:string[]|null}>();
   const [external,setExternal]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -399,21 +498,43 @@ export default function DocumentAnalysis({timezone,school=false}:{timezone?:stri
   const key=useRef('');
   const mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
-  const overview=!selected&&offset===0;
-  const runs=useApiQuery(()=>request<Page<Run>&{overview?:Overview;external_available?:boolean}>(`${base}?offset=${offset}${overview?'&overview=true':''}`),[offset,refresh,overview],
-    page=>page.items.some(pending));
-  const externalBlocked=runs.data?.external_available===false;
+  useEffect(()=>{setUploadOpen(!selected);},[selected]);
+  const runs=useApiQuery(()=>request<Page<Run>&{external_available:boolean;external_release_sha256:string[]}>(`${base}?offset=${offset}`),
+    [profile?.siteId,offset,refresh,selected!==''?0:1],page=>page.items.some(pending));
+  const releases=runs.data?.external_release_sha256??[];
+  const checked=fingerprints?.files===files?fingerprints.values:undefined;
+  const canSend=!!runs.data?.external_available&&!!checked?.length&&checked.every(checksum=>releases.includes(checksum));
+  useEffect(()=>{
+    if(!files.length)return;
+    let active=true;
+    Promise.all(files.map(async file=>{
+      const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+      return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+    })).then(values=>{if(active)setFingerprints({files,values});},
+      ()=>{if(active)setFingerprints({files,values:null});});
+    return ()=>{active=false;};
+  },[files]);
   function choose(list:FileList|null){
     if(busy)return;
     const next=Array.from(list??[]);
     key.current='';setExternal(false);
     const invalid=next.length>10||next.some(f=>!f.name.toLowerCase().endsWith('.xlsx')||f.size>5*1024*1024)
       ||next.reduce((size,f)=>size+f.size,0)>20*1024*1024;
-    setError(invalid?'Выберите до 10 XLSX, по 5 МиБ на книгу и до 20 МиБ на пакет.':'');
+    setError(invalid?'Выберите до 10 файлов .xlsx, до 5 МБ каждый и до 20 МБ всего.': '');
     setFiles(invalid?[]:next);
   }
+  function selectAnalysis(analysisId:string){
+    setParams(previous=>{
+      const next=new URLSearchParams(previous);
+      next.set('analysis',analysisId);
+      next.delete('tab');next.delete('trainingVersion');
+      for(const k of ['sheet','excelRow','excelHint','excelMode','excelFromDay','excelToDay','excelPartRows','excelTargetMin','excelCurrentMin','excelTitle','excelFromPct','excelAfterPct'])next.delete(k);
+      return next;
+    });
+    setUploadOpen(false);setFiles([]);setError('');
+  }
   async function upload(){
-    if(!files.length||busy)return;
+    if(!files.length||busy||(external&&!canSend))return;
     setBusy(true);setError('');
     try{
       const data=new FormData();
@@ -423,59 +544,89 @@ export default function DocumentAnalysis({timezone,school=false}:{timezone?:stri
       files.forEach(file=>data.append('file',file));
       const result=await request<{items:{analysis_id:string}[]}>(base,{method:'POST',body:data});
       if(!mounted.current)return;
-      setParams({mode:'documents',analysis:result.items[0].analysis_id});
-      setRefresh(n=>n+1);setOffset(0);key.current='';setFiles([]);setExternal(false);
+      selectAnalysis(result.items[0].analysis_id);
+      setRefresh(n=>n+1);setOffset(0);key.current='';setExternal(false);
     }catch(e){setError(message(e));}finally{setBusy(false);}
   }
-  return <div className="space-y-5">
-    {(!selected||!school)&&<div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-lg font-semibold">{selected?'План из Excel':'Данные объекта'}</h2>
-      {selected&&<label className="cursor-pointer rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-accent transition duration-300 hover:border-line-strong focus-within:outline">
-        + Загрузить Excel<input aria-label="Выбрать файлы XLSX" type="file" className="sr-only" accept=".xlsx" multiple disabled={busy}
-          onChange={e=>{choose(e.target.files);e.target.value='';}}/></label>}
-    </div>}
-    {selected&&school&&<div className="flex justify-end">
-      <label className="cursor-pointer rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-accent transition duration-300 hover:border-line-strong focus-within:outline">
-        + Загрузить другой Excel<input aria-label="Выбрать файлы XLSX" type="file" className="sr-only" accept=".xlsx" multiple disabled={busy}
-          onChange={e=>{choose(e.target.files);e.target.value='';}}/></label>
-    </div>}
-    {!school&&runs.data?.overview&&<dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
-      {(Object.keys(metrics) as (keyof Overview)[]).map(k=><div key={k} className="rounded-xl border border-line p-3">
-        <dt className="text-xs text-muted">{metrics[k]}</dt><dd className="mt-1 text-xl font-semibold">{runs.data?.overview?.[k]}</dd>
-      </div>)}
-    </dl>}
-    {(!selected||files.length>0||error)&&<div className="space-y-4 rounded-2xl border border-dashed border-line-strong bg-white/[0.02] p-5 sm:p-7" onDragOver={e=>e.preventDefault()}
-      onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files);}}>
-      <div><h3 className="text-lg font-semibold">Загрузите график или реестр Excel</h3>
-        <p className="mt-1 text-sm text-muted">До 10 файлов XLSX по 5 МиБ. Таблицы, комплексы и даты распознаются автоматически.</p></div>
-      {!selected&&<label className="inline-flex cursor-pointer rounded-lg border border-accent px-4 py-2 text-sm font-semibold text-accent focus-within:outline">
-        Выбрать файлы XLSX<input type="file" className="sr-only" accept=".xlsx" multiple disabled={busy}
-          onChange={e=>{choose(e.target.files);e.target.value='';}}/></label>}
-      {files.map((f,i)=><p className="break-words text-sm font-medium" key={i}>{f.name} · {Math.ceil(f.size/1024)} КиБ</p>)}
-      <label className={`block text-sm ${externalBlocked?'text-muted opacity-75':''}`}><input type="checkbox" checked={!externalBlocked&&external} disabled={busy||!files.length||externalBlocked}
-        onChange={e=>{key.current='';setExternal(e.target.checked);}}/> Разрешаю передать одобренные технические ячейки в GigaChat (запросы могут быть платными)</label>
-      {externalBlocked&&<p className="text-xs text-accent">Включён автономный локальный режим без передачи данных во внешний ИИ.</p>}
-      <Button disabled={busy||!files.length} onClick={()=>void upload()}>{busy?'Загрузка…':'Начать анализ'}</Button>
-      {selected&&<Button variant="ghost" disabled={busy} onClick={()=>choose(null)}>Отмена</Button>}
-      {error&&<p role="alert">{error}</p>}
-    </div>}
-    <div className="grid min-w-0 grid-cols-1 gap-5">
-      {(!school||runs.error||!!runs.data?.total)&&<section className="min-w-0 space-y-2">
-        <h3 className="font-semibold">{school?'Документы объекта':'История анализа'}</h3>
-        {runs.error&&<p role="alert">{runs.error}</p>}
-        {runs.data?.total===0&&<p>Пока нет документов.</p>}
-        <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">{runs.data?.items.map(r=><Link key={r.analysis_id} to={`?mode=documents&analysis=${r.analysis_id}`}
-          aria-current={selected===r.analysis_id?'page':undefined}
-          className="block min-w-0 break-words rounded-lg border border-line p-3 text-sm aria-current:text-accent">
-          {selected===r.analysis_id&&<span className="block text-sm font-semibold">Открыто</span>}
-          {r.filename} · v{r.version}<span className="mt-1 block text-xs text-muted">{r.manifest.undone?'Импорт отменён':
-            r.training_revision?`План v${r.training_revision} · ${r.training_state==='released'?'Наряды сформированы':r.training_state==='approved'?'Согласован':'Черновик'}`:states[r.state]}
-            {' · '}{r.created_at?new Date(r.created_at).toLocaleString('ru-RU'):r.analysis_id.slice(0,8)}</span>
-        </Link>)}</div>
-        <Pager offset={offset} total={runs.data?.total??0} size={25} onChange={setOffset}/>
-      </section>}
-      {selected&&<AnalysisResult key={`${selected}:${refresh}`} id={selected} timezone={timezone} onChanged={()=>setRefresh(n=>n+1)}
-        refreshing={runs.data?.items.some(pending)??false} listed={runs.data?.items.find(r=>r.analysis_id===selected)}/>}
+  const uploadForm=(uploadOpen||!selected)&&<section className="space-y-4 rounded-2xl border border-dashed border-line-strong bg-white/[0.02] p-5 sm:p-7"
+    onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files);}}>
+    <div className="space-y-1">
+      <h3 className="text-base font-semibold">Загрузите книги Excel</h3>
+      <p className="text-sm text-muted">Объект: <strong>{profile?.siteName}</strong></p>
+      <p className="text-sm text-muted">Одна или несколько книг .xlsx. Система сохранит оригинал, покажет работы и подготовит график по известным сведениям.</p>
+      <p className="text-xs text-muted">До 10 файлов, до 5 МБ каждый, до 20 МБ всего.</p>
     </div>
+    <div className="flex flex-wrap items-center gap-2">
+      <label className="inline-flex cursor-pointer rounded-lg border border-accent px-3 py-2 text-sm font-semibold text-accent focus-within:outline">
+        Выбрать файлы Excel<input aria-label="Выбрать файлы Excel" type="file" className="sr-only" accept=".xlsx" multiple disabled={busy}
+          onChange={e=>{choose(e.target.files);e.target.value='';}}/></label>
+      <span className="text-xs text-muted">или перетащите файлы сюда</span>
+    </div>
+    {files.length>0&&<ul className="space-y-1">{files.map((file,i)=><li key={`${file.name}:${file.size}:${i}`} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <span className="break-words font-medium">{file.name} · {Math.ceil(file.size/1024)} КиБ</span>
+      {checked&&runs.data&&<span className="text-xs text-muted">
+        {releases.includes(checked[i])?'Допуск GigaChat есть':'Нет допуска GigaChat для этой версии на объекте'}
+      </span>}
+      <Button size="sm" variant="ghost" disabled={busy} onClick={()=>{const next=files.filter((_,at)=>at!==i);setFiles(next);setExternal(false);key.current='';if(!next.length)setError('');}}>Убрать</Button>
+    </li>)}</ul>}
+    <details className="rounded-xl border border-line p-3 text-sm">
+      <summary className="cursor-pointer font-medium">Как обработать документ</summary>
+      <div className="mt-3 space-y-2">
+        <label className="flex items-start gap-2"><input type="radio" name="document-processing" checked={!external} disabled={busy}
+          onChange={()=>{key.current='';setExternal(false);}}/><span>Локально, без передачи данных во внешний ИИ. Доступны уже сейчас распознанные работы и поля.</span></label>
+        <label className={`flex items-start gap-2 ${canSend?'':'opacity-60'}`}><input type="radio" name="document-processing" checked={external}
+          disabled={busy||!canSend} onChange={()=>{key.current='';setExternal(true);}}/>
+          <span>С помощью GigaChat: смысловая проверка заголовков и связей. Запросы могут быть платными; передаются только разрешённые технические ячейки.</span></label>
+        {!canSend&&<p className="text-xs text-muted">
+          {!files.length?'Выберите файлы, чтобы проверить допуск GigaChat.':
+            checked===undefined&&!runs.error?'Проверяем допуск выбранных файлов.':
+            'Для отправки в GigaChat нужен допуск каждой версии на этом объекте и настроенное подключение. Локальный анализ доступен.'}
+        </p>}
+      </div>
+    </details>
+    {error&&<p role="alert" className="text-sm text-rose-200">{error}</p>}
+    <div className="flex flex-wrap gap-2">
+      <Button disabled={busy||!files.length||(external&&!canSend)} onClick={()=>void upload()}>{busy?'Загрузка…':files.length>1?`Загрузить и проверить · ${files.length}`:'Загрузить и проверить'}</Button>
+      {selected&&<Button variant="ghost" disabled={busy} onClick={()=>{setUploadOpen(false);setFiles([]);setError('');}}>Отмена</Button>}
+    </div>
+  </section>;
+
+  const library=!selected&&<section className="space-y-3" aria-label="Документы объекта">
+    <div className="flex flex-wrap items-end justify-between gap-2">
+      <h3 className="font-semibold">Загруженные документы</h3>
+      {!!runs.data?.total&&<span className="text-xs text-muted">Всего: {runs.data.total}</span>}
+    </div>
+    {runs.status==='loading'&&<p role="status">Загрузка документов…</p>}
+    {runs.error&&<p role="alert" className="text-sm text-rose-200">{runs.error}</p>}
+    {runs.data?.total===0&&<p className="text-sm text-muted">Документов пока нет. Загрузите первую книгу Excel.</p>}
+    <div className="grid gap-2 md:grid-cols-2">
+      {runs.data?.items.map(item=><article key={item.analysis_id} className="min-w-0 rounded-xl border border-line p-3">
+        <button type="button" onClick={()=>selectAnalysis(item.analysis_id)} className="block w-full min-w-0 break-words text-left text-sm hover:text-accent">
+          <span className="font-semibold">{item.filename}</span>
+          <span className="mt-1 block text-xs text-muted">{states[item.state]??item.state}
+            {item.training_revision?` · План v${item.training_revision}: ${sessionStates[item.training_state??'draft']??sessionStates.draft}`:''}
+            {item.created_at?` · ${new Date(item.created_at).toLocaleString('ru-RU')}`:''}</span>
+        </button>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" onClick={()=>selectAnalysis(item.analysis_id)}>{item.training_revision?'Открыть план и документ':'Открыть результат'}</Button>
+        </div>
+      </article>)}
+    </div>
+    <Pager offset={offset} total={runs.data?.total??0} size={25} onChange={setOffset}/>
+  </section>;
+
+  return <div className="space-y-5">
+    {!selected&&<div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="space-y-1">
+        <h2 className="text-lg font-semibold">Документы объекта</h2>
+        <p className="text-sm text-muted">Загрузите Excel один раз: система сохранит оригинал, покажет работы, неполные строки и подготовит график по известным данным.</p>
+      </div>
+      {!uploadOpen&&<Button variant="secondary" onClick={()=>setUploadOpen(true)}>+ Загрузить документы</Button>}
+    </div>}
+    {selected&&<div className="flex flex-wrap justify-end">
+      {!uploadOpen&&<Button variant="secondary" onClick={()=>setUploadOpen(true)}>+ Загрузить документы</Button>}
+    </div>}
+    {uploadForm}
+    {selected?<AnalysisResult key={`${selected}:${refresh}`} id={selected} timezone={timezone} onChanged={()=>setRefresh(n=>n+1)}/>:library}
   </div>;
 }

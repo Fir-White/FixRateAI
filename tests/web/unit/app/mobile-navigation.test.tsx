@@ -27,9 +27,9 @@ const moduleLoad = { timeout: 8000 };
 describe("phone workspace navigation", () => {
   it.each([
     ["executor", "/executor", ["/executor", "/executor/tasks", "/calendar"], ["/equipment", "/executor/reports", "/my-shifts", "/assistant", "/profile"]],
-    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/planning", "/tasks", "/quality"], ["/procurement", "/equipment", "/settings/workforce", "/reports", "/assistant", "/profile"]],
+    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/planning", "/equipment"], ["/tasks", "/quality", "/procurement", "/calendar", "/settings/workforce", "/reports", "/assistant", "/profile"]],
     ["engineer", "/engineer", ["/engineer", "/tasks", "/quality", "/calendar"], ["/planning", "/equipment", "/reports", "/assistant", "/profile"]],
-    ["director", "/director", ["/director", "/procurement", "/statistics", "/calendar"], ["/tasks", "/equipment", "/comparisons", "/assistant", "/profile"]],
+    ["director", "/director", ["/director", "/procurement", "/tasks", "/calendar"], ["/equipment", "/statistics", "/comparisons", "/assistant", "/profile"]],
     ["dispatcher", "/dispatcher", ["/dispatcher", "/tasks", "/calendar"], ["/equipment", "/settings/workforce", "/assistant", "/profile"]],
     ["admin", "/admin", ["/admin", "/equipment", "/settings/workforce"], ["/settings/equipment", "/planning", "/assistant", "/profile"]],
   ] as const)("%s has its own shortcuts and reaches the rest from More", async (role, path, shortcuts, overflow) => {
@@ -92,11 +92,12 @@ describe("phone workspace navigation", () => {
   it("keeps desktop navigation on a wide display", async () => {
     workspace("chief_engineer", "/chief-engineer", 1440);
     const nav = await screen.findByRole("navigation", { name: "Основная навигация" });
-    expect(within(nav).getByRole("link", { name: "Приёмка работ" })).toHaveAttribute("href", "/quality");
+    expect(within(nav).getByRole("link", { name: "Планирование" })).toHaveAttribute("href", "/planning");
+    expect(within(nav).getByRole("link", { name: "Объект" })).toHaveAttribute("href", "/equipment");
     expect(screen.queryByRole("navigation", { name: "Быстрые разделы" })).not.toBeInTheDocument();
     fireEvent.click(within(nav).getByRole("link", { name: "Ещё" }));
     const more = await screen.findByRole("navigation", { name: "Разделы FixRate" });
-    expect(within(more).getByRole("link", { name: /^Оборудование/ })).toHaveAttribute("href", "/equipment");
+    expect(within(more).getByRole("link", { name: "Приёмка работ" })).toHaveAttribute("href", "/quality");
     expect(within(more).getByRole("link", { name: /^Команда и смены/ })).toHaveAttribute("href", "/settings/workforce");
   });
 
@@ -108,7 +109,7 @@ describe("phone workspace navigation", () => {
     const search = await screen.findByRole("dialog", {name: "Поиск по рабочему пространству"});
     const input = within(search).getByRole("textbox", {name: "Найти раздел"});
     fireEvent.change(input, {target: {value: "календарь"}});
-    expect(within(search).getByRole("link", {name: "Действующий календарь"})).toHaveAttribute("href", "/calendar");
+    expect(within(search).getByRole("link", {name: "Календарь"})).toHaveAttribute("href", "/calendar");
     fireEvent.change(input, {target: {value: "настройка обслуживания"}});
     expect(within(search).getByRole("link", {name: "Настройка обслуживания"})).toHaveAttribute("href", "/settings/equipment");
   });

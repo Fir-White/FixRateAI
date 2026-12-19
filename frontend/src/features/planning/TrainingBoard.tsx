@@ -2,6 +2,7 @@ import {useRef,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
 import {request} from '@/shared/api/request';
 import {useApiQuery} from '@/shared/lib/useApiQuery';
+import {useSession} from '@/shared/session/SessionContext';
 import {Button,buttonClassName} from '@/shared/ui/Button';
 import type {Calendar} from './SourceCalendar';
 import {PlanLoadChart} from './PlanLoadChart';
@@ -29,6 +30,7 @@ const field='min-w-0 rounded-lg border border-line bg-canvas-soft px-3 py-2 text
 const panel='min-w-0 rounded-2xl border border-line/70 bg-surface p-5';
 
 export function TrainingBoard({source,path,works,onScenarioChanged}:{source:Calendar;path:string;works?:React.ReactNode;onScenarioChanged?:()=>void}){
+  const {profile}=useSession();
   const [params,setParams]=useSearchParams();
   const rev=Number(params.get('trainingVersion'))||0;
   const [refresh,reload]=useState(0);
@@ -38,11 +40,11 @@ export function TrainingBoard({source,path,works,onScenarioChanged}:{source:Cale
   if(!plan)return <div role="status">{query.error||'Открываем план…'}{query.error&&<Button onClick={()=>{
     const next=new URLSearchParams(params);next.delete('trainingVersion');setParams(next);reload(n=>n+1);
   }}>Последняя версия</Button>}</div>;
-  return <>{!plan.revision?works:null}<Board key={`${path}:${rev}:${plan.revision}`} source={source} path={path} plan={plan} selected={selected} select={select} reload={()=>reload(n=>n+1)} onScenarioChanged={onScenarioChanged}/>
+  return <>{!plan.revision?works:null}<Board key={`${path}:${rev}:${plan.revision}`} source={source} path={path} plan={plan} selected={selected} select={select} reload={()=>reload(n=>n+1)} onScenarioChanged={onScenarioChanged} trainingSite={!!profile?.trainingSite}/>
     {!!plan.revision&&<details><summary className="cursor-pointer">Состав работ · вне графика: {source.excluded.length}</summary>{works}</details>}</>;
 }
 
-function Board({source,path,plan,reload,selected,select,onScenarioChanged}:{source:Calendar;path:string;plan:Plan;reload:()=>void;selected:number;select:(n:number)=>void;onScenarioChanged?:()=>void}){
+function Board({source,path,plan,reload,selected,select,onScenarioChanged,trainingSite}:{source:Calendar;path:string;plan:Plan;reload:()=>void;selected:number;select:(n:number)=>void;onScenarioChanged?:()=>void;trainingSite:boolean}){
   const [params,setParams]=useSearchParams();
   const [editor,edit]=useState<{job:Job;day:number;time:string}|null>(null);
   const [confirm,ask]=useState<Action|null>(null);
@@ -124,11 +126,11 @@ function Board({source,path,plan,reload,selected,select,onScenarioChanged}:{sour
   const freeFundHours=Math.max(0,(source.days.length*source.capacity-total)/60);
   const next=plan.state==='empty'?'calculate':draft?'approve':plan.state==='approved'?'release':plan.roster_key?'assign':'revise';
   const button:Record<Action,string>={calculate:'Сформировать план ТО',configure:'Применить параметры',approve:'Согласовать план',release:'Сформировать наряды',revise:'Новый черновик',assign:'Выдать задания исполнителям',move:'',rebalance_move:'',unlock:''};
-  const message:Record<Action,string>={calculate:'CP-SAT перераспределит работы в исходных окнах. Ручные закрепления сохранятся.',
+  const message:Record<Action,string>={calculate:'Работы будут распределены по сменам в пределах исходных окон и доступного фонда. Ручные закрепления сохранятся.',
     configure:'',
     approve:'Согласовать расчёт, разделение комплекса по точкам и границы дня и ночи? Для правок понадобится новый черновик.',
     release:`Сформировать ${plan.jobs.length} нарядов по плану? Им будут присвоены номера без отправки исполнителям.`,
-    assign:`Выдать ${plan.jobs.length} заданий трём исполнителям объекта? Задания сразу появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
+    assign:`Выдать ${plan.jobs.length} заданий исполнителям объекта? Задания сразу появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
     revise:'Сохранить новый черновик на основе этой версии? Предыдущая версия останется в истории.',
     move:'',rebalance_move:'',unlock:''};
   const error=failure&&<div role="alert" className="text-sm text-rose-300">{failure} <Button size="sm" variant="ghost"
@@ -137,8 +139,8 @@ function Board({source,path,plan,reload,selected,select,onScenarioChanged}:{sour
     <header className="flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0 space-y-1.5">
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="rounded-md bg-accent/12 px-2 py-0.5 font-medium text-accent">Тестовый контур</span>
-          {source.scenario?.unconfirmed&&<span className="rounded-md bg-amber-400/10 px-2 py-0.5 font-medium text-amber-200">Сценарные допущения</span>}
+          <span className="rounded-md bg-accent/12 px-2 py-0.5 font-medium text-accent">{trainingSite?'Учебный объект':'Предварительный план по Excel'}</span>
+          {source.scenario?.unconfirmed&&<span className="rounded-md bg-amber-400/10 px-2 py-0.5 font-medium text-amber-200">Условия требуют подтверждения</span>}
           <span role="status" className="font-medium text-ink-soft">
             {plan.action==='assign'?'Задания выданы исполнителям':labels[plan.state]}{plan.revision>0&&` · v${plan.revision}`}
           </span>
@@ -230,7 +232,7 @@ function Board({source,path,plan,reload,selected,select,onScenarioChanged}:{sour
         </details>}
       </div>
     </div>
-    {!plan.revision&&<p className="text-xs text-muted">Нажмите «Сформировать план ТО», чтобы распределить работы по сменам и сотрудникам (дневной обход 08–20, ночной 20–08).</p>}
+    {!plan.revision&&<p className="text-xs text-muted">Исходные работы, окна и смены взяты из книги. Нажмите «Сформировать план ТО», чтобы распределить их по сменам и исполнителям внутри допустимых окон без превышения фонда.</p>}
     {!historical&&!plan.replaced&&!plan.stopped&&(
       <PlanRecommendations
         source={source}

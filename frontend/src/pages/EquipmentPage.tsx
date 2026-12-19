@@ -1,5 +1,6 @@
 import { readQueries } from "@/shared/api/readQueries";
 import { lazy, Suspense, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { isShortString, useWorkspaceState } from "@/shared/lib/workspaceState";
 import { Link } from "react-router-dom";
 import { useApiQuery } from "@/shared/lib/useApiQuery";
@@ -20,27 +21,36 @@ const ObjectWorks=lazy(()=>import('@/features/planning/ObjectWorks'));
 
 export function EquipmentPage() {
   const { profile } = useSession();
-  if(!DEMO_MODE&&profile?.role==='chief_engineer')return <SchoolObjectPage siteName={profile.siteName} siteId={profile.siteId}/>;
+  if(!DEMO_MODE&&profile?.role==='chief_engineer')return <ObjectWorkspace siteName={profile.siteName} siteId={profile.siteId}/>;
   return !DEMO_MODE && profile?.role !== 'executor' ? <EquipmentRegistry/> : <LegacyEquipmentPage/>;
 }
 
-function SchoolObjectPage({siteName,siteId}:{siteName:string;siteId?:string}) {
+function ObjectWorkspace({siteName,siteId}:{siteName:string;siteId?:string}) {
   const registryQuery=useApiQuery(readQueries.registry.load,[siteId],undefined,readQueries.registry.key);
   const equipmentCount=registryQuery.data?.registry.items.length??0;
+  const [params,setParams]=useSearchParams();
   const [chosenTab,setChosenTab]=useState<'equipment'|'works'|null>(null);
-  const activeTab=chosenTab??(equipmentCount>0?'equipment':'works');
+  const section=params.get('section');
+  const activeTab=section==='equipment'||section==='works'?section:chosenTab??(equipmentCount>0?'equipment':'works');
+  function selectTab(tab:'equipment'|'works'){
+    setChosenTab(tab);
+    setParams(previous=>{const next=new URLSearchParams(previous);next.set('section',tab);return next;});
+  }
   return <div className="space-y-5">
-    <PageHeader title={siteName} actions={<Link className={buttonClassName('secondary')} to="/planning?mode=documents">Загрузить документы</Link>}/>
+    <PageHeader title={siteName} actions={<Link className={buttonClassName('primary')} to="/planning?mode=documents">Загрузить документы</Link>}/>
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
       <div className="flex flex-wrap gap-2" role="tablist" aria-label="Представление объекта">
-        <button type="button" role="tab" aria-selected={activeTab==='equipment'} onClick={()=>setChosenTab('equipment')}
+        <button type="button" role="tab" aria-selected={activeTab==='equipment'} onClick={()=>selectTab('equipment')}
           className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition ${activeTab==='equipment'?'bg-accent text-accent-ink':'bg-surface text-ink-soft hover:bg-surface-raised'}`}>
           Оборудование {registryQuery.status==='success'?`(${equipmentCount})`:''}
         </button>
-        <button type="button" role="tab" aria-selected={activeTab==='works'} onClick={()=>setChosenTab('works')}
+        <button type="button" role="tab" aria-selected={activeTab==='works'} onClick={()=>selectTab('works')}
           className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition ${activeTab==='works'?'bg-accent text-accent-ink':'bg-surface text-ink-soft hover:bg-surface-raised'}`}>
           Работы из графика
         </button>
+        <Link role="tab" to="/planning?mode=documents" className="rounded-lg bg-surface px-3.5 py-2 text-sm font-semibold text-ink-soft transition hover:bg-surface-raised">
+          Документы объекта
+        </Link>
       </div>
       <nav aria-label="Разделы объекта" className="flex flex-wrap gap-4 text-sm text-accent">
         <Link className="hover:underline" to="/settings/workforce">Сотрудники и смены</Link>

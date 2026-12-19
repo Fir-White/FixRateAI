@@ -7,7 +7,8 @@ import { todayAt } from "@/shared/lib/format";
 import { canOpenSection, hasPermission } from "@/shared/lib/roles";
 import { useSession } from "@/shared/session/SessionContext";
 import { ErrorState, LoadingState } from "@/shared/ui/States";
-import { Button } from "@/shared/ui/Button";
+import { Button, buttonClassName } from "@/shared/ui/Button";
+import { Link } from "react-router-dom";
 import { DEMO_DATE, isOpenTask, isTaskOverdue, isUnassigned, taskWorkDate } from "@/shared/lib/operations";
 import type { MaintenanceTask, Role } from "@/shared/types/domain";
 import { DailyActions } from '@/features/navigation/DailyActions';
@@ -27,7 +28,8 @@ function taskSignals(role: Role | undefined, tasks: MaintenanceTask[], planned: 
       return [{label:"ТО по графику",value:planned,to:calendarPath}, late];
     case "chief_engineer": {
       const equipment = new Set(tasks.filter(task => task.equipmentId && isTaskOverdue(task)).map(task => task.equipmentId));
-      return [late, {label:"Единиц с просрочкой",value:equipment.size,tone:"warning"}, unassigned];
+      return [late, {label:"Единиц с просрочкой",value:equipment.size,tone:"warning"}, unassigned,
+        {label:"К приёмке",value:tasks.filter(task => task.state==="submitted").length,to:"/quality",tone:"warning"}];
     }
     case "engineer":
       return [
@@ -69,15 +71,22 @@ export function DispatcherPage() {
   if (typeof planCount==="number") signals.unshift({label:"Планы закупок",value:planCount,to:"/procurement"});
   if (workforce.data?.applications) signals.push({label:"Заявки на доступ",value:workforce.data.applications.length,to:"/settings/workforce?view=access",tone:"warning"});
   if (workforce.data?.staff) signals.push({label:"Активные сотрудники",value:workforce.data.staff.filter(person=>person.is_active).length,to:"/settings/workforce"});
-  if(!DEMO_MODE&&role==='chief_engineer')return <div className="fr-overview space-y-6">
-    <WorkdayHeading title="Рабочий день" description={profile?.siteName} label="Работы объекта" signals={tasks.length?signals:[]}/>
-    <SavedTrainingPlans home/>
-    <WorkdayAssistant/>
-    {query.status==='loading'?<LoadingState/>:query.status==='error'?<ErrorState description={query.error}/>:tasks.length>0&&<>
+  if(role==='chief_engineer')return <div className="fr-overview space-y-6">
+    <WorkdayHeading title="Рабочий день" description={profile?.siteName} label="Показатели рабочего дня" signals={tasks.length?signals.filter(signal=>signal.value>0):[]}/>
+    {!DEMO_MODE&&<SavedTrainingPlans home/>}
+    <div className="flex flex-wrap gap-2">
+      {canTasks&&<Link to="/tasks" className={buttonClassName('secondary')}>Наряды и назначения</Link>}
+      {canOpenSection(role,'quality')&&<Link to="/quality" className={buttonClassName('secondary')}>Приёмка работ</Link>}
+    </div>
+    {query.status==='loading'&&<LoadingState/>}
+    {query.status==='error'&&<ErrorState description={query.error} action={<Button variant="secondary" onClick={()=>setTaskAttempt(attempt=>attempt+1)}>Повторить</Button>}/>}
+    {query.status==='success'&&(tasks.length>0?<>
       <AssignedByExecutors tasks={tasks} timezone={timezone}/>
       <ChiefWorkdayTimeline query={query} today={today} timezone={timezone} canCalendar={canCalendar}
         onRetry={()=>setTaskAttempt(attempt=>attempt+1)}/>
-    </>}
+    </>:<p className="text-sm text-muted">Назначенных заданий пока нет. После выпуска и выдачи графика работы появятся у исполнителей.</p>)}
+    <DailyActions/>
+    <WorkdayAssistant/>
   </div>;
   return <div className="fr-overview space-y-6">
     <WorkdayHeading title={title} description={profile?.siteName} label="Показатели рабочего дня" signals={signals}/>

@@ -34,7 +34,7 @@ const routes = [
   ["/statistics", "Статистика объекта"],
   ["/profile", "Мой профиль"],
   ["/director", "Обзор объекта"],
-  ["/chief-engineer", "С чего начнём рабочий день?"],
+  ["/chief-engineer", "Рабочий день"],
   ["/engineer", "Рабочий день инженера"],
   ["/admin", "Рабочее пространство"],
   ["/dispatcher", "Рабочий день диспетчера"],
@@ -54,7 +54,7 @@ const routes = [
 ];
 
 const overviewHeading: Partial<Record<Role,string>> = {
-  director: "Обзор объекта", chief_engineer: "С чего начнём рабочий день?",
+  director: "Обзор объекта", chief_engineer: "Рабочий день",
   engineer: "Рабочий день инженера", admin: "Рабочее пространство",
 };
 
@@ -89,8 +89,8 @@ describe("role access and links on every screen", () => {
 
 
 const businessMenus: [Role, string[]][] = [
-  ["director", ["/director","/procurement","/statistics","/calendar"]],
-  ["chief_engineer", ["/chief-engineer","/planning","/tasks","/quality"]],
+  ["director", ["/director","/procurement","/tasks","/calendar"]],
+  ["chief_engineer", ["/chief-engineer","/planning","/equipment"]],
   ["engineer", ["/engineer","/tasks","/quality","/calendar"]],
   ["dispatcher", ["/dispatcher","/tasks","/calendar"]],
   ["admin", ["/admin","/equipment","/settings/workforce"]],

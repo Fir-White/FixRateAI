@@ -110,11 +110,11 @@ def _work_list(visible,checksum):
                     month=None,capacity=None,reserve=None,minutes=None,count=0,overload=0)
 
 
-def _day_band_length(sheet, day_row, offset):
+def _day_band_length(sheet, day_row, offset, minimum=28):
     count = 0
     while count < 32 and _literal(sheet, f"{_column(offset + count + 1)}{day_row}") == str(count + 1):
         count += 1
-    if 28 <= count <= 31 and _literal(sheet, f"{_column(offset + count + 1)}{day_row}") != str(count + 1):
+    if minimum <= count <= 31 and _literal(sheet, f"{_column(offset + count + 1)}{day_row}") != str(count + 1):
         return count
     return 0
 
@@ -141,45 +141,148 @@ def _flat_grids(visible):
             yield name,sheet,(cols,row,first-1,minutes)
 
 
+_COLUMN_ROLES = {
+    "№": "A", "№ п/п": "A", "пункт": "A", "код": "A",
+    "работа": "B", "работы": "B", "операция": "B", "наименование": "B",
+    "наименование операции": "B", "наименование работ": "B", "наименование то": "B",
+    "вид то": "C", "тип то": "C", "вид обслуживания": "C", "вид работ": "C",
+    "периодичность": "D", "частота": "D",
+    "время на опер. ч": "E", "время на операцию, ч": "E", "время, ч": "E", "время ч": "E",
+    "длительность, ч": "E", "трудозатраты, ч": "E", "норма времени, ч": "E",
+    "время, мин": "E", "длительность, мин": "E", "трудозатраты, мин": "E",
+    "норма времени, мин": "E", "время на операцию, мин": "E",
+    "нормо-часы": "E", "нормо часы": "E", "норма-часы": "E", "нормо-час": "E",
+}
+_KIND_MARK = re.compile(r"^TO([0-9]{1,2}|[A-ZА-ЯЁ]{1,3})?$")
+_FREQUENCY_MARK = re.compile(r"\d+\s*/\s*[A-Za-zА-Яа-яЁё]+")
+_DECIMAL = re.compile(r"^\d{1,4}([.,]\d{1,6})?$")
+
+
+def _label(value):
+    return " ".join((value or "").replace("ё", "е").replace("Ё", "Е").casefold().split())
+
+
+def _find_day_band(sheet):
+    for row in range(1, 21):
+        for start_col in range(5, 30):
+            length = _day_band_length(sheet, row, start_col - 1, minimum=8)
+            if length:
+                return row, start_col - 1
+    return None
+
+
+def _column_values(sheet, col, first_row, last_row):
+    return [
+        (row, _literal(sheet, f"{col}{row}"))
+        for row in range(first_row, min(last_row, first_row + 250) + 1)
+        if _literal(sheet, f"{col}{row}") != ""
+    ]
+
+
+def _infer_flexible_columns(sheet, day_row, offset, matched):
+    """Infer semantic columns only when headers are absent or split across rows.
+
+    The result keeps source values; ambiguous marks remain reviewable instead of
+    being treated as facts. Never guess rows outside the explicit day band.
+    """
+    cols = {role: col for role, col, _ in matched.values()}
+    last_row = max((_coord(k)[1] for k, c in sheet.cells.items() if c.text), default=day_row)
+    data_rows = range(day_row + 1, min(last_row, day_row + 250) + 1)
+    by_col = {}
+    for c in range(1, offset + 1):
+        letter = _column(c)
+        values = [(r, _literal(sheet, f"{letter}{r}")) for r in data_rows]
+        nonempty = [(r, value) for r, value in values if value]
+        if not nonempty:
+            continue
+        kind_hits = sum(bool(_KIND_MARK.fullmatch(normalize_maintenance_kind(value))) for _, value in nonempty)
+        freq_hits = sum(bool(_FREQUENCY_MARK.search(value)) for _, value in nonempty)
+        code_hits = sum(bool(re.fullmatch(r"\d+(\.\d+)+", value)) for _, value in nonempty)
+        numeric_hits = sum(bool(_DECIMAL.fullmatch(value.strip())) for _, value in nonempty)
+        text_hits = sum(len(value) for _, value in nonempty)
+        by_col[letter] = dict(kind=kind_hits, freq=freq_hits, code=code_hits,
+                              numeric=numeric_hits, text=text_hits, values=dict(nonempty))
+    used = set(cols.values())
+    if "C" not in cols and by_col:
+        candidates = [(info["kind"], letter) for letter, info in by_col.items() if letter not in used]
+        if candidates and max(candidates)[0]:
+            cols["C"] = max(candidates)[1]
+            used.add(cols["C"])
+    if "D" not in cols and by_col:
+        candidates = [(info["freq"], letter) for letter, info in by_col.items() if letter not in used]
+        if candidates and max(candidates)[0]:
+            cols["D"] = max(candidates)[1]
+            used.add(cols["D"])
+    if "A" not in cols and by_col:
+        candidates = [(info["code"], letter) for letter, info in by_col.items() if letter not in used]
+        if candidates and max(candidates)[0]:
+            cols["A"] = max(candidates)[1]
+            used.add(cols["A"])
+    if "B" not in cols and by_col:
+        candidates = [(info["text"], letter) for letter, info in by_col.items() if letter not in used]
+        if candidates and max(candidates)[0]:
+            cols["B"] = max(candidates)[1]
+            used.add(cols["B"])
+    if "E" not in cols and by_col:
+        candidates = [(info["numeric"], letter) for letter, info in by_col.items() if letter not in used]
+        if candidates and max(candidates)[0]:
+            cols["E"] = max(candidates)[1]
+            used.add(cols["E"])
+    return cols
+
+
 def _flexible_grids(visible, already_matched):
     """Detect single-sheet or reordered-column monthly schedules with an explicit 28..31 day band."""
-    role_aliases = {
-        "№": "A", "№ п/п": "A", "пункт": "A", "код": "A",
-        "работа": "B", "работы": "B", "операция": "B", "наименование операции": "B",
-        "наименование работ": "B", "наименование то": "B",
-        "вид то": "C", "тип то": "C", "вид обслуживания": "C",
-        "периодичность": "D", "частота": "D",
-        "время на опер. ч": "E", "время на операцию, ч": "E", "время, ч": "E",
-        "длительность, ч": "E", "трудозатраты, ч": "E", "норма времени, ч": "E",
-        "время, мин": "E", "длительность, мин": "E", "трудозатраты, мин": "E",
-        "норма времени, мин": "E", "время на операцию, мин": "E",
-    }
     for name, sheet in visible:
         if name in already_matched:
             continue
-        for h_row in range(1, 16):
-            keys = [(_column(i), _literal(sheet, f"{_column(i)}{h_row}").casefold()) for i in range(1, 45)]
-            matches = [(role_aliases[val], col, val) for col, val in keys if val in role_aliases]
-            cols = {role: col for role, col, _ in matches}
-            if len(cols) != len(matches) or not {"B", "C", "D", "E"} <= cols.keys():
-                continue
-            max_meta_col = max(_coord(cols[k] + "1")[0] for k in ("B", "C", "D", "E"))
-            found_day = None
-            for candidate_day_row in (h_row, h_row + 1):
-                for start_col in range(max_meta_col + 1, 20):
-                    if _day_band_length(sheet, candidate_day_row, start_col - 1):
-                        found_day = (candidate_day_row, start_col - 1)
-                        break
-                if found_day:
-                    break
-            if not found_day:
-                continue
-            day_row, offset = found_day
-            e_label = next(val for role, _, val in matches if role == "E")
-            in_minutes = e_label.endswith("мин")
-            hierarchical = ("A" in cols) or (day_row > h_row)
-            yield name, sheet, (cols, day_row, offset, in_minutes, hierarchical, h_row)
-            break
+        band = _find_day_band(sheet)
+        if not band:
+            continue
+        day_row, offset = band
+        matches = []
+        ambiguous = set()
+        for r in range(1, day_row + 1):
+            for c in range(1, 46):
+                raw = _literal(sheet, f"{_column(c)}{r}")
+                label = _label(raw)
+                role = _COLUMN_ROLES.get(label)
+                if not role or c > offset:
+                    continue
+                if role in ambiguous:
+                    continue
+                existing = next((item for item in matches if item[0] == role), None)
+                if existing:
+                    if existing[1] != _column(c):
+                        ambiguous.add(role)
+                    continue
+                matches.append((role, _column(c), raw))
+        matches = [item for item in matches if item[0] not in ambiguous]
+        matched = {role: (role, col, raw) for role, col, raw in matches}
+        cols = _infer_flexible_columns(sheet, day_row, offset, matched)
+        if not {"B", "C", "D", "E"} <= cols.keys():
+            continue
+        # Role headers may be split across rows (e.g. title in row 3, unit in row 4).
+        meta_cols = {int(_coord(cols[k] + "1")[0]) for k in ("B", "C", "D", "E")}
+        if max(meta_cols) > offset:
+            continue
+        header_row = day_row
+        for r in range(1, day_row + 1):
+            for role in ("A", "B", "C", "D", "E"):
+                col = cols.get(role)
+                if col and _COLUMN_ROLES.get(_label(_literal(sheet, f"{col}{r}"))) == role:
+                    header_row = min(header_row, r)
+        duration_label = ""
+        for r in range(1, day_row + 1):
+            value = _literal(sheet, f"{cols['E']}{r}")
+            if value:
+                duration_label = value
+        if not duration_label:
+            duration_label = _literal(sheet, f"{cols['E']}{header_row}")
+        in_minutes = _label(duration_label).endswith("мин")
+        hierarchical = ("A" in cols) or (day_row > header_row)
+        yield name, sheet, (cols, day_row, offset, in_minutes, hierarchical, header_row)
+        continue
 
 
 def _infer_header_period(sheet, max_row, max_col):
@@ -215,7 +318,7 @@ def _infer_system_name(sheet, title, layout, header_row):
         return _literal(sheet, "A2") or title
     if _literal(sheet, "A1").casefold() == "система" and _literal(sheet, "B1"):
         return _literal(sheet, "B1")
-    for r in range(1, max(1, header_row)):
+    for r in range(1, max(1, header_row) + 1):
         for c in range(1, 10):
             val = _literal(sheet, f"{_column(c)}{r}")
             if not val:
@@ -225,6 +328,34 @@ def _infer_system_name(sheet, title, layout, header_row):
             if "система" in val.casefold() and "перечень" not in val.casefold():
                 return val
     return title
+
+
+def _undated_works(sheet, cols, day_row, duration_col, in_minutes):
+    """Keep explicit schedule rows when the sheet has no month in its header."""
+    last_row = max((_coord(k)[1] for k, c in sheet.cells.items() if c.text), default=day_row)
+    works = []
+    section = ""
+    for row in range(day_row + 1, min(last_row, 2000) + 1):
+        get = lambda role: _literal(sheet, f"{cols[role]}{row}") if role in cols else ""
+        title, kind, frequency, volume = get("B"), get("C"), get("D"), get("E")
+        if not title:
+            continue
+        if not kind and not frequency and not volume:
+            section = title
+            continue
+        try:
+            minutes = _number(volume) * (1 if in_minutes else 60) if volume else None
+        except ValueError:
+            minutes = None
+        reason = "Не указан месяц в шапке книги — календарь не сформирован"
+        if minutes is None:
+            reason = "Не указан месяц и не распознана длительность"
+        works.append(dict(
+            row=row, end=row, title=title, section=section, kind=kind, frequency=frequency,
+            minutes=minutes, reason=reason, parts=[], source=f"{duration_col}{row}",
+            title_cell=f"{cols.get('B', 'B')}{row}", sheet=None,
+        ))
+    return works
 
 
 def from_document(doc, *, training_site=False, timezone=None, scenario=None):
@@ -251,6 +382,17 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
     review = []
     scenario_meta = None
     groups = {}
+    if layout is not None and len(layout) != 4:
+        duration_header = ""
+        for r in range(1, day_row + 1):
+            value = _literal(sheet, f"{duration_col}{r}")
+            if value:
+                duration_header = value
+        if "норм" in _label(duration_header):
+            review.append(
+                f"Столбец «{duration_header}» принят как длительность в часах. "
+                "Основание нормы требует подтверждения."
+            )
 
     if len(parameters) == 1:
         parameter_title,params=parameters[0]
@@ -318,13 +460,27 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
         plan_timezone = values.get("Часовой пояс")
         roster_title = shifts[0][0] if shifts else None
     else:
-        days_in_band = _day_band_length(sheet, day_row, offset)
+        flexible = bool(layout is not None and len(layout) != 4)
+        days_in_band = _day_band_length(sheet, day_row, offset, 8 if flexible else 28)
         if not days_in_band:
             return _work_list(visible, checksum)
         header_month, header_year = _infer_header_period(sheet, day_row, offset + days_in_band)
         cfg = scenario or {}
         month = int(cfg["month"]) if cfg.get("month") else header_month
-        if not month or not 1 <= month <= 12:
+        if not 1 <= (month or 0) <= 12 or days_in_band < 28:
+            works = _undated_works(sheet, cols, day_row, duration_col, in_minutes)
+            if works:
+                reason = ("В шапке книги не найден месяц — работы показаны списком без календаря."
+                          if days_in_band >= 28 else
+                          f"В шапке книги указано только {days_in_band} дн. — календарь не сформирован.")
+                return dict(
+                    month=None, source=title, parameters="Параметры не указаны",
+                    sha256=checksum, system=_infer_system_name(sheet, title, layout, header_row),
+                    capacity=None, reserve=None, roster=None, days=[], tasks=[], excluded=works,
+                    count=0, minutes=None, training=False,
+                    timezone=timezone or "Asia/Yekaterinburg", split=[], overload=0,
+                    review=review + [reason],
+                )
             return _work_list(visible, checksum)
         year = int(cfg["year"]) if cfg.get("year") else (header_year or 2027)
         if not 2000 <= year <= 2200:
@@ -471,7 +627,9 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
             reason="Нет отметок на месяц"
         elif not name or not frequency or any(not x["title"] for x in labels):
             reason="Не хватает описания или периодичности"
-        elif any(mark not in (kind,"день ночь","ночь","день") for _,mark in marks):
+        elif any(mark not in ("день ночь","ночь","день") and mark != kind
+                 and normalize_maintenance_kind(mark) != normalize_maintenance_kind(kind)
+                 for _,mark in marks):
             reason="Неоднозначная отметка"
         try:
             duration=sum(_number(read("E",r))*(1 if in_minutes else 60) for r in range(first,last+1))
@@ -491,10 +649,13 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                       minutes=duration,parts=labels,source=address,title_cell=f"{cols['B']}{row}",
                       marks=[dict(column=_column(offset+d),value=mark) for d,mark in marks])
             tasks.append(task)
+            daily = bool(re.search(r"/\s*(?:день|ден|сут)", frequency or "", re.IGNORECASE))
             for d,mark in marks:
                 if mark in ("день ночь","ночь","день"):
                     for period in mark.split():
                         windows.append(dict(row=row,period=period,window=[d,d],minutes=duration))
+                elif daily:
+                    windows.append(dict(row=row,period="окно",window=[d,d],minutes=duration))
                 elif windows and windows[-1]["row"]==row and windows[-1]["period"]=="окно" and windows[-1]["window"][1]==d-1:
                     windows[-1]["window"][1]=d
                 else:

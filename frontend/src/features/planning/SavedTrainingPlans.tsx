@@ -8,7 +8,7 @@ type Summary={analysis_id:string;revision:number;filename:string;month:string;st
   shift_count:number;job_count:number;order_count:number;first_start:string;stopped:boolean;assigned:boolean};
 const stages={draft:'Черновик',approved:'Согласован',released:'Наряды сформированы'};
 
-export function SavedTrainingPlans({home=false,resume=false}:{home?:boolean;resume?:boolean}){
+export function SavedTrainingPlans({home=false,resume=false,hub=false}:{home?:boolean;resume?:boolean;hub?:boolean}){
   const [offset,setOffset]=useState(0);
   const query=useApiQuery(()=>request<{items:Summary[];total:number;latest?:string;empty_site?:boolean}>(
     `/api/v1/maintenance/document-analyses?training=true&offset=${offset}`),
@@ -22,13 +22,13 @@ export function SavedTrainingPlans({home=false,resume=false}:{home?:boolean;resu
     if(saved)next.set('trainingVersion',String(saved.revision));
     return <Navigate replace to={`/planning?${next}`}/>;
   }
-  if(!offset&&!query.data?.items?.length&&query.data?.empty_site){
+  if(!offset&&query.data&&!query.data.items.length&&(query.data.empty_site||hub||(home&&!!query.data.latest))){
     const id=query.data.latest;
     return <section className="space-y-3 rounded-2xl border border-accent/30 bg-accent/5 p-5">
-      <h2 className="text-xl font-semibold">{id?'Документы загружены':'Подготовьте объект к обслуживанию'}</h2>
-      <p>{id?'Проверьте найденные работы и исключения перед расчётом.':'Начните с графика ТО, перечня оборудования или регламентов в Excel.'}</p>
-      <Link className={buttonClassName('secondary')} to={`/planning?mode=documents${id?`&analysis=${id}`:''}`}>
-        {id?'Продолжить подготовку':'Загрузить документы объекта'}</Link>
+      <h2 className="text-xl font-semibold">{id?'Документы загружены — график ещё не сформирован':'Подготовьте объект к обслуживанию'}</h2>
+      <p>{id?'Откройте документ, проверьте найденные работы и замечания, затем сформируйте график на месяц.':'Загрузите одну или несколько книг Excel. Система покажет работы и подготовит график по известным сведениям.'}</p>
+      <Link className={buttonClassName(id?'primary':'secondary')} to={id?`/planning?mode=documents&analysis=${id}`:'/planning?mode=documents'}>
+        {id?'Открыть документ и сформировать график':'Загрузить документы объекта'}</Link>
     </section>;
   }
   if(!query.data?.items?.length)return offset?<Button onClick={()=>setOffset(0)}>К последним планам</Button>:null;
