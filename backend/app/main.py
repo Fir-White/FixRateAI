@@ -1175,6 +1175,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_maintenance_api_routes(app, views)
     from app.integration.ml import register_ml_routes
     register_ml_routes(app, views, photo_path, require_role, check_revision)
+    from app.integration.ai_model_settings import register_routes as register_ai_model_settings
+    register_ai_model_settings(app, views)
 
     dist = frontend_dist if frontend_dist is not None else ROOT / "frontend/dist"
     if dist.is_dir():

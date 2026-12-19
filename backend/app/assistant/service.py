@@ -292,25 +292,25 @@ async def propose(app,session,principal,thread,tool,args,explanation,headers,tur
     session.commit()
     return public_action(action(session,principal,identity))
 
-def provider_config(selection=None):
+def provider_config(selection=None,site_id=None):
     from .model_preferences import config
-    return config(selection)
+    return config(selection,site_id)
 
-def provider(selection=None):
-    config=provider_config(selection)
+def provider(selection=None,site_id=None):
+    config=provider_config(selection,site_id)
     if isinstance(config,GigaChatConfig):
         return GigaChatAssistantClient(config)
     return OllamaClient(config) if isinstance(config,OllamaConfig) else AITunnelClient(config)
 
-def turn_timeout_seconds(selection=None):
+def turn_timeout_seconds(selection=None,site_id=None):
     try:
-        config=provider_config(selection)
+        config=provider_config(selection,site_id)
         return max(180,config.timeout+30)
     except ValueError:return 180
 
-def configured(selection=None):
+def configured(selection=None,site_id=None):
     try:
-        config=provider_config(selection)
+        config=provider_config(selection,site_id)
         if isinstance(config,GigaChatConfig):
             return dict(available=bool(config.credentials),model_ref=config.model_ref)
         return dict(available=True if isinstance(config,OllamaConfig) else bool(config.api_key),model_ref=config.model_ref)
@@ -410,16 +410,18 @@ async def agent_turn(app,principal,thread_id,turn_id,headers):
     return await run(app,principal,thread_id,turn_id,headers)
 
 
-def run_turn(app,principal,thread_id,turn_id,headers):
+def run_turn(app,principal,thread_id,turn_id,headers,credential=None,credential_source=None):
+    from app import ai_settings
     try:
-        with app.state.factory() as session:
-            claimed = session.execute(text("""UPDATE assistant_turns SET worker_claimed_at=now()
-                WHERE turn_id=:turn AND conversation_id=:chat AND status='running'
-                  AND worker_claimed_at IS NULL AND (deadline_at IS NULL OR deadline_at>now())
-                RETURNING turn_id"""), dict(turn=turn_id, chat=thread_id)).scalar()
-            session.commit()
-        if claimed:
-            asyncio.run(agent_turn(app,principal,thread_id,turn_id,headers))
+        with ai_settings.site_scope(principal.site_id, credential=credential, credential_source=credential_source):
+            with app.state.factory() as session:
+                claimed = session.execute(text("""UPDATE assistant_turns SET worker_claimed_at=now()
+                    WHERE turn_id=:turn AND conversation_id=:chat AND status='running'
+                      AND worker_claimed_at IS NULL AND (deadline_at IS NULL OR deadline_at>now())
+                    RETURNING turn_id"""), dict(turn=turn_id, chat=thread_id)).scalar()
+                session.commit()
+            if claimed:
+                asyncio.run(agent_turn(app,principal,thread_id,turn_id,headers))
     finally:
         SLOTS.release()
 

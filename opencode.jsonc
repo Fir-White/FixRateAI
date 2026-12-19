@@ -55,6 +55,8 @@
     { "action": "skill", "resource": "frontend-design", "effect": "allow" },
     { "action": "skill", "resource": "react-best-practices", "effect": "allow" },
     { "action": "skill", "resource": "web-design-guidelines", "effect": "allow" },
+    { "action": "skill", "resource": "landing-page-design", "effect": "allow" },
+    { "action": "skill", "resource": "figma-designer", "effect": "allow" },
     { "action": "skill", "resource": "impeccable", "effect": "allow" },
     { "action": "skill", "resource": "systematic-debugging", "effect": "allow" },
     { "action": "skill", "resource": "test-driven-development", "effect": "allow" },

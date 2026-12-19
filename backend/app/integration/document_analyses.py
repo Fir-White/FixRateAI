@@ -55,12 +55,13 @@ class ConfirmEvidence(BaseModel):
     reason: str = Field(min_length=1,max_length=1000)
 
 
-def _external_ai_available() -> bool:
+def _external_ai_available(site_id=None) -> bool:
+    from app import ai_settings
     settings = RuntimeSettings.from_environment().document_ai
     return bool(
         not settings.local_only
         and settings.provider != "local"
-        and os.getenv("GIGACHAT_CREDENTIALS", "").strip()
+        and ai_settings.credentials_configured(site_id)
         and os.getenv("DOCUMENT_AI_RELEASES", "").strip() not in ("", "{}")
     )
 
@@ -293,7 +294,7 @@ def register_routes(app, views):
                 WHERE t.site_id=page.site_id AND t.analysis_id=page.analysis_id ORDER BY t.revision DESC LIMIT 1)
                 training ON true ORDER BY page.created_at DESC,page.analysis_id"""),params).mappings()
         total = v.session.scalar(text("SELECT count(*) FROM workbook_analysis_runs WHERE site_id=:site"),params)
-        summary={"external_available": _external_ai_available()}
+        summary={"external_available": _external_ai_available(v.principal.site_id)}
         if overview and not offset and v.principal.role=="chief_engineer":
             summary["overview"]=dict(v.session.execute(text("""SELECT
                 (SELECT count(*) FROM engineering_systems WHERE site_id=:site AND is_active) AS systems,

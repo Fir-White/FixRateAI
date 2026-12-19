@@ -21,9 +21,12 @@ GATES = {
     "confirm_procurement": ("chief_engineer", "director"),
     "site_access": ("chief_engineer", "admin"),
     "approve_exception": ("chief_engineer",),
+    "configure_ai_model": ("chief_engineer",),
 }
 
 TOOL_PERMISSIONS = {
+    "ai_model_settings": "configure_ai_model",
+    "ai_model_select": "configure_ai_model",
     "system_create": "create_system",
     "document_analysis_undo": "edit_source_workbook",
     "document_source_calendar": "edit_source_workbook",
@@ -76,7 +79,7 @@ def has_role(role, roles, *, exact=False, permission=None):
     if permission=="create_system":
         return role in GATES[permission]
     """Keep compatibility by default; grant MVP extras only by explicit gate."""
-    if permission in ("edit_source_workbook", "confirm_task_instructions", "procurement_read", "confirm_procurement", "approve_service"):
+    if permission in ("edit_source_workbook", "confirm_task_instructions", "procurement_read", "confirm_procurement", "approve_service", "configure_ai_model"):
         return role in GATES[permission]
     if permission_profile() == "mvp" and role in ENGINEERING_ROLES:
         if permission is not None:

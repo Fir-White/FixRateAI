@@ -37,6 +37,8 @@ TOOLS=(
  Tool('chat_models','Доступные локальные и облачные модели чата','GET','/api/v1/assistant/models',ALL),
  Tool('chat_model_preference','Мой сохранённый выбор модели чата','GET','/api/v1/assistant/model-preference',ALL),
  Tool('chat_model_select','Выбрать мою модель чата для следующих сообщений','POST','/api/v1/assistant/model-preference',ALL,'write',before='chat_model_preference'),
+ Tool('ai_model_settings','Текущая модель GigaChat для ассистента и анализа Excel','GET',P+'/ai/model-settings',('chief_engineer',)),
+ Tool('ai_model_select','Выбрать модель GigaChat для ассистента и анализа Excel','PUT',P+'/ai/model-settings',('chief_engineer',),'write',before='ai_model_settings',optional_secrets=('api_key',)),
  Tool('tasks_analyze','Полный серверный анализ незавершённых заданий: сроки, нагрузка, бизнес-дубли и единицы норм','GET','/api/v1/assistant/workspace/task-analysis',agents=('assistant','planner','photo')),
  Tool('maintenance_catalog_read','Читаю действующие регламенты и операции ТО','GET','/api/v1/assistant/workspace/maintenance-catalog'),
  Tool('work_order_analytics','Рейтинг оборудования и исполнителей по нарядам или сравнение двух периодов планирования','GET','/api/v1/assistant/workspace/work-order-analytics',agents=('assistant',)),

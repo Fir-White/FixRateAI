@@ -51,6 +51,8 @@ services:
       - "127.0.0.1:${FIXRATE_PORT:-8000}:8000"
     volumes:
       - photos:/app/var/photos
+      - private_data:/app/var/private
+      - ./var/certs:/etc/ssl/fixrate-certs:ro
     depends_on:
       db:
         condition: service_healthy
@@ -63,6 +65,7 @@ services:
 volumes:
   postgres_data:
   photos:
+  private_data:
 networks:
   default: {}
   private: {internal: true}

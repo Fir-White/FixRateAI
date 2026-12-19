@@ -6,6 +6,7 @@ import { useSession } from "@/shared/session/SessionContext";
 import { useAuthValidation } from "@/features/auth/useAuthValidation";
 import { AuthPasswordInput } from "@/features/auth/AuthPasswordInput";
 import { AiModelSelector } from "@/features/ai/AiModelSelector";
+import { GigaChatModelSettings } from "@/features/ai/GigaChatModelSettings";
 import { getStoredAiSettings, AI_SETTINGS_CHANGE_EVENT } from "@/features/ai/aiSettings";
 import { Button } from "@/shared/ui/Button";
 import { Card, CardBody, CardHeader } from "@/shared/ui/Card";
@@ -101,7 +102,9 @@ export function ProfilePage() {
           <p className={`profile-requirement${password.length >= 12 ? " is-met" : ""}`}>От 12 до 64 символов</p><div className="profile-form-actions"><Button type="submit" disabled={!!pending || DEMO_MODE}>{pending === "password" ? "Сохраняем…" : "Сохранить пароль"}</Button><Button variant="ghost" disabled={!!pending} onClick={closePassword}>Отмена</Button></div>
         </form>
         </Modal>
-      </CardBody></Card><Card><CardHeader title="Фотоанализ"/><CardBody>
+      </CardBody></Card>{profile.role === "chief_engineer" && <Card><CardHeader title="Модель GigaChat" description="Единая модель для ассистента и анализа Excel."/><CardBody>
+        <GigaChatModelSettings />
+      </CardBody></Card>}<Card><CardHeader title="Фотоанализ"/><CardBody>
         <div className="profile-setting"><div><span>Активная модель</span><strong>{AI_PROVIDER_LABELS[aiSettings.provider] ?? aiSettings.provider}{aiSettings.model ? ` · ${aiSettings.model}` : ""}</strong></div><Button variant="secondary" aria-expanded={aiOpen} aria-controls="profile-ai-form" onClick={() => setAiOpen(!aiOpen)}>{aiOpen ? "Закрыть" : "Настроить"}</Button></div>
         <Modal open={aiOpen} onClose={()=>setAiOpen(false)} title="Настройки фотоанализа">
           <div id="profile-ai-form"><AiModelSelector variant="card" autoFetch={aiOpen} /></div>

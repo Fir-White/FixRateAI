@@ -343,6 +343,60 @@ def test_dispatch_fence_and_unknown_billing(registration,monkeypatch,stop):
                                 files={"file":("renamed.xlsx",data,MIME)}).status_code==409
 
 
+def test_site_model_is_used_for_external_document_analysis(registration, monkeypatch):
+    import json
+    import httpx
+    from hashlib import sha256
+    from io import BytesIO
+    from time import time
+    from openpyxl import Workbook
+    from app.integration import document_worker as worker
+    from app.document_analysis.gigachat import GigaChat
+    from tests.backend.test_document_analysis_api import BASE, MIME
+    _, engine, admin, ids = registration
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO site_ai_settings(site_id,model,updated_by)
+            VALUES (:site,'GigaChat-2-Pro',:chief)"""), ids)
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "data"
+    sheet.append(["TEST-SITE-MODEL-PUMP", "Фильтр"])
+    output = BytesIO()
+    book.save(output)
+    data = output.getvalue()
+    monkeypatch.setenv("DOCUMENT_AI_RELEASES", json.dumps({str(ids["site"]): {sha256(data).hexdigest(): {"technical": ["1:A1", "1:B1"]}}}))
+    monkeypatch.setenv("GIGACHAT_CREDENTIALS", "synthetic-only")
+    monkeypatch.setenv("FIXRATE_LLM_LOCAL_ONLY", "0")
+    monkeypatch.setenv("DOCUMENT_AI_PROVIDER", "gigachat")
+    monkeypatch.setenv("GIGACHAT_MAX_RETRIES", "0")
+    captured = {}
+    original = worker.GigaChat
+
+    def respond(request):
+        if request.url.path.endswith("/oauth"):
+            return httpx.Response(200, json=dict(access_token="synthetic", expires_at=int(time() + 3600) * 1000))
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "GigaChat-2-Max"}, {"id": "GigaChat-2-Pro"}]})
+        assert json.loads(request.content)["model"] == "GigaChat-2-Pro"
+        content = dict(claims=[dict(anchor="1:A1", quote="TEST-SITE-MODEL-PUMP", kind="equipment")], relations=[])
+        return httpx.Response(200, json=dict(usage=dict(total_tokens=10), choices=[
+            dict(finish_reason="stop", message=dict(content=json.dumps(content)))]))
+
+    def factory(settings):
+        captured["model"] = settings.model
+        captured["column_model"] = settings.column_model
+        return original(settings, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(worker, "GigaChat", factory)
+    response = admin.chief.post(BASE, data=dict(request_id=str(uuid4()), external_consent="true"),
+                                files={"file": ("site-model.xlsx", data, MIME)})
+    assert response.status_code == 202, response.text
+    analysis = response.json()["items"][0]["analysis_id"]
+    assert worker.process(engine, worker.claim(engine, site_id=ids["site"], external=True))
+    assert captured == {"model": "GigaChat-2-Pro", "column_model": "GigaChat-2-Pro"}
+    assert admin.chief.get(f"{BASE}/{analysis}").json()["manifest"]["provider"] == "gigachat"
+
+
 def test_possibly_billed_claim_cannot_be_taken_over(registration):
     from app.integration.document_worker import claim
     register,engine,_,ids=registration

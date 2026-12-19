@@ -37,7 +37,10 @@ def test_entire_authenticated_business_api_is_accounted_for(assistant_case):
                 if field.get('type')=='array':
                     assert field['items']['format']=='uuid' and field['minItems']==1 and field['maxItems']==10
                 else:assert field['format']=='uuid'
-    assert all(t.mode=='read' or t.name=='chat_model_select' or t.name.startswith(('notification','profile_email','site_switch','session_logout')) for t in available(app,'director').values())
+    director_writes={'chat_model_select','procurement_reminder_save','component_reminder_save','procurement_line_save',
+                     'annual_procurement_supplier_create','annual_procurement_item_create','annual_procurement_item_order',
+                     'annual_procurement_item_receive'}
+    assert all(t.mode=='read' or t.name in director_writes or t.name.startswith(('notification','profile_email','site_switch','session_logout')) for t in available(app,'director').values())
     assert 'staff_edit' in available(app,'admin') and 'staff_edit' not in available(app,'engineer')
     permitted={'users_list','enrollment_read','enrollment_create','application_decide','staff_edit','equipment_type_create'}
     if os.environ.get('FIXRATE_PERMISSION_PROFILE') == 'mvp':

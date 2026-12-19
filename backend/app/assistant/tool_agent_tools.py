@@ -352,6 +352,12 @@ class Workbook(Arguments):
     offset: int = Field(default=0, ge=0, le=1048576)
 
 
+class ProposedAiModel(Arguments):
+    model: str | None = Field(default=None, min_length=1, max_length=100, pattern=r'^[A-Za-z0-9][A-Za-z0-9._:/-]*$')
+    expected_revision: int = Field(ge=0, le=2147483647)
+    reset_api_key: bool = False
+
+
 # Public model vocabulary; transport names and write command bodies are never model-selected.
 COMMON = {
     'find_work_orders': (WorkOrders, 'Найти наряды. Для «сегодня» и «завтра» используйте relative_day и period=all; '
@@ -530,6 +536,15 @@ class ToolSession:
         self.registry = available(app, principal.role, 'assistant')
         engineer = has_role(principal.role, ('engineer',), exact=True)
         self.definition = dict(COMMON) if engineer or principal.role == 'executor' else {}
+        if 'ai_model_settings' in self.registry:
+            self.definition.update({
+                'read_ai_model': (Arguments,
+                    'Показать текущую модель GigaChat, источник API-ключа и доступные модели для ассистента и анализа Excel.'),
+                'propose_ai_model': (ProposedAiModel,
+                    'Только по явной просьбе главного инженера подготовить подтверждение выбора модели GigaChat '
+                    'или сброса ключа объекта к серверному. Сначала прочитайте read_ai_model и передайте точную '
+                    'expected_revision. Без подтверждения настройка не меняется.'),
+            })
         if 'portfolio_monthly_check' in self.registry:
             self.definition['check_monthly_plan_versions'] = (MonthlyAssemblySelection,
                 'Сверить точную ревизию годового плана и 1–12 точных месячных ревизий. Не подставляйте последнюю версию. Без записи.')
@@ -943,6 +958,30 @@ class ToolSession:
                 if 'photo_requirements' in readiness:
                     data['readiness']['photo_requirements'] = readiness['photo_requirements']
         return data
+
+    async def read_ai_model(self, args):
+        return await self.backend('ai_model_settings')
+
+    async def propose_ai_model(self, args):
+        if self.proposal:
+            raise HTTPException(409, 'В этом ответе уже подготовлена карточка. Другие изменения запросите отдельно.')
+        if args.model is None and not args.reset_api_key:
+            raise HTTPException(422, 'Укажите модель GigaChat или сброс сохранённого ключа объекта.')
+        tool = self.registry.get('ai_model_select')
+        if tool is None:
+            raise HTTPException(403, 'Изменение модели недоступно для текущей роли.')
+        arguments = dict(body=args.model_dump(mode='json', exclude_none=True))
+        with self.app.state.factory() as session:
+            action = await service.propose(
+                self.app, session, self.principal, self.thread, tool,
+                arguments, '', self.headers, self.turn_id,
+            )
+        self.proposal = action['action_id']
+        return Observation(
+            dict(status='awaiting_confirmation', action_id=str(self.proposal)),
+            final_answer='Подготовлено подтверждение настройки модели GigaChat для ассистента и анализа Excel. '
+                        'После подтверждения она будет общей для обоих сценариев.',
+        )
 
     async def search_work_order_instructions(self, args):
         task_id = args.task_id or self.thread.get('subject_task_id')

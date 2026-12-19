@@ -151,7 +151,7 @@ class CellMap(BaseModel):
 class GigaChat:
     def __init__(self, settings: DocumentAISettings, *, transport=None):
         self.settings = settings
-        self._credentials = os.getenv("GIGACHAT_CREDENTIALS", "").strip()
+        self._credentials = (getattr(settings, "credentials", "") or os.getenv("GIGACHAT_CREDENTIALS", "")).strip()
         self._token = ""
         self._expiry = 0
         self._ready = False

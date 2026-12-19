@@ -21,6 +21,7 @@ class DocumentAISettings:
     max_requests: int = 30
     max_tokens: int = 200000
     local_only: bool = False
+    credentials: str = field(default="", repr=False)
 
     @classmethod
     def load(cls, number, integer):
@@ -48,6 +49,7 @@ class DocumentAISettings:
             max_requests=integer("DOCUMENT_AI_MAX_REQUESTS_PER_DOCUMENT", 30, 1, 200),
             max_tokens=integer("DOCUMENT_AI_MAX_TOKENS_PER_DOCUMENT", 200000, 1, 2000000),
             local_only=option("FIXRATE_LLM_LOCAL_ONLY", "", {"", "false", "False", "0", "true", "True", "1"}) in {"true", "True", "1"},
+            credentials=os.getenv("GIGACHAT_CREDENTIALS", "").strip(),
         )
 
 @dataclass(frozen=True)

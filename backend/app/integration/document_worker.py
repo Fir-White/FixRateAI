@@ -1,6 +1,7 @@
 """Local extraction stage. A manifest alone never authorizes domain changes."""
 import asyncio
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import logging
 import os
@@ -241,6 +242,7 @@ def _apply_links(conn,job,models=None):
 
 
 def process(engine, job, models=None):
+    from app import ai_settings
     with engine.begin() as conn:
         if not _authorized(conn, job):
             return _finish(conn, job, error="ACCESS_REVOKED")
@@ -250,6 +252,8 @@ def process(engine, job, models=None):
         if not source:
             return False
         site_meta = conn.execute(text("SELECT is_training, timezone FROM sites WHERE site_id=:site_id"), job).mappings().one()
+        stored_ai_model = conn.execute(text("SELECT model FROM site_ai_settings WHERE site_id=:site_id"), job).scalar()
+        stored_ai_credentials, _ = ai_settings.credentials(job["site_id"])
         codes={row["asset_code"]:row for row in conn.execute(text("""SELECT e.asset_code,e.equipment_id,
             e.name,e.revision,e.site_id,e.serial_number,s.code AS system_code,s.name AS system_name FROM equipment e
             JOIN engineering_systems s ON s.site_id=e.site_id AND s.system_id=e.system_id
@@ -272,11 +276,14 @@ def process(engine, job, models=None):
                     return False
                 store(conn,job["site_id"],job["analysis_id"],calendar)
         settings=RuntimeSettings.from_environment().document_ai if job["external_consent"] else None
+        if settings:
+            settings=ai_settings.apply_document_model(settings,stored_ai_model)
+            settings=replace(settings,credentials=stored_ai_credentials)
         release=released_cells(job["site_id"],document.sha256) if settings else None
         local_reason = None
         if settings and (settings.local_only or settings.provider == "local"):
             local_reason = "EXTERNAL_DISABLED"
-        elif settings and not os.getenv("GIGACHAT_CREDENTIALS","").strip():
+        elif settings and not settings.credentials:
             local_reason = "EXTERNAL_NOT_CONFIGURED"
         elif settings and (not release or source["input_digest"]!=analysis_digest(
                 job["site_id"],document.sha256,"chief_engineer",True)):

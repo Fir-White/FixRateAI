@@ -151,6 +151,89 @@
       "operator": "unavailable"
     },
     {
+      "name": "ai_model_settings",
+      "title": "Текущая модель GigaChat для ассистента и анализа Excel",
+      "method": "GET",
+      "path": "/api/v1/maintenance/ai/model-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.ai_model_settings:register_routes.<locals>.read_ai_model",
+      "operation_id": "read_ai_model_api_v1_maintenance_ai_model_settings_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "ai_model_select",
+      "title": "Выбрать модель GigaChat для ассистента и анализа Excel",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/ai/model-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [
+        "api_key"
+      ],
+      "domain": "administration",
+      "handler": "app.integration.ai_model_settings:register_routes.<locals>.save_ai_model",
+      "operation_id": "save_ai_model_api_v1_maintenance_ai_model_settings_put",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "api_key",
+          "expected_revision",
+          "model",
+          "reset_api_key"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "ai_model_settings",
+      "operator": "unavailable"
+    },
+    {
       "name": "tasks_analyze",
       "title": "Полный серверный анализ незавершённых заданий: сроки, нагрузка, бизнес-дубли и единицы норм",
       "method": "GET",

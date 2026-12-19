@@ -46,6 +46,7 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
         chief_native, engineer_native = (set(scope.definition) for scope in scopes)
         chief_api, engineer_api = (set(scope.registry) for scope in scopes)
         assert chief_native - engineer_native == {
+            "read_ai_model", "propose_ai_model",
             "propose_workbook_write", "find_workbook_issued_orders", "find_workbook_order_rows",
             "preview_workbook_order", "propose_workbook_order", "download_instruction_xlsx",
             "propose_workbook_instruction", "download_operation_xlsx", "propose_workbook_operation",
@@ -55,6 +56,7 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "propose_workbook_row_links", "inspect_workbook_norm", "propose_workbook_norm_decision",
         }
         assert chief_api - engineer_api == {
+            "ai_model_settings","ai_model_select",
             "planning_workspace_composition","system_create",
             "document_analysis_create","document_analysis_existing","document_analysis_list",
             "document_analysis_read","document_source_calendar","document_analysis_candidates",

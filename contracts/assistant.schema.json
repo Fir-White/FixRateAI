@@ -74,7 +74,8 @@
         "provider": {
           "enum": [
             "ollama",
-            "aitunnel"
+            "aitunnel",
+            "gigachat"
           ],
           "title": "Provider",
           "type": "string"

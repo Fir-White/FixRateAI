@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 DEFAULT_BASE_URL = "https://gigachat.devices.sberbank.ru/api/v1"
-DEFAULT_MODEL = "GigaChat"
+DEFAULT_MODEL = "GigaChat-2-Max"
 
 _TOKEN_LOCK = Lock()
 _TOKEN_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
@@ -121,7 +121,7 @@ class GigaChatAssistantClient:
                 )
             except httpx.HTTPError:
                 raise GigaChatFailure("GIGACHAT_UNAVAILABLE", reason="oauth_transport") from None
-            if resp.status_code in (401, 403):
+            if resp.status_code in (400, 401, 403):
                 raise GigaChatFailure("GIGACHAT_AUTH_FAILED")
             if resp.status_code != 200:
                 raise GigaChatFailure("GIGACHAT_UNAVAILABLE", reason=f"oauth_{resp.status_code}")
@@ -133,6 +133,50 @@ class GigaChatAssistantClient:
                 raise GigaChatFailure("GIGACHAT_INVALID_RESPONSE") from None
             _TOKEN_CACHE[cache_key] = (token, expiry)
             return token
+
+    def list_models(self, *, transport=None) -> list[str]:
+        """Return the model identifiers available to the server's API key."""
+        if not self.config.credentials:
+            raise GigaChatFailure("GIGACHAT_NOT_CONFIGURED")
+        timeout = min(30.0, self.config.timeout)
+        try:
+            with httpx.Client(
+                timeout=timeout,
+                verify=self._ssl_verify(),
+                follow_redirects=False,
+                trust_env=False,
+                transport=transport,
+            ) as client:
+                token = self._access_token(client)
+                resp = client.get(
+                    self.config.base_url + "/models",
+                    headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+                )
+        except httpx.TimeoutException:
+            raise GigaChatFailure("GIGACHAT_TIMEOUT", reason="timeout") from None
+        except httpx.HTTPError:
+            raise GigaChatFailure("GIGACHAT_UNAVAILABLE", reason="transport") from None
+        if resp.status_code in (401, 403):
+            raise GigaChatFailure("GIGACHAT_AUTH_FAILED")
+        if resp.status_code == 429:
+            raise GigaChatFailure("GIGACHAT_RATE_LIMITED")
+        if resp.status_code != 200:
+            raise GigaChatFailure("GIGACHAT_UNAVAILABLE", reason=f"http_{resp.status_code}")
+        try:
+            data = resp.json()
+            rows = data.get("data")
+            if not isinstance(rows, list) or len(rows) > 1000:
+                raise ValueError
+            ids = []
+            for row in rows:
+                name = row.get("id") if isinstance(row, dict) else None
+                if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}", name):
+                    raise ValueError
+                if name not in ids:
+                    ids.append(name)
+        except (ValueError, AttributeError, TypeError):
+            raise GigaChatFailure("GIGACHAT_INVALID_RESPONSE", reason="models") from None
+        return sorted(ids, key=str.casefold)
 
     def _upload_image(self, client: httpx.Client, token: str, b64_data: str) -> str:
         import base64
