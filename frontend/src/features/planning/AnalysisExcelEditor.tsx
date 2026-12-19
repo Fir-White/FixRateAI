@@ -253,7 +253,11 @@ export function AnalysisExcelEditor({
           }
           const curHoursSum = numericRows.reduce((acc, x) => acc + x.val, 0);
           const targetHours = Math.max(0.5, autoFix.targetMin / 60);
-          const ratio = Math.min(0.92, Math.max(0.25, targetHours / curHoursSum));
+          const rawRatio =
+            autoFix.currentMin > 0
+              ? autoFix.targetMin / autoFix.currentMin
+              : targetHours / curHoursSum;
+          const ratio = Math.min(0.92, Math.max(0.25, rawRatio));
           const edits: AutoFixProposal['edits'] = [];
           const changes: CellChange[] = [];
           for (const { row: r, val } of numericRows) {

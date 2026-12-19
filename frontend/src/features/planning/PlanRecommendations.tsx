@@ -133,13 +133,9 @@ export function PlanRecommendations({
   loads,
   jobs,
   revision,
-  draft,
-  canRevise,
   canConfigure,
-  assigned,
   busy,
   onSelectDay,
-  onOpenExcelRow,
   onOpenExcelAutoFix,
   onApplyConfigure,
 }: Props) {
@@ -165,24 +161,6 @@ export function PlanRecommendations({
 
     const result: Recommendation[] = [];
     const usedRows = new Set<number>();
-
-    const underloadedDays = loads
-      .map((load, idx) => ({ day: idx + 1, load, free: Math.max(0, cap - load) }))
-      .filter((d) => d.load < cap * 0.78);
-
-    const findNearestFree = (day: number) => {
-      let best: { day: number; free: number } | null = null;
-      let bestDist = Infinity;
-      for (const cand of underloadedDays) {
-        const dist = Math.abs(cand.day - day);
-        if (dist === 0) continue;
-        if (dist < bestDist || (dist === bestDist && cand.free > (best?.free ?? 0))) {
-          best = { day: cand.day, free: cand.free };
-          bestDist = dist;
-        }
-      }
-      return best;
-    };
 
     for (const pd of problemDays) {
       const severity: 'overload' | 'peak' = pd.load > cap ? 'overload' : 'peak';
@@ -254,10 +232,8 @@ export function PlanRecommendations({
           if (heavy) {
             usedRows.add(heavy.row);
             const task = source.tasks.find((t) => t.row === heavy.row);
-            const partRows =
-              heavy.points && heavy.points.length
-                ? heavy.points
-                : (task?.parts ?? []).filter((p) => p.hours).map((p) => p.row);
+            const allTaskParts = (task?.parts ?? []).filter((p) => p.hours).map((p) => p.row);
+            const partRows = allTaskParts.length ? allTaskParts : (heavy.points ?? []);
             const baseOther = Math.max(0, pd.load - heavy.duration);
             const targetLoad = Math.floor(cap * 0.8);
             const targetMin = Math.max(30, Math.min(heavy.duration - 20, targetLoad - baseOther));
@@ -286,10 +262,8 @@ export function PlanRecommendations({
         if (heavy) {
           usedRows.add(heavy.row);
           const task = source.tasks.find((t) => t.row === heavy.row);
-          const partRows =
-            heavy.points && heavy.points.length
-              ? heavy.points
-              : (task?.parts ?? []).filter((p) => p.hours).map((p) => p.row);
+          const allTaskParts = (task?.parts ?? []).filter((p) => p.hours).map((p) => p.row);
+          const partRows = allTaskParts.length ? allTaskParts : (heavy.points ?? []);
           const baseOther = Math.max(0, pd.load - heavy.minutes);
           const targetLoad = Math.floor(cap * 0.8);
           const targetMin = Math.max(30, Math.min(heavy.minutes - 20, targetLoad - baseOther));
@@ -410,7 +384,6 @@ export function PlanRecommendations({
             : 'bg-amber-400/15 text-amber-200 border-amber-400/30';
 
           if (rec.kind === 'move') {
-            const excelHint = `Смена ${rec.fromDay} загружена на ${rec.fromPct}%. Можно перенести работу «${rec.jobTitle}» (${fmtDur(rec.duration)}) на смену ${rec.toDay}.`;
             return (
               <div
                 key={rec.id}

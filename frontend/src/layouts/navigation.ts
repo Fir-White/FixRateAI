@@ -54,6 +54,21 @@ export function workspaceNavigation(role: Role,training=false) {
     group: role === "executor" ? "Моя работа" : "Работа",
     end: true,
   };
+  if(role==='director')return {
+    primary:[
+      {...home,group:'Управление'},
+      {...sections.procurement,group:'Управление'},
+      {...sections.tasks,group:'Управление'},
+      {...sections.calendar,group:'Управление'},
+    ],
+    more:[
+      {...sections.equipment,group:'Управление'},
+      {...sections.statistics,group:'Аналитика'},
+      {...sections.forecasts,group:'Аналитика'},
+      {...sections.assistant,group:'Сервис'},
+      {...sections.profile,group:'Сервис'},
+    ],
+  };
   if(training&&role==='chief_engineer')return {
     primary:[home,{...sections.planning,label:'Планирование'},sections.tasks,sections.quality,{...sections.equipment,label:'Объект',phoneLabel:'Объект'}],
     more:[sections.workforce,sections.reports,sections.procurement,sections.assistant,sections.profile],

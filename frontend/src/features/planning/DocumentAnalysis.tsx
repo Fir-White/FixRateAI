@@ -234,7 +234,7 @@ function AnalysisResult({id,listed,timezone,refreshing,onChanged}:{id:string;lis
   const excelPartRows=(params.get('excelPartRows')??'').split(',').map(Number).filter(n=>Number.isFinite(n)&&n>0);
   const excelTargetMin=Number(params.get('excelTargetMin'))||0;
   const excelCurrentMin=Number(params.get('excelCurrentMin'))||0;
-  const excelAutoFix=excelRow&&(
+  const excelAutoFix=excelRow?(
     (excelMode==='move'&&excelFromDay&&excelToDay)
       ? {
           mode:'move' as const,
@@ -258,7 +258,7 @@ function AnalysisResult({id,listed,timezone,refreshing,onChanged}:{id:string;lis
             afterPct:Number(params.get('excelAfterPct'))||undefined,
           }
         : null
-  );
+  ):null;
   const mayEditWorkbook=hasPermission(profile,'edit_source_workbook');
   const query=useApiQuery(()=>listed?Promise.resolve(listed):request<Run>(`${base}/${encodeURIComponent(id)}`),
     [id,listed?.revision,listed?.state],run=>!listed&&pending(run));

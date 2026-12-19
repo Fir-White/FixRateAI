@@ -18,7 +18,7 @@ export const isUnassigned = (task: MaintenanceTask) => task.state==="draft" && t
 export const isTaskOverdue = (task: MaintenanceTask) => isOpenTask(task) && (task.isOverdue || task.deadlineBreached);
 export function matchesTaskFilter(task: MaintenanceTask, filter: TaskFilter): boolean {
   switch(filter) {
-    case "all": return true;
+    case "all": return task.state!=="cancelled";
     case "open": return isOpenTask(task);
     case "unassigned": return isUnassigned(task);
     case "overdue": return isTaskOverdue(task);

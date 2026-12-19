@@ -51,7 +51,7 @@ export function TasksPage() {
   const mayCheckPlans=!DEMO_MODE&&(profile?.role==="chief_engineer"||profile?.role==="engineer")&&hasPermission(profile,"edit_plan")&&hasPermission(profile,"edit_source_workbook");
   const pendingPlans=useApiQuery(()=>mayCheckPlans?request<{items:{analysis_id:string;revision:number;month:string;order_count:number;job_count:number;assigned:boolean}[]}>("/api/v1/maintenance/document-analyses?training=true"):Promise.resolve({items:[]}),[mayCheckPlans]);
   const unissuedPlan=pendingPlans.data?.items.find(p=>!p.assigned);
-  const primaryFilters=TASK_FILTERS.filter(item=>["all","assigned","in_progress","submitted","accepted","unassigned","attention"].includes(item.value));
+  const primaryFilters=TASK_FILTERS.filter(item=>["all","assigned","in_progress","submitted","accepted","unassigned","attention","cancelled"].includes(item.value));
   const ordered=[...tasks].sort((a,b)=>taskPriority(a)-taskPriority(b)||(a.mandatoryDueDate??a.scheduledStart??"z").localeCompare(b.mandatoryDueDate??b.scheduledStart??"z")||a.id.localeCompare(b.id));
   const pageCount=Math.max(1,Math.ceil(ordered.length/25));
   const requestedPage=Number(params.get("page")??1);

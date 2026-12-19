@@ -1,7 +1,7 @@
 """Read models for the SPA. Missing persisted facts remain null, never fixtures."""
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from calendar import monthrange
 from zoneinfo import ZoneInfo
 
@@ -420,6 +420,48 @@ class Views:
                 isOverdue=entry.regulatory_deadline_on < today and not done and not cancelled,
                 requiresInput=rule.publication_status != "published" or not binding,
                 taskId=str(orders[0].work_order_id) if orders else None))
+        # Also include active Excel / direct work orders that do not have a schedule_entry_id
+        month_start_utc = datetime(year, month, 1, 0, 0, tzinfo=tz) - timedelta(days=1)
+        month_end_utc = datetime(year, month, monthrange(year, month)[1], 23, 59, 59, tzinfo=tz) + timedelta(days=1)
+        standalone_orders = self.session.scalars(select(order_type).where(
+            order_type.site_id == self.principal.site_id,
+            order_type.schedule_entry_id.is_(None),
+            order_type.status != "cancelled",
+            order_type.planned_start_at.is_not(None),
+            order_type.planned_start_at.between(month_start_utc, month_end_utc),
+        )).all()
+        if standalone_orders:
+            self.prefetch("work_order_equipment", "work_order_id")
+            for order in standalone_orders:
+                if visible_orders is not None and order.work_order_id not in visible_orders:
+                    continue
+                local_start = order.planned_start_at.astimezone(tz)
+                occ_date = local_start.date()
+                if not (first <= occ_date <= last):
+                    continue
+                snap = order.operation_snapshot if isinstance(order.operation_snapshot, dict) else {}
+                links = self.rows("work_order_equipment", work_order_id=order.work_order_id)
+                eq = self.one("equipment", equipment_id=links[0].equipment_id) if links else None
+                eq_name = eq.name if eq else (snap.get("service_target") or "Не указано")
+                done = order.status == "completed"
+                due_date_val = order.regulatory_deadline_at.astimezone(tz).date() if order.regulatory_deadline_at else occ_date
+                items.append(dict(
+                    id=str(order.work_order_id),
+                    occurrenceDate=iso(occ_date),
+                    sourceDate=str(snap.get("worksheet_due_date") or iso(due_date_val)),
+                    executionSlot=None,
+                    scheduledStartAt=iso(local_start),
+                    scheduledEndAt=iso(order.planned_end_at.astimezone(tz)) if order.planned_end_at else None,
+                    equipmentId=str(eq.equipment_id) if eq else None,
+                    equipmentName=str(eq_name),
+                    operationCode=str(snap.get("code") or f"WO-{str(order.work_order_id)[:6]}"),
+                    operationTitle=str(snap.get("title") or "Работа ТО"),
+                    maintenanceType=snap.get("maintenance_type"),
+                    status="fulfilled" if done else "planned",
+                    isOverdue=due_date_val < today and not done,
+                    requiresInput=False,
+                    taskId=str(order.work_order_id),
+                ))
         return sorted(items, key=lambda item: (item["occurrenceDate"], item["scheduledStartAt"] or "", item["id"]))
 
     def comparisons(self):
