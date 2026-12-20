@@ -4,6 +4,7 @@ import {request} from '@/shared/api/request';
 import {useApiQuery} from '@/shared/lib/useApiQuery';
 import {Button} from '@/shared/ui/Button';
 import {Callout} from '@/shared/ui/Callout';
+import {Modal} from '@/shared/ui/Modal';
 import {useSession} from '@/shared/session/SessionContext';
 import {hasPermission} from '@/shared/lib/roles';
 import {TrainingBoard} from './TrainingBoard';
@@ -19,7 +20,7 @@ const base='/api/v1/maintenance/document-analyses';
 const DocumentMonth=lazy(()=>import('./DocumentMonth'));
 type Page<T>={items:T[];total:number};
 type Run={analysis_id:string;book_id?:string;filename:string;version:number;state:string;revision:number;error_code?:string;batch_pending?:boolean;
-  training_revision?:number;training_state?:string;created_at?:string;updated_at?:string;external_consent?:boolean;
+  training_revision?:number;training_state?:string;created_at?:string;updated_at?:string;external_consent?:boolean;deletable?:boolean;delete_token?:string|null;
   source_sha256:string;manifest:{provider?:string;candidate_count?:number;relation_count?:number;linked_rows?:number;
     engineering?:{rules:number;entities:number;ambiguities:number;rows:number;context_cells:number;rejected?:number;rejected_links?:number;local_facts?:number;
       categories?:Record<string,string>;points?:Record<string,number[]>};
@@ -478,7 +479,7 @@ function PlanTab({calendar,id,onScenarioChanged}:{calendar:Calendar|null;id:stri
   </div>;
 }
 
-function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onChanged:()=>void}){
+function AnalysisResult({id,timezone,onChanged,onRequestDelete}:{id:string;timezone?:string;onChanged:()=>void;onRequestDelete?:(run:Run)=>void}){
   const {profile}=useSession();
   const [params,setParams]=useSearchParams();
   const [opened,remember]=useState({plan:false,excel:false});
@@ -585,9 +586,13 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
   return <section className="min-w-0 space-y-4" aria-label="Документ">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <button type="button" className="text-sm font-medium text-accent underline" onClick={backToDocuments}>← Все документы</button>
-      <span className={`rounded-md px-2.5 py-1 text-xs font-semibold ${stateTone[run.state]??stateTone.queued}`} role="status">
-        {states[run.state]??run.state}
-      </span>
+      <div className="flex flex-wrap items-center gap-2">
+        {profile?.role==='chief_engineer'&&run.deletable===true&&onRequestDelete&&
+          <Button type="button" size="sm" variant="danger" onClick={()=>onRequestDelete(run)}>Удалить документ</Button>}
+        <span className={`rounded-md px-2.5 py-1 text-xs font-semibold ${stateTone[run.state]??stateTone.queued}`} role="status">
+          {states[run.state]??run.state}
+        </span>
+      </div>
     </div>
     <header className="space-y-1">
       <h3 className="break-words text-xl font-semibold">{run.filename} <span className="text-base font-normal text-muted">· версия {run.version}</span></h3>
@@ -696,6 +701,14 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [refresh,setRefresh]=useState(0);
+  const [deleteTarget,setDeleteTarget]=useState<Run|null>(null);
+  const [deletePassword,setDeletePassword]=useState('');
+  const [deleteAck,setDeleteAck]=useState(false);
+  const [deleteBusy,setDeleteBusy]=useState(false);
+  const [deleteChecking,setDeleteChecking]=useState(false);
+  const [deleteError,setDeleteError]=useState('');
+  const [deleteNotice,setDeleteNotice]=useState('');
+  const deleteKeys=useRef<Record<string,string>>({});
   const key=useRef('');
   const mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
@@ -726,6 +739,47 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
       ||next.reduce((size,f)=>size+f.size,0)>20*1024*1024;
     setError(invalid?'Выберите до 10 файлов .xlsx, до 5 МБ каждый и до 20 МБ всего.': '');
     setFiles(invalid?[]:next);
+  }
+  async function requestDelete(run:Run){
+    if(deleteBusy||deleteChecking)return;
+    setDeleteNotice('');setDeleteError('');
+    setDeleteChecking(true);
+    try{
+      const fresh=await request<Run>(`${base}/${encodeURIComponent(run.analysis_id)}`);
+      if(fresh.deletable===true&&fresh.delete_token)openDelete(fresh);
+      else setError('Документ сейчас нельзя удалить: дождитесь завершения анализа или обновите страницу.');
+    }catch(failure){setError(message(failure));}
+    finally{setDeleteChecking(false);}
+  }
+  function openDelete(run:Run){
+    setDeleteTarget(run);setDeletePassword('');setDeleteAck(false);setDeleteError('');
+  }
+  function closeDelete(){
+    if(deleteBusy)return;
+    setDeleteTarget(null);setDeletePassword('');setDeleteAck(false);setDeleteError('');
+  }
+  async function confirmDelete(event:React.FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!deleteTarget||deleteBusy||!deletePassword||!deleteAck)return;
+    setDeleteBusy(true);setDeleteError('');
+    try{
+      const id=deleteTarget.analysis_id;
+      const key=deleteKeys.current[id]||=crypto.randomUUID();
+      await request(`${base}/${encodeURIComponent(id)}/delete`,{method:'POST',body:JSON.stringify({
+        request_id:key,expected_revision:deleteTarget.revision,password:deletePassword,acknowledge_permanent:true,delete_token:deleteTarget.delete_token,
+      })});
+      const removedId=id;
+      delete deleteKeys.current[removedId];
+      setDeleteTarget(null);setDeletePassword('');setDeleteAck(false);
+      setDeleteNotice('Документ и все связанные данные удалены.');
+      setRefresh(n=>n+1);
+      if(selected===removedId)setParams(previous=>{
+        const next=new URLSearchParams(previous);
+        next.delete('analysis');next.delete('tab');next.delete('trainingVersion');
+        for(const k of ['sheet','excelRow','excelColumn','excelNonce','excelHint','excelMode','excelFromDay','excelToDay','excelPartRows','excelTargetMin','excelCurrentMin','excelTitle','excelFromPct','excelAfterPct'])next.delete(k);
+        return next;
+      });
+    }catch(failure){setDeleteError(message(failure));}finally{setDeleteBusy(false);}
   }
   function selectAnalysis(analysisId:string){
     setParams(previous=>{
@@ -893,9 +947,13 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
                       </span>
                     </td>
                     <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                      <Link to={`/documents?analysis=${r.analysis_id}`} className="font-medium text-accent hover:underline">
-                        Открыть →
-                      </Link>
+                      <div className="flex items-center justify-end gap-2">
+                        {profile?.role==='chief_engineer'&&r.deletable===true&&
+                          <Button type="button" size="sm" variant="danger" disabled={deleteBusy||deleteChecking} aria-label={`Удалить документ: ${r.filename}`} onClick={()=>void requestDelete(r)}>Удалить</Button>}
+                        <Link to={`/documents?analysis=${r.analysis_id}`} className="font-medium text-accent hover:underline">
+                          Открыть →
+                        </Link>
+                      </div>
                     </td>
                   </tr>;
                 })}
@@ -908,6 +966,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
   </section>;
 
   return <div className="space-y-5">
+    {deleteNotice&&<p role="status" className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">{deleteNotice}</p>}
     {!selected&&<div className="flex flex-wrap items-start justify-between gap-3">
       <div className="space-y-1">
         <h2 className="text-lg font-semibold">Документы объекта</h2>
@@ -919,6 +978,23 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
       {!uploadOpen&&<Button variant="secondary" onClick={()=>setUploadOpen(true)}>+ Загрузить документы</Button>}
     </div>}
     {uploadForm}
-    {selected?<AnalysisResult key={`${selected}:${refresh}`} id={selected} timezone={timezone} onChanged={()=>setRefresh(n=>n+1)}/>:library}
+    {selected?<AnalysisResult key={`${selected}:${refresh}`} id={selected} timezone={timezone} onChanged={()=>setRefresh(n=>n+1)} onRequestDelete={requestDelete}/>:library}
+    <Modal open={!!deleteTarget} title="Удалить документ навсегда?" tone="danger" onClose={closeDelete}
+      description={deleteTarget?`Файл «${deleteTarget.filename}» (версия ${deleteTarget.version}) и все связанные с ним данные будут удалены.`:'Удаление документа и связанных данных.'}
+      footer={<>
+        <Button type="button" variant="secondary" disabled={deleteBusy} onClick={closeDelete}>Отмена</Button>
+        <Button type="submit" form="permanent-delete-form" variant="danger" disabled={deleteBusy||!deletePassword||!deleteAck}>{deleteBusy?'Удаляем…':'Удалить навсегда'}</Button>
+      </>}>
+      <form id="permanent-delete-form" className="space-y-4 text-sm" onSubmit={e=>void confirmDelete(e)}>
+        <Callout tone="danger">Будут удалены исходный Excel и все его версии, история анализов, уточнения, версии плана, созданные документом наряды и назначения, черновые регламенты и правила, а также созданные им шаблоны работ, системы и оборудование, если они не используются другими разделами. Действие необратимо.</Callout>
+        <label className="block space-y-1"><span className="font-medium">Пароль главного инженера</span>
+          <input aria-label="Пароль главного инженера" type="password" autoComplete="current-password" required disabled={deleteBusy}
+            value={deletePassword} onChange={e=>setDeletePassword(e.target.value)}
+            className="block w-full rounded-lg border border-line bg-canvas-soft px-3 py-2 text-ink"/></label>
+        <label className="flex items-start gap-2"><input type="checkbox" checked={deleteAck} disabled={deleteBusy}
+          onChange={e=>setDeleteAck(e.target.checked)}/><span>Подтверждаю полное удаление документа и связанных данных без возможности восстановления.</span></label>
+        {deleteError&&<p role="alert" className="text-sm text-rose-300">{deleteError}</p>}
+      </form>
+    </Modal>
   </div>;
 }

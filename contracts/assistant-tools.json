@@ -9367,6 +9367,53 @@
       "operator": "confirmation"
     },
     {
+      "name": "document_analysis_delete",
+      "title": "Полностью удалить загруженный Excel-документ и все связанные данные объекта: версии файла, анализы, уточнения, планы, наряды, созданные документом черновые регламенты, шаблоны, системы и оборудование. Только главный инженер; требуется явное подтверждение и пароль.",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/delete",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [
+        "password"
+      ],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.delete_analysis",
+      "operation_id": "delete_analysis_api_v1_maintenance_document_analyses__analysis_id__delete_post",
+      "argument_fields": {
+        "path": [
+          "analysis_id"
+        ],
+        "query": [],
+        "body": [
+          "acknowledge_permanent",
+          "delete_token",
+          "expected_revision",
+          "password",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "document_analysis_read",
+      "operator": "unavailable"
+    },
+    {
       "name": "workbook_schedules",
       "title": "Найти графики объекта. Руководителю доступны сохранённые планы закупок с kind=procurement_plan",
       "method": "GET",

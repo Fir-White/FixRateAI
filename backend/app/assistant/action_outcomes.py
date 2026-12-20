@@ -19,7 +19,7 @@ from sqlalchemy import text
 EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
 SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'component_install', 'component_replace', 'procurement_line_save', 'procurement_reminder_save', 'component_reminder_save', 'catalog_decision', 'instruction_generate',
-                                 'document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_candidate_confirm','training_plan_change',
+                                 'document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_analysis_delete','document_candidate_confirm','training_plan_change',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
                                   'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
                                     'workbook_row_links_save','workbook_norm_decide','portfolio_monthly_assembly',
@@ -758,6 +758,23 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
             checks.append(saved.get("request_id")==str(arguments["body"]["request_id"]))
             return _outcome("confirmed" if all(checks) else "unverified","training_plan_readback",
                             before,receipt,value,checks)
+        if tool.name=='document_analysis_delete':
+            value=_unwrap(receipt) or {}
+            identity=_uuid(arguments.get('path',{}).get('analysis_id'))
+            checks=[identity is not None,value.get('deleted') is True,
+                    _uuid(value.get('analysis_id'))==identity,
+                    (before or {}).get('analysis_id')==identity]
+            if not all(checks):
+                return _outcome('unverified','document_delete_receipt_missing',before,receipt,value,checks)
+            read=next(item for item in TOOLS if item.name=='document_analysis_read')
+            try:
+                after=await invoke(app,read,validate_arguments(app,read,{'path':{'analysis_id':identity}}),headers)
+            except HTTPException as error:
+                if error.status_code!=404:
+                    raise
+                return _outcome('confirmed','document_removed',before,receipt,
+                                {'analysis_id':identity,'deleted':True},checks+[True])
+            return _outcome('unverified','document_still_readable',before,receipt,after,checks+[False])
         if tool.name=='document_candidate_confirm':
             value=_unwrap(receipt) or {}
             identity=_uuid(value.get('decision_id'))

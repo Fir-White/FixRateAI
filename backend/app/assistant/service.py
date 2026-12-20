@@ -492,7 +492,8 @@ async def confirm(app,session,principal,row,headers,secret_values=None):
         status='uncertain' if tool.name in ('document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_candidate_confirm','training_plan_change',
              'catalog_decision','instruction_generate','workbook_instruction_apply',
             'workbook_operation_apply','task_instruction_change_confirm','started_instruction_propose',
-             'started_instruction_confirm','workbook_delete','workbook_row_links_save','workbook_norm_decide','portfolio_monthly_assembly'
+             'started_instruction_confirm','workbook_delete','workbook_row_links_save','workbook_norm_decide','portfolio_monthly_assembly',
+             'document_analysis_delete'
             ) and verification['status']!='confirmed' else 'succeeded'
         result=dict(data=bounded(value),verification=verification)
     except HTTPException as exc:

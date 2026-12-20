@@ -1,6 +1,7 @@
 """Register immutable source versions and local analysis jobs in one site transaction."""
 from hashlib import sha256
 import json
+from typing import Literal
 from uuid import UUID, uuid5
 
 from fastapi import Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -19,17 +20,31 @@ from app.document_analysis.extract import extract
 
 
 BASE = "/api/v1/maintenance/document-analyses"
-_READ_RUN = """SELECT r.*,w.filename,EXISTS (
+_READ_RUN = """SELECT r.*,w.filename,w.analysis_only,EXISTS (
     SELECT 1 FROM document_batch_members m JOIN document_batch_members other USING(site_id,batch_id)
     JOIN workbook_analysis_runs sibling ON sibling.site_id=other.site_id AND sibling.analysis_id=other.analysis_id
     WHERE m.site_id=r.site_id AND m.analysis_id=r.analysis_id AND sibling.state IN ('running','queued')
-) AS batch_pending FROM workbook_analysis_runs r JOIN source_workbooks w USING(site_id,book_id)"""
+) AS batch_pending,EXISTS (
+    SELECT 1 FROM workbook_analysis_runs active WHERE active.site_id=r.site_id AND active.book_id=r.book_id
+      AND active.state IN ('running','queued')
+) AS active_sibling FROM workbook_analysis_runs r JOIN source_workbooks w USING(site_id,book_id)"""
+
+
+def _deletable(row):
+    return (bool(row["analysis_only"]) and row["state"] not in ("queued", "running")
+            and not row["active_sibling"])
 
 
 class CancelAnalysis(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
     expected_revision: int = Field(ge=1, le=2147483647)
+
+
+class PermanentDeleteAnalysis(CancelAnalysis):
+    acknowledge_permanent: Literal[True]
+    password: str = Field(min_length=1, max_length=1024)
+    delete_token: str | None = Field(default=None, min_length=16, max_length=128)
 
 
 class ExistingAnalysis(BaseModel):
@@ -319,7 +334,9 @@ def register_routes(app, views):
                 (SELECT count(*) FROM document_registry_conflicts WHERE site_id=:site) AS conflicts
                 """),params).mappings().one())
         return dict(items=[dict(_public_run(row),filename=row["filename"],batch_pending=row["batch_pending"],
-                                training_revision=row["training_revision"],training_state=row["training_state"]) for row in rows],total=total,**summary)
+                                training_revision=row["training_revision"],training_state=row["training_state"],
+                                deletable=_deletable(row))
+                           for row in rows],total=total,**summary)
 
     @app.get(BASE+"/{analysis_id}")
     def get_analysis(analysis_id: UUID, response: Response,
@@ -331,7 +348,11 @@ def register_routes(app, views):
         if not row:
             raise HTTPException(404,"Анализ не найден.")
         response.headers["Cache-Control"]="private, no-store"
-        result=dict(_public_run(row),filename=row["filename"],batch_pending=row["batch_pending"])
+        deletable=_deletable(row)
+        from .document_purge import delete_token
+        result=dict(_public_run(row),filename=row["filename"],batch_pending=row["batch_pending"],
+                    deletable=deletable,
+                    delete_token=(delete_token(v.session,v.principal.site_id,row["book_id"]) if deletable else None))
         if row["state"]=="cancelled":
             result["training_revision"]=v.session.scalar(text("""SELECT max(revision) FROM training_plan_versions
                 WHERE site_id=:site AND analysis_id=:id"""),dict(site=v.principal.site_id,id=analysis_id))
@@ -729,6 +750,15 @@ def register_routes(app, views):
             _audit(v,"workbook_analysis_runs",receipt,"undo",dict(intent=intent,response=result))
             return result
 
+    @app.post(BASE+"/{analysis_id}/delete")
+    def delete_analysis(analysis_id: UUID, command: PermanentDeleteAnalysis, response: Response, v=Depends(views)):
+        from .document_purge import permanent_delete
+        require_editor(v)
+        response.headers["Cache-Control"]="private, no-store"
+        with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
+            return permanent_delete(v, analysis_id, command.expected_revision,
+                                    command.password, command.request_id, command.delete_token)
+
     @app.post(BASE+"/{analysis_id}/retry",status_code=202)
     def retry(analysis_id: UUID, command: RetryAnalysis, response: Response, v=Depends(views)):
         require_editor(v)
@@ -856,6 +886,10 @@ def register_batch(v, request_id: UUID, files: list[tuple[str, bytes]], *, exter
         if previous:
             if previous["digest"] != digest:
                 raise HTTPException(409, "Ключ повтора использован с другим пакетом.")
+            if not v.session.scalar(text("""SELECT count(*) FROM workbook_analysis_runs
+                    WHERE site_id=:site AND analysis_id=ANY(CAST(:ids AS uuid[]))"""),
+                    dict(site=site, ids=[UUID(entry["analysis_id"]) for entry in previous["response"]])) == len(previous["response"]):
+                raise HTTPException(409, "Прежний результат загрузки удалён; укажите новый ключ запроса.")
             for entry in previous["response"]:
                 backfill_school_registry(v, UUID(entry["analysis_id"]), _locked=True)
             return previous["response"]

@@ -27,6 +27,33 @@ it('opens local preview while the remote worker is still running',async()=>{
   await waitFor(()=>expect(calls.some(url=>url.endsWith('/running/source-calendar'))).toBe(true));
   expect(calls.some(url=>url.includes('/candidates'))).toBe(false);
 });
+it('lets the chief engineer permanently delete a document only after password and acknowledgement',async()=>{
+  const run={analysis_id:'book-a',book_id:'b',filename:'Удалить.xlsx',version:1,state:'partial',revision:3,deletable:true,delete_token:'a'.repeat(64),manifest:{}};
+  const listed={...run,delete_token:null};
+  const posts:{url:string;body:unknown}[]=[];
+  vi.stubGlobal('fetch',async(url:string,options:RequestInit={})=>{
+    if(options.method==='POST'){
+      posts.push({url,body:JSON.parse(String(options.body))});
+      return Response.json({deleted:true,counts:{}});
+    }
+    if(url.endsWith('/source-calendar'))return Response.json({calendar:null});
+    if(url.includes('/document-analyses/book-a'))return Response.json(run);
+    return Response.json({items:[listed],total:1});
+  });
+  wrap();
+  fireEvent.click(await screen.findByRole('button',{name:'Удалить документ: Удалить.xlsx'}));
+  expect(await screen.findByRole('dialog')).toBeVisible();
+  const submit=screen.getByRole('button',{name:'Удалить навсегда'});
+  expect(submit).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Пароль главного инженера'),{target:{value:'secret-password'}});
+  fireEvent.click(screen.getByLabelText(/Подтверждаю полное удаление/));
+  expect(submit).toBeEnabled();
+  fireEvent.click(submit);
+  await waitFor(()=>expect(posts).toHaveLength(1));
+  expect(posts[0].url).toContain('/document-analyses/book-a/delete');
+  expect(posts[0].body).toMatchObject({expected_revision:3,password:'secret-password',acknowledge_permanent:true,delete_token:'a'.repeat(64)});
+  expect(await screen.findByText('Документ и все связанные данные удалены.')).toBeVisible();
+});
 it('offers only local recovery for an unknown external charge',async()=>{
   const run={analysis_id:'failed',book_id:'book',version:3,source_sha256:'a'.repeat(64),state:'failed',
     filename:'source.xlsx',external_consent:true,error_code:'EXTERNAL_OUTCOME_UNKNOWN',revision:4,manifest:{}};

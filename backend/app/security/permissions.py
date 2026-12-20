@@ -29,6 +29,7 @@ TOOL_PERMISSIONS = {
     "ai_model_select": "configure_ai_model",
     "system_create": "create_system",
     "document_analysis_undo": "edit_source_workbook",
+    "document_analysis_delete": "edit_source_workbook",
     "document_source_calendar": "edit_source_workbook",
     "document_clarifications": "edit_source_workbook",
     "document_clarification_resolve": "edit_source_workbook",

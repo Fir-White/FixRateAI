@@ -64,6 +64,7 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "document_candidate_matches","document_candidate_confirm","document_decision_read",
             "document_clarifications","document_clarification_resolve","document_staffing",
             "document_analysis_cancel","document_analysis_undo","document_analysis_retry",
+            "document_analysis_delete",
             "training_plan_read","training_plan_change","training_plan_export",
             "workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
             "workbook_from_registry", "workbook_cells_save", "workbook_type", "workbook_delete",

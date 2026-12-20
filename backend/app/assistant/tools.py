@@ -642,6 +642,16 @@ async def preflight(app,tool,args,headers,*,assignment_summary=None):
         if snapshot['requires_assigned_confirmation']!=body.get('confirm_assigned',False):
             raise HTTPException(409,'Перенос назначенного наряда требует отдельного подтверждения')
         return snapshot
+    if tool.name=='document_analysis_delete':
+        read=next(t for t in TOOLS if t.name=='document_analysis_read')
+        snapshot=await invoke(app,read,validate_arguments(app,read,
+            {'path':{'analysis_id':args['path']['analysis_id']}}),headers)
+        if not snapshot.get('deletable'):
+            raise HTTPException(409,'Документ сейчас нельзя удалить: дождитесь завершения анализа и убедитесь, что он загружен в «Документы объекта».')
+        if snapshot.get('revision') != args['body'].get('expected_revision'):
+            raise HTTPException(409,'Состояние документа изменилось. Обновите подтверждение удаления.')
+        args['body']['delete_token']=snapshot.get('delete_token')
+        return snapshot
     if not tool.before:return None
     before=next(t for t in TOOLS if t.name==tool.before)
     fields={f.name for f in route_for(app,before).dependant.path_params}
