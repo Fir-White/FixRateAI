@@ -93,7 +93,7 @@ test('opens the existing lightweight workbook explicitly from the catalog',async
   expect(await screen.findByRole('region',{name:'Редактор Excel'})).toBeVisible();
   expect(fakes.fromCatalog).toHaveBeenCalledWith('draft');
   expect(router.state.location.search).toMatch(/mode=workbooks.*book=book/);
-  expect(fakes.cells).toHaveBeenCalledWith('book',1,'',0,'',false);
+  await vi.waitFor(()=>expect(fakes.cells).toHaveBeenCalledWith('book',1,'',0,'',false));
 });
 
 test('lets the engineer change the default type and finish upload review without an edit',async()=>{

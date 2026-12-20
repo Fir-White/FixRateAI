@@ -132,6 +132,47 @@ class EmploymentEdit(Revision):
         return self
 
 
+class StaffCreate(Input):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    full_name: str = Field(min_length=1,max_length=256)
+    email: str = Field(min_length=3,max_length=320,pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+    password: str = Field(min_length=12,max_length=128)
+    role: Literal["director","chief_engineer","admin","dispatcher","engineer","executor"]
+    is_active: bool = True
+    employed_from: date | None = None
+    employed_until: date | None = None
+
+    @field_validator("full_name","email",mode="before")
+    @classmethod
+    def trim_staff_identity(cls,value):
+        return value.strip() if isinstance(value,str) else value
+
+    @model_validator(mode="after")
+    def valid_employment(self):
+        if self.employed_from and self.employed_until and self.employed_until < self.employed_from:
+            raise ValueError("employment ends before it starts")
+        return self
+
+
+class StaffAccountEdit(Input):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    expected_revision: int = Field(ge=1, strict=True)
+    full_name: str = Field(min_length=1,max_length=256)
+    email: str = Field(min_length=3,max_length=320,pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+    is_active: bool
+
+    @field_validator("full_name","email",mode="before")
+    @classmethod
+    def trim_account_identity(cls,value):
+        return value.strip() if isinstance(value,str) else value
+
+
+class StaffPasswordReset(Input):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    expected_revision: int = Field(ge=1, strict=True)
+    password: str = Field(min_length=12,max_length=128)
+
+
 class ApplicationDecision(EmploymentEdit):
     decision: Literal["accepted","rejected"] = "accepted"
 

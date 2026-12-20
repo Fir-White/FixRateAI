@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import {request} from '@/shared/api/request';
 import {useApiQuery} from '@/shared/lib/useApiQuery';
 import {Button} from '@/shared/ui/Button';
@@ -19,10 +19,11 @@ const num=(value:number)=>value.toLocaleString('ru-RU',{maximumFractionDigits:2}
 const hours=(minutes:number)=>`${num(minutes/60)} ч`;
 
 export function StaffingPanel({calendar,path}:{calendar:Calendar;path:string}){
-  const initial=calendar.days.length?3:1;
+  const initial=calendar.workers?.length||calendar.worker_count||1;
   const [workers,setWorkers]=useState(String(initial));
   const [capacity,setCapacity]=useState('');
   const [submitted,setSubmitted]=useState({workers:initial,capacity:''});
+  useEffect(()=>{setWorkers(String(initial));setSubmitted(prev=>({...prev,workers:initial}));},[initial]);
   const url=`${path}/staffing?workers=${submitted.workers}${submitted.capacity?`&capacity_minutes=${submitted.capacity}`:''}`;
   const query=useApiQuery(()=>request<Staffing>(url),[url]);
   const data=query.data;
@@ -102,7 +103,7 @@ export function StaffingPanel({calendar,path}:{calendar:Calendar;path:string}){
           </tr>)}</tbody>
         </table>
       </div>
-      <p className="text-xs text-muted">Доступно сотрудников в объекте: {data.available_workers}{data.roster_count?` (учебных: ${data.roster_count})`:''}. Сравнение вариантов не записывает план и наряды.</p>
+      <p className="text-xs text-muted">Доступно сотрудников в объекте: {data.available_workers}{data.roster_count?` (учебных: ${data.roster_count})`:''}. Расчёт рассчитан на любое число N; сравнение вариантов не записывает план и наряды.</p>
     </>}
   </section>;
 }

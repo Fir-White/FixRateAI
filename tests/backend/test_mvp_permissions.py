@@ -39,8 +39,9 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             assert any(row["task_id"] == TASK for row in response.json()["items"])
             profile = client.get("/api/v1/auth/session").json()["profile"]
             assert profile["role"] == role and profile["permissionProfile"] == "mvp"
-            assert client.get(API + "/users").status_code == 403
-            assert client.get(API + "/management/enrollment").status_code == 403
+            expected_administration = 200 if role == "chief_engineer" else 403
+            assert client.get(API + "/users").status_code == expected_administration
+            assert client.get(API + "/management/enrollment").status_code == expected_administration
             principal = Principal(uuid4(), uuid4(), role, "TEST", "test@example.test", "TEST", tz.key)
             scopes.append(ToolSession(app, principal, {}, uuid4(), {}, [], local_date=day))
         chief_native, engineer_native = (set(scope.definition) for scope in scopes)
@@ -61,6 +62,7 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "document_analysis_create","document_analysis_existing","document_analysis_list",
             "document_analysis_read","document_source_calendar","document_analysis_candidates",
             "document_candidate_matches","document_candidate_confirm","document_decision_read",
+            "document_clarifications","document_clarification_resolve","document_staffing",
             "document_analysis_cancel","document_analysis_undo","document_analysis_retry",
             "training_plan_read","training_plan_change","training_plan_export",
             "workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
@@ -75,6 +77,9 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "portfolio_workbook_evidence",
             "procurement_read", "procurement_history", "procurement_line_save",
             "procurement_reminder_read", "procurement_reminder_save", "component_reminder_read", "component_reminder_save",
+            "users_list", "enrollment_read", "enrollment_create", "application_decide",
+            "staff_edit", "staff_create", "staff_account_edit", "staff_credentials_reset",
+            "equipment_type_create",
         }
         assert engineer_native <= chief_native and engineer_api <= chief_api
         assert {"find_source_workbooks", "download_source_workbook", "compare_workbook_versions"} <= engineer_native
@@ -82,7 +87,7 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "order_table_apply", "report_review", "task_assign",
             "workbooks_list", "workbook_versions", "workbook_version", "workbook_version_diff", "workbook_download",
         } <= engineer_api
-        assert not ({"late_authorize", "publication_approve", "staff_edit"} & set(scopes[0].registry))
+        assert not ({"late_authorize", "publication_approve"} & set(scopes[0].registry))
         xlsx = f"{API}/equipment/{uuid4()}/service-configurations/{uuid4()}/xlsx"
         assert chief.get(xlsx).status_code == 404
         assert engineer.get(xlsx).status_code == 403
@@ -159,7 +164,7 @@ def test_mvp_chief_explicitly_approves_a_service_draft_without_other_approval_ri
     assert approved.json()['enabled'] is True
     permissions = admin.chief.get('/api/v1/auth/session').json()['profile']['permissions']
     assert 'approve_service' in permissions
-    assert 'approve_exception' not in permissions and 'site_access' not in permissions
+    assert 'approve_exception' not in permissions and 'site_access' in permissions
     foreign = admin.chief.post(f"{API}/equipment/{uuid4()}/service-configurations", json=body)
     assert foreign.status_code == 404
 

@@ -22,12 +22,18 @@ test('document clarifications interactive',async({page,browser})=>{
   await works.waitFor({timeout:30000});
   const questions=page.getByRole('region',{name:'Вопросы по документу'});
   await expect(questions).toBeVisible({timeout:20000});
+  await expect(page.getByText('Указать данные в этой карточке').first()).toBeVisible();
   const card=questions.locator('article').filter({hasText:'Не указана длительность'});
   await expect(card).toBeVisible();
   await card.getByLabel('Длительность',{exact:true}).fill('20');
   await card.getByRole('button',{name:'Подтвердить',exact:true}).click();
   await expect(works.getByText(/Готово к планированию · 2/)).toBeVisible({timeout:20000});
   await expect(works.getByText(/Проверка связи/).first()).toBeVisible();
+  await works.getByRole('button',{name:'Открыть строку в таблице',exact:true}).first().click();
+  await expect(page).toHaveURL(/excelRow=\d+/);
+  await expect(page.locator('[role="gridcell"][aria-selected="true"]').first()).toBeVisible({timeout:20000});
+  await page.getByRole('tab',{name:'Работы',exact:true}).click();
+  await expect(works).toBeVisible();
   await page.screenshot({path:join(process.env.FIXRATE_E2E_OUTPUT!,'clarifications-resolved-1440.png'),animations:'disabled'});
 
   await page.getByRole('button',{name:'Подготовить график',exact:true}).click();

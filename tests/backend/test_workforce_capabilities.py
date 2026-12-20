@@ -43,13 +43,13 @@ def test_workforce_capabilities_match_current_profile_without_read_side_effects(
         assert response.status_code == 200, response.text
         assert response.json()["capabilities"] == dict(
             edit_workforce=role in ("chief_engineer", "engineer", "dispatcher", "admin"),
-            manage_access=role == "admin" or (role == "chief_engineer" and profile == "legacy"))
+            manage_access=role in ("admin", "chief_engineer"))
         assert actor.get(PREFIX + "/management/enrollment").status_code == (
             200 if response.json()["capabilities"]["manage_access"] else 403)
 
 
 @pytest.mark.parametrize("profile", ["legacy", "mvp"])
-def test_chief_operational_capability_supports_shift_and_crew_without_access_grant(
+def test_chief_operational_capability_supports_shift_crew_and_staff(
         managed, monkeypatch, profile):
     engine, _, admin, _, ids = managed
     worker, _ = join(managed)
@@ -68,10 +68,9 @@ def test_chief_operational_capability_supports_shift_and_crew_without_access_gra
     crew = actor.post(PREFIX + "/management/crews", json=dict(
         name="Synthetic operational crew", members=[dict(user_id=worker, valid_from=date.today().isoformat())]))
     assert crew.status_code == 201, crew.text
-    if profile == "mvp":
-        denied = actor.put(PREFIX + f"/management/staff/{worker}", json=dict(
-            expected_revision=1, role="admin", is_active=True))
-        assert denied.status_code == 403, denied.text
+    allowed = actor.put(PREFIX + f"/management/staff/{worker}", json=dict(
+        expected_revision=1, role="executor", is_active=True))
+    assert allowed.status_code == 200, allowed.text
     with engine.connect() as conn:
         assert conn.scalar(text("SELECT revision FROM employee_shift_rules WHERE shift_rule_id=:id"),
                            dict(id=shift_id)) == 2

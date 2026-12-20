@@ -42,13 +42,16 @@ def test_entire_authenticated_business_api_is_accounted_for(assistant_case):
                      'annual_procurement_item_receive'}
     assert all(t.mode=='read' or t.name in director_writes or t.name.startswith(('notification','profile_email','site_switch','session_logout')) for t in available(app,'director').values())
     assert 'staff_edit' in available(app,'admin') and 'staff_edit' not in available(app,'engineer')
-    permitted={'users_list','enrollment_read','enrollment_create','application_decide','staff_edit','equipment_type_create'}
+    permitted={'users_list','enrollment_read','enrollment_create','application_decide','staff_edit',
+               'staff_create','staff_account_edit','staff_credentials_reset','equipment_type_create'}
     if os.environ.get('FIXRATE_PERMISSION_PROFILE') == 'mvp':
-        assert (permitted | {'operation_edit'}).isdisjoint(available(app,'chief_engineer'))
+        assert {'operation_edit'}.isdisjoint(available(app,'chief_engineer'))
+        assert permitted <= available(app,'chief_engineer').keys()
         assert permitted <= available(app,'admin').keys()
     else:
         assert permitted <= available(app,'chief_engineer').keys()
         assert 'operation_edit' in available(app,'chief_engineer')
+        assert permitted <= available(app,'admin').keys()
     assert permitted.isdisjoint(available(app,'dispatcher'))
     assert 'operation_edit' not in available(app,'executor')
     assert 'photo_upload' in available(app,'executor') and 'photo_upload' not in available(app,'director')

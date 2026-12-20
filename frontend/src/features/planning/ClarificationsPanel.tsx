@@ -64,14 +64,15 @@ export function ClarificationsPanel({calendar,path,onResolved,compact=false}:{
   </section>;
 }
 
-function ClarificationCard({item,kind,status,locked,rows,busy,onSend,onReset}:{
+function ClarificationCard({item,kind,status,locked,rows,busy,onSend,onReset,onlyRows}:{
   item:Clarification;kind:string;status:string;locked:boolean;
   rows:{row:number;op?:Work}[];
   busy:boolean;
   onSend:(action:'confirm'|'defer',body:Record<string,unknown>)=>void;
   onReset:()=>void;
+  onlyRows?:number[];
 }){
-  const [selected,select]=useState<number[]>(()=>defaultSelected(item));
+  const [selected,select]=useState<number[]>(()=>onlyRows??defaultSelected(item));
   const [value,setValue]=useState('');
   const [unit,setUnit]=useState<'minutes'|'hours'>('minutes');
   const [frequency,setFrequency]=useState('');
@@ -123,7 +124,9 @@ function ClarificationCard({item,kind,status,locked,rows,busy,onSend,onReset}:{
     {locked?<div className="text-xs text-muted">
       Решение уже применено. <button type="button" className="ml-1 text-accent underline" disabled={busy} onClick={onReset}>Изменить решение</button>
     </div>:<>
-      {needsRows&&rows.length>0&&<div className="space-y-1">
+      {needsRows&&rows.length>0&&(onlyRows ? <p className="text-xs text-muted">
+        Строка {onlyRows[0]} · {rows.find(r=>r.row===onlyRows[0])?.op?.title||'работа'}
+      </p> : <div className="space-y-1">
         <div className="flex flex-wrap gap-1.5">
           <button type="button" className="rounded border border-line px-2 py-1 text-xs" onClick={()=>select(rows.map(r=>r.row))}>
             Выбрать все · {rows.length}
@@ -141,7 +144,7 @@ function ClarificationCard({item,kind,status,locked,rows,busy,onSend,onReset}:{
             <span>{row} · {op?.title||'строка'}{op?.frequency?` · ${op.frequency}`:''}{op?.minutes?` · ${op.minutes} мин`:''}</span>
           </label>)}
         </div>
-      </div>}
+      </div>)}
       {kind==='duration'&&<div className="flex flex-wrap items-end gap-2">
         <label className="text-xs">Длительность
           <input className="mt-1 block w-32 rounded-lg border border-line bg-canvas-soft p-2" inputMode="decimal"
@@ -197,4 +200,45 @@ function ClarificationCard({item,kind,status,locked,rows,busy,onSend,onReset}:{
       </div>
     </>}
   </article>;
+}
+
+export function RowClarification({calendar,path,row,sheet,onResolved}:{
+  calendar:Calendar;path:string;row:number;sheet?:string;onResolved:()=>void;
+}){
+  const [busyId,setBusyId]=useState('');
+  const [error,setError]=useState('');
+  const [message,setMessage]=useState('');
+  const sourceSheet=sheet??calendar.source;
+  const inlineKinds=new Set(['duration','frequency','calendar']);
+  const items=(calendar.clarifications??[]).filter(item=>
+    inlineKinds.has(item.kind??item.id)&&
+    (item.sheet??calendar.source)===sourceSheet&&
+    (item.affected_rows??[]).includes(row)&&
+    !['confirmed','inherited'].includes(item.status??'open'));
+  if(!items.length)return null;
+  const op=[...calendar.tasks,...calendar.excluded].find(candidate=>
+    candidate.row===row&&(candidate.sheet??calendar.source)===sourceSheet);
+  async function send(item:Clarification,action:'confirm'|'defer'|'reset',body:Record<string,unknown>={}){
+    if(busyId)return;
+    setBusyId(item.id);setError('');setMessage('');
+    try{
+      await request(`${path}/clarifications/${encodeURIComponent(item.id)}`,{
+        method:'POST',body:JSON.stringify({request_id:crypto.randomUUID(),action,remember:true,
+          expected_revision:item.revision??0,...body}),
+      });
+      setMessage(action==='defer'?'Отложено.':action==='reset'?'Решение отменено.':'Сохранено; документ пересчитан.');
+      onResolved();
+    }catch(e){setError(errorMessage(e));}finally{setBusyId('');}
+  }
+  return <details className="mt-2 rounded-xl border border-accent/30 bg-accent/[0.04] p-3 text-xs">
+    <summary className="cursor-pointer font-medium text-accent">Указать данные в этой карточке</summary>
+    <div className="mt-2 space-y-2">
+      {message&&<p role="status" className="text-emerald-300">{message}</p>}
+      {error&&<p role="alert" className="text-rose-300">{error}</p>}
+      {items.map(item=><ClarificationCard key={item.id} item={item} kind={item.kind??item.id}
+        status={item.status??'open'} locked={item.status==='confirmed'}
+        rows={[{row,op}]} busy={busyId===item.id} onlyRows={[row]}
+        onSend={(action,body)=>void send(item,action,body)} onReset={()=>void send(item,'reset')}/>)}
+    </div>
+  </details>;
 }

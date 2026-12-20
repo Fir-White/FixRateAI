@@ -404,7 +404,10 @@ def register_routes(app, views):
                     plan=resolved
                     if plan.get("source"):
                         bind_registry(v.session,params,plan)
-                from .training_dispatch import roster
+                from .training_dispatch import roster, available_workers
+                plan["workers"]=available_workers(v)
+                plan["worker_count"]=len(plan["workers"])
+                plan["worker_slots"]=[item["slot"] for item in plan["workers"]]
                 active=bool(site_meta["is_training"] and plan.get("training") and not
                             (stopped or undone or original.replaced or plan.get("registry_issue")))
                 matching=current_plan and current_plan.get("source_sha256")==row["source_sha256"]

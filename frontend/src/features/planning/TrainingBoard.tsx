@@ -47,6 +47,9 @@ type Plan = {
   state: 'empty' | 'draft' | 'approved' | 'released';
   jobs: Job[];
   loads: number[];
+  workers?: number[];
+  worker_loads?: number[][];
+  worker_labels?: Record<string, string>;
   order_count: number;
   roster_key?: string;
   action?: Action;
@@ -86,7 +89,6 @@ const compactDur = (m: number) => {
 };
 const short = (s: string) => `${s.slice(8, 10)}.${s.slice(5, 7)} ${s.slice(11)}`;
 const clock = (minute: number) => `${String(Math.floor(((minute + 480) % 1440) / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
-const employee = (n: number) => `Сотрудник ${n}`;
 const field = 'min-w-0 rounded-lg border border-line bg-canvas-soft px-3 py-2 text-sm text-ink transition hover:border-line-strong focus:border-accent';
 const panel = 'min-w-0 rounded-2xl border border-line/80 bg-surface p-5';
 
@@ -109,7 +111,7 @@ function ShiftComparison({path,revision,capacity,reserve}:{path:string;revision:
   }
   return <details className={panel}>
     <summary className="cursor-pointer font-semibold">Хватит ли сотрудников?</summary>
-    <p className="my-3 text-sm text-muted">Проверка фонда одной смены. Сохраняются окна, закрепления и резерв {hrs(reserve)}.
+    <p className="my-3 text-sm text-muted">Проверка фонда смены каждого сотрудника. Сохраняются окна, закрепления и резерв {hrs(reserve)}.
       Расчёт не определяет минимальный штат и не учитывает работы без подтверждённых данных.</p>
     <form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault();void compare();}}>
       <label className="text-sm">Фонд ТО на смену, мин
@@ -202,7 +204,7 @@ function Board({
   const [params, setParams] = useSearchParams();
   const [wsTab, setWsTab] = useState<WorkspaceTab>('matrix');
   const [selectedTaskRow, setSelectedTaskRow] = useState<number | null>(null);
-  const [editor, edit] = useState<{ job: Job; day: number; time: string } | null>(null);
+  const [editor, edit] = useState<{ job: Job; day: number; time: string; worker: number } | null>(null);
   const [confirm, ask] = useState<Action | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, fail] = useState('');
@@ -249,6 +251,9 @@ function Board({
     const next = new URLSearchParams(params);
     next.set('tab', 'excel');
     next.set('excelRow', String(row));
+    next.set('excelNonce', crypto.randomUUID());
+    next.delete('excelColumn');
+    if (source.source) next.set('sheet', source.source);
     next.set('excelHint', hint);
     next.delete('excelFromDay');
     next.delete('excelToDay');
@@ -296,9 +301,23 @@ function Board({
   const nextEnd=new Date(Date.UTC(month.getFullYear(),month.getMonth()+2,0)).toISOString().slice(0,10);
   const dateName = month.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
   const tasks = useMemo(() => new Map(source.tasks.map(t => [t.row, t])), [source.tasks]);
+  const discoveredSlots = (plan.workers?.length ? plan.workers : source.workers?.map(w => w.slot)) ??
+    [...new Set([...plan.jobs.map(j => j.worker), ...(source.workers ?? []).map(w => w.slot)])].sort((a, b) => a - b);
+  const workerSlots = [...new Set(discoveredSlots)].sort((a, b) => a - b);
+  if (!workerSlots.length) workerSlots.push(1);
+  const employeeLabels: Record<string, string> = {
+    ...Object.fromEntries((source.workers ?? []).map(w => [String(w.slot), w.name])),
+    ...(plan.worker_labels ?? {}),
+  };
+  const workerCount = Math.max(1, workerSlots.length || plan.workers?.length || source.worker_count || 1);
+  const employeeName = (n: number) => employeeLabels[String(n)] || `Сотрудник ${n}`;
+  const dailyCapacity = source.capacity * workerCount;
+  const workerLoads = plan.worker_loads?.length ? plan.worker_loads :
+    source.days.map((_d, index) => workerSlots.map(slot => plan.jobs.filter(j => j.day === index + 1 && j.worker === slot)
+      .reduce((sum, j) => sum + (j.duration || j.minutes || 0), 0)));
   const total = loads.reduce((a, b) => a + b, 0);
-  const peakPct = source.capacity > 0 && loads.length > 0 ? Math.round((Math.max(...loads) / source.capacity) * 100) : 0;
-  const highLoadDays = loads.filter(l => l > source.capacity * 0.85).length;
+  const peakPct = dailyCapacity > 0 && loads.length > 0 ? Math.round((Math.max(...loads) / dailyCapacity) * 100) : 0;
+  const highLoadDays = loads.filter(l => l > dailyCapacity * 0.85).length;
 
   // Build matrix lookup: (taskRow, dayNum) -> list of jobs/occurrences
   const matrixIndex = useMemo(() => {
@@ -366,7 +385,7 @@ function Board({
     </div>
   );
 
-  const selectedDayPct = source.capacity > 0 ? Math.round(((loads[selected - 1] ?? 0) / source.capacity) * 100) : 0;
+  const selectedDayPct = dailyCapacity > 0 ? Math.round(((loads[selected - 1] ?? 0) / dailyCapacity) * 100) : 0;
 
   return (
     <section aria-label="План ТО" className="min-w-0 space-y-4">
@@ -422,7 +441,7 @@ function Board({
           </div>
         </div>
 
-        <p className="text-sm text-muted">{trainingSite?'Учебный объект':'Предварительный план по Excel'} · Вне расчёта: {source.excluded.length}. Численность персонала требует проверки.</p>
+        <p className="text-sm text-muted">{trainingSite?'Учебный объект':'Предварительный план по Excel'} · Сотрудников доступно: {workerCount} · Вне расчёта: {source.excluded.length}. Численность персонала требует проверки.</p>
         {!trainingSite&&<p>Расчёт использует условные смены. Для выпуска нарядов нужны подтверждённые смены и исполнители объекта.</p>}
         {plan.revision>0&&<p>Округление до целых минут: {num(source.minutes)} → {num(total)} мин.</p>}
         {!!plan.unplaced?.length&&<div role="status" className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-100">
@@ -437,7 +456,7 @@ function Board({
               ['works', 'Состав работ'],
               ...(plan.unplaced?.length ? [['unplaced', `Не размещено (${plan.unplaced.length})`] as const] : []),
               ['history', 'Версии'],
-              ['basis', `Параметры сценария · ${hrs(source.capacity+source.reserve)} · ТО ${hrs(source.capacity)}`],
+              ['basis', `Параметры сценария · ${hrs(dailyCapacity)} · ТО на сотрудника ${hrs(source.capacity)}`],
             ] as const).map(([keyTab, label]) => (
               <button
                 key={keyTab}
@@ -598,7 +617,7 @@ function Board({
                       {source.days.map((d, i) => {
                         const dayNum = i + 1;
                         const cell = matrixIndex.get(`${task.row}:${dayNum}`);
-                        const shiftPct = source.capacity > 0 ? (loads[i] * 100) / source.capacity : 0;
+                        const shiftPct = dailyCapacity > 0 ? (loads[i] * 100) / dailyCapacity : 0;
                         const isSel = selected === dayNum;
                         const chipTone =
                           shiftPct > 100
@@ -640,7 +659,7 @@ function Board({
                     </td>
                     {source.days.map((d, i) => {
                       const dayNum = i + 1;
-                      const pct = source.capacity > 0 ? Math.round((loads[i] * 100) / source.capacity) : 0;
+                      const pct = dailyCapacity > 0 ? Math.round((loads[i] * 100) / dailyCapacity) : 0;
                       const isSel = selected === dayNum;
                       const tone =
                         pct > 100
@@ -674,7 +693,7 @@ function Board({
             <div className="flex items-start justify-between gap-2 border-b border-line/70 pb-3">
               <div>
                 <div className="text-xs font-medium text-muted">
-                  Смена № {selected} · {employee(day.worker)}
+                  Смена № {selected} · сотрудников: {workerCount}
                 </div>
                 <h4 className="mt-0.5 text-base font-semibold text-ink">{day.date.split('-').reverse().join('.')}</h4>
               </div>
@@ -693,7 +712,7 @@ function Board({
 
             <div className="text-xs text-muted flex items-center justify-between">
               <span>Занято: <strong className="text-ink">{hrs(loads[selected - 1])}</strong></span>
-              <span>Фонд: {hrs(source.capacity)}</span>
+              <span>Фонд: {hrs(dailyCapacity)} · {workerCount} чел.</span>
             </div>
 
             {selectedDayPct > 85 && (
@@ -737,11 +756,12 @@ function Board({
                       </span>
                     </div>
                     <div className="text-[13px] font-medium text-ink">{j.title}</div>
+                    <div className="text-[11px] text-muted">{employeeName(j.worker)}</div>
                     {j.order && <div className="font-mono text-[11px] text-accent">Наряд {j.order}</div>}
                   </summary>
                   <div className="mt-2.5 space-y-2 border-t border-line/50 pt-2 text-xs">
                     <p className="text-muted">
-                      {j.period} · окно {j.window.join('–')} · норма {hrs(j.minutes)} · стр. {j.row}
+                      {employeeName(j.worker)} · {j.period} · окно {j.window.join('–')} · норма {hrs(j.minutes)} · стр. {j.row}
                     </p>
                     <ul className="list-inside list-disc space-y-0.5 text-ink-soft">
                       {tasks
@@ -759,7 +779,7 @@ function Board({
                           size="sm"
                           variant="secondary"
                           disabled={busy || !!editor || !!confirm}
-                          onClick={() => edit({ job: j, day: j.day, time: clock(j.offset) })}
+                          onClick={() => edit({ job: j, day: j.day, time: clock(j.offset), worker: j.worker })}
                         >
                           Перенести
                         </Button>
@@ -783,7 +803,7 @@ function Board({
             {editor && draft && (
               <div className="space-y-3 rounded-xl border border-accent bg-canvas-soft p-3" role="group" aria-label="Перенос работы">
                 <p className="text-xs font-semibold text-ink">{editor.job.title}</p>
-                <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
                   <label className="space-y-1">
                     <span className="text-muted">Смена</span>
                     <select
@@ -797,10 +817,24 @@ function Board({
                           i + 1 >= editor.job.window[0] &&
                           i + 1 <= editor.job.window[1] && (
                             <option key={i} value={i + 1}>
-                              {i + 1} · {employee(d.worker)}
+                              {i + 1} · {d.date.split('-').reverse().slice(0, 2).join('.')}
                             </option>
                           ),
                       )}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-muted">Сотрудник</span>
+                    <select
+                      className={`${field} w-full`}
+                      value={editor.worker}
+                      onChange={e => edit({ ...editor, worker: Number(e.target.value) })}
+                    >
+                      {workerSlots.map(slot => (
+                        <option key={slot} value={slot}>
+                          {employeeName(slot)}
+                        </option>
+                      ))}
                     </select>
                   </label>
                   <label className="space-y-1">
@@ -818,7 +852,7 @@ function Board({
                   <Button
                     size="sm"
                     disabled={busy || !editor.time}
-                    onClick={() => void save('move', { job_id: editor.job.id, day: editor.day, time: editor.time })}
+                    onClick={() => void save('move', { job_id: editor.job.id, day: editor.day, time: editor.time, worker: editor.worker })}
                   >
                     Сохранить
                   </Button>
@@ -848,6 +882,7 @@ function Board({
               source={source}
               loads={loads}
               jobs={plan.jobs}
+              workerCount={workerCount}
               revision={plan.revision}
               draft={draft}
               canRevise={!readOnly && (plan.state === 'approved' || plan.state === 'released')}
@@ -877,7 +912,11 @@ function Board({
               days={source.days}
               loads={loads}
               jobs={plan.jobs}
-              capacity={source.capacity}
+              capacity={dailyCapacity}
+              workerCapacity={source.capacity}
+              workers={workerSlots}
+              workerLabels={employeeLabels}
+              workerLoads={workerLoads}
               selectedDay={selected}
               onSelectDay={d => {
                 select(d);
@@ -888,15 +927,15 @@ function Board({
 
           <div className={`${panel} space-y-3`}>
             <h4 className="text-base font-semibold text-ink">Распределение нагрузки по сотрудникам</h4>
-            <div className="grid gap-3 sm:grid-cols-3">
-              {[1, 2, 3].map(n => {
-                const shifts = source.days.map((d, i) => (d.worker === n ? i : -1)).filter(i => i >= 0);
-                const workerHours = shifts.reduce((a, i) => a + loads[i], 0) / 60;
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {workerSlots.map((slot, index) => {
+                const workerHours = workerLoads.reduce((sum, row) => sum + (row[index] ?? 0), 0) / 60;
+                const employeeOrders = plan.jobs.filter(j => j.worker === slot).length;
                 return (
-                  <div key={n} className="rounded-xl border border-line/60 bg-canvas-soft/60 p-4">
-                    <div className="text-sm font-semibold text-ink">{employee(n)}</div>
+                  <div key={slot} className="rounded-xl border border-line/60 bg-canvas-soft/60 p-4">
+                    <div className="text-sm font-semibold text-ink">{employeeName(slot)}</div>
                     <div className="mt-1 text-2xl font-bold text-accent tabular-nums">{num(workerHours)} ч</div>
-                    <div className="mt-0.5 text-xs text-muted">{shifts.length} суточных смен в месяце</div>
+                    <div className="mt-0.5 text-xs text-muted">{employeeOrders} работ · доступен в {source.days.length} сменах</div>
                   </div>
                 );
               })}

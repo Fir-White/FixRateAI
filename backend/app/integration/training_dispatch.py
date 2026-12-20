@@ -23,17 +23,42 @@ def roster(v,lock=False):
         query="""SELECT slot,user_id FROM training_site_workers w JOIN sites USING(site_id)
             WHERE site_id=:site AND is_training AND sites.is_active ORDER BY slot"""
         rows=v.session.execute(text(query+(" FOR UPDATE OF w" if lock else "")),args).all()
-        if len(rows)!=3:
+        if not rows:
             return {}
         if lock:
             lock_workers(v,{r.user_id for r in rows})
-        valid=v.session.scalars(text("""SELECT m.user_id FROM site_memberships m JOIN users u USING(user_id)
+        valid=set(v.session.scalars(text("""SELECT m.user_id FROM site_memberships m JOIN users u USING(user_id)
             JOIN training_site_workers w USING(site_id,user_id)
-            WHERE site_id=:site AND m.is_active AND u.is_active AND m.role='technician'
+            WHERE site_id=:site AND m.is_active AND u.is_active AND m.role IN ('executor','technician')
             AND NOT EXISTS (SELECT FROM site_memberships other WHERE other.user_id=m.user_id
-                            AND other.site_id<>m.site_id AND other.is_active)"""),args).all()
-        return {r.slot:r.user_id for r in rows} if len(valid)==3 else {}
+                            AND other.site_id<>m.site_id AND other.is_active)"""),args).all())
+        if not valid or valid!={r.user_id for r in rows}:
+            return {}
+        return {r.slot:r.user_id for r in rows}
     return {}
+
+
+def available_workers(v):
+    """All active employees available on each working day (model A).
+
+    The training allowlist is authoritative when provisioned. For site previews
+    without an allowlist we expose active executor memberships, or one
+    conditional worker so a draft can still be calculated without a roster.
+    """
+    site=v.principal.site_id
+    workers=roster(v)
+    if workers:
+        names=dict(v.session.execute(text("SELECT user_id,full_name FROM users WHERE user_id=ANY(CAST(:ids AS uuid[]))"),
+            dict(site=site,ids=list(workers.values()))).all())
+        return [dict(slot=slot,name=names.get(identity) or f'Сотрудник {slot}')
+                for slot,identity in sorted(workers.items())]
+    rows=v.session.execute(text("""SELECT m.user_id,u.full_name FROM site_memberships m JOIN users u USING(user_id)
+        WHERE m.site_id=:site AND m.is_active AND u.is_active AND m.role IN ('executor','technician')
+        ORDER BY u.full_name,u.user_id"""),dict(site=site)).all()
+    if rows:
+        return [dict(slot=index,name=row.full_name)
+                for index,row in enumerate(rows,1)]
+    return [dict(slot=1,name='Сотрудник 1')]
 
 
 def _service_target_and_instructions(system_name: str, task: dict | None, selected_points: list[int] | None):
@@ -83,7 +108,7 @@ def dispatch(v,source,plan,expected):
     is_training=bool(db.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"),dict(site=site)))
     workers=roster(v,True)
     if not workers or expected!=fingerprint(workers):
-        raise HTTPException(409,"Проверьте состав трёх учебных смен и обновите план.")
+        raise HTTPException(409,"Проверьте состав учебных сотрудников и обновите план.")
     if source["timezone"]!=v.principal.timezone or not source["system"]:
         raise HTTPException(409,"Сверьте систему и часовой пояс объекта.")
     if sorted(j["id"] for j in jobs)!=sorted(j["id"] for j in segments(source)):

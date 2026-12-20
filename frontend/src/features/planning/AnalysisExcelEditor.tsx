@@ -106,6 +106,8 @@ export function AnalysisExcelEditor({
   version,
   initialSheet = '',
   focusRow = null,
+  focusColumn = '',
+  focusNonce = '',
   focusHint = '',
   autoFix = null,
   onDismissHint,
@@ -117,6 +119,8 @@ export function AnalysisExcelEditor({
   version: number;
   initialSheet?: string;
   focusRow?: number | null;
+  focusColumn?: string;
+  focusNonce?: string;
   focusHint?: string;
   autoFix?: ExcelAutoFixRequest | null;
   onDismissHint?: () => void;
@@ -574,7 +578,7 @@ export function AnalysisExcelEditor({
         <Callout tone="warning">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span>
-              {focusRow ? <strong>Строка №{focusRow} · </strong> : null}
+              {focusRow ? <strong>Строка №{focusRow}{focusColumn?` · столбец ${focusColumn}`:''} · </strong> : null}
               {focusHint}
             </span>
             {onDismissHint && (
@@ -622,6 +626,7 @@ export function AnalysisExcelEditor({
         onSaved={(result, sheet) => {
           void handleSaved(result, sheet);
         }}
+        focusCell={focusRow ? {row: focusRow, column: focusColumn || undefined, sheet: initialSheet || undefined, nonce: focusNonce || undefined} : null}
       />
 
       <Modal

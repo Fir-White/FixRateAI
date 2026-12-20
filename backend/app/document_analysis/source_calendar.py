@@ -14,7 +14,7 @@ from app.document_analysis.periodicity import (
     parse_periodicity,
 )
 
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 
 
 _MONTH_NAMES = {
@@ -1035,9 +1035,7 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
                 slot["shift"]=f"{begin}–{finish} (+1)"
                 if training:
                     token=_literal(roster,f"B{i+2}")
-                    assigned=aliases.setdefault(token,len(aliases)+1)
-                    training=bool(token and assigned==i%3+1 and _literal(roster,f"F{i+2}")=="Учебный сценарий")
-                    slot["worker"]=assigned
+                    slot["worker"]=aliases.setdefault(token,len(aliases)+1) if token else None
             calendar.append(slot)
         plan_timezone = values.get("Часовой пояс")
         roster_title = shifts[0][0] if shifts else None
@@ -1098,14 +1096,12 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
         training = bool(training_site or cfg.get("training"))
         plan_timezone = str(cfg.get("timezone") or timezone or "Asia/Yekaterinburg")
         parameter_title = "Сценарные параметры (не из книги)"
-        roster_title = "Сменная ротация (3 смены)" if training else None
+        roster_title = "Доступны все активные сотрудники объекта" if training else None
         shifts = []
         calendar = []
         for i in range(days):
             day = start + timedelta(days=i)
             slot = dict(date=day.isoformat(), minutes=Decimal(0), jobs=[], shift=shift_label)
-            if training:
-                slot["worker"] = i % 3 + 1
             calendar.append(slot)
         reserve_minutes = int((hours * 60).to_integral_value()) - capacity
         if not header_year and not cfg.get("year"):

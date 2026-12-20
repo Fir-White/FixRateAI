@@ -65,6 +65,7 @@ type Props = {
   loads: number[];
   jobs: RecJob[];
   revision: number;
+  workerCount?: number;
   draft: boolean;
   canRevise: boolean;
   canConfigure: boolean;
@@ -129,6 +130,7 @@ export function PlanRecommendations({
   loads,
   jobs,
   revision,
+  workerCount = 1,
   canConfigure,
   busy,
   onSelectDay,
@@ -139,7 +141,8 @@ export function PlanRecommendations({
   const [expanded, setExpanded] = useState(false);
 
   const recommendations = useMemo<Recommendation[]>(() => {
-    const cap = source.capacity;
+    const workersOnSite = Math.max(1, workerCount || source.workers?.length || 1);
+    const cap = source.capacity * workersOnSite;
     if (!cap || !loads.length) return [];
 
     const jobsByDay = new Map<number, RecJob[]>();
@@ -175,7 +178,7 @@ export function PlanRecommendations({
             const targetLoad = loads[d - 1];
             if (targetLoad + job.duration > cap) continue;
             if (targetLoad + job.duration >= pd.load - 15) continue;
-            const freeOffset = findFreeOffset(jobsByDay.get(d) ?? [], job.duration, job.period);
+            const freeOffset = findFreeOffset((jobsByDay.get(d) ?? []).filter((item) => item.worker === job.worker), job.duration, job.period);
             if (freeOffset === null) continue;
             if (
               !best ||
@@ -261,17 +264,18 @@ export function PlanRecommendations({
     const overloaded = problemDays.filter((d) => d.load > cap);
     if (overloaded.length > 0 && canConfigure && source.scenario) {
       const maxLoadMin = overloaded[0].load;
+      const perWorkerLoad = maxLoadMin / workersOnSite;
       const curShiftH = Number(source.scenario.shift_hours) || 22;
-      const neededShare = Math.min(1, maxLoadMin / (curShiftH * 60));
+      const neededShare = Math.min(1, perWorkerLoad / (curShiftH * 60));
       const suggestedToSharePct = Math.min(100, Math.ceil(neededShare * 100));
       const suggestedShiftHours =
-        neededShare <= 0.95 ? curShiftH : Math.min(24, Math.ceil((maxLoadMin / 60 / 0.85) * 2) / 2);
+        neededShare <= 0.95 ? curShiftH : Math.min(24, Math.ceil((perWorkerLoad / 60 / 0.85) * 2) / 2);
       result.push({
         id: 'configure:capacity',
         severity: 'overload',
         kind: 'configure',
-        maxLoadMin,
-        currentCapacity: cap,
+        maxLoadMin: perWorkerLoad,
+        currentCapacity: source.capacity,
         suggestedToSharePct,
         suggestedShiftHours,
         overloadedCount: overloaded.length,
@@ -279,10 +283,11 @@ export function PlanRecommendations({
     }
 
     return result;
-  }, [source, loads, jobs, revision, canConfigure]);
+  }, [source, loads, jobs, revision, canConfigure, workerCount]);
 
-  const overloadedCount = loads.filter((l) => l > source.capacity).length;
-  const peakCount = loads.filter((l) => l > source.capacity * 0.85 && l <= source.capacity).length;
+  const dailyCapacity = source.capacity * Math.max(1, workerCount || source.workers?.length || 1);
+  const overloadedCount = loads.filter((l) => l > dailyCapacity).length;
+  const peakCount = loads.filter((l) => l > dailyCapacity * 0.85 && l <= dailyCapacity).length;
 
   if (!recommendations.length) {
     return (

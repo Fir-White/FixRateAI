@@ -49,7 +49,7 @@ def _scenario(days: list[dict], capacity: int, workers: int) -> dict:
 def register_staffing_routes(app, views, base, load_plan):
     @app.get(base + "/{analysis_id}/staffing")
     def staffing_preview(analysis_id: UUID, response: Response,
-                         workers: int = Query(3, ge=1, le=100),
+                         workers: int | None = Query(None, ge=1, le=100),
                          capacity_minutes: int | None = Query(None, ge=1, le=1440),
                          v=Depends(views)):
         require_editor(v)
@@ -59,6 +59,15 @@ def register_staffing_routes(app, views, base, load_plan):
         days = plan.get("days") or []
         if not days or not plan.get("month"):
             raise HTTPException(409, "В документе нет дневного календаря для проверки численности.")
+        from .training_dispatch import roster
+        active_members = int(v.session.scalar(text("""
+            SELECT count(*) FROM site_memberships
+            WHERE site_id=:site AND is_active AND role IN ('executor','technician')
+        """), dict(site=v.principal.site_id)) or 0)
+        roster_count = len(roster(v))
+        available_workers = roster_count or active_members
+        if workers is None:
+            workers = max(1, available_workers or int(plan.get("worker_count") or 1))
         capacity = int(capacity_minutes if capacity_minutes is not None else plan.get("capacity") or 0)
         reserve = int(plan.get("reserve") or 0)
         if capacity <= 0:
@@ -112,13 +121,6 @@ def register_staffing_routes(app, views, base, load_plan):
                         frequency=op.get("frequency"), reason=op.get("reason"),
                         minutes=op.get("minutes"))
 
-        active_members = int(v.session.scalar(text("""
-            SELECT count(*) FROM site_memberships
-            WHERE site_id=:site AND is_active AND role IN ('executor','technician')
-        """), dict(site=v.principal.site_id)) or 0)
-        from .training_dispatch import roster
-        roster_count = len(roster(v))
-        available_workers = roster_count or active_members
         scenarios = [_scenario(labor_days, capacity, count)
                      for count in sorted({max(1, workers - 1), workers, workers + 1, workers + 2})]
         current = next(scenario for scenario in scenarios if scenario["workers"] == workers)

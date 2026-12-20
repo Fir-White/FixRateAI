@@ -122,6 +122,37 @@ it("uses the server denial rather than an administrator role or site_access shor
   expect(screen.queryByRole("button", {name:"Регистрация и доступ"})).not.toBeInTheDocument();
 });
 
+it("lets a chief engineer create an account, edit it, deactivate and reset its password", async () => {
+  session.profile.role = "chief_engineer";
+  fixture.capabilities = { edit_workforce: true, manage_access: true };
+  const create = vi.spyOn(managementApi, "createStaff").mockResolvedValue({ user_id: "created", revision: 1 });
+  const saveAccount = vi.spyOn(managementApi, "saveAccount").mockResolvedValue({ revision: 2 });
+  const reset = vi.spyOn(managementApi, "resetPassword").mockResolvedValue({ revision: 3 });
+  const user = userEvent.setup();
+  render(<MemoryRouter><WorkforceSettingsPage /></MemoryRouter>);
+  await user.type(await screen.findByLabelText("ФИО нового сотрудника"), "Новый сотрудник");
+  await user.type(screen.getByLabelText("Email нового сотрудника"), "new@example.test");
+  await user.type(screen.getByLabelText("Начальный пароль"), "Created-password-1234");
+  await user.click(screen.getByRole("button", { name: "Создать сотрудника" }));
+  await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
+    full_name: "Новый сотрудник", email: "new@example.test", password: "Created-password-1234",
+    role: "executor", is_active: true,
+  })));
+
+  await user.click(await screen.findByRole("button", { name: "Открыть сотрудника: Тестовый исполнитель" }));
+  await user.click(screen.getByLabelText("Учётная запись активна (вход разрешён)"));
+  await user.click(screen.getByRole("button", { name: "Сохранить учётную запись" }));
+  await waitFor(() => expect(saveAccount).toHaveBeenCalledWith("worker", {
+    expected_revision: 1, full_name: "Тестовый исполнитель", email: "fixture@example.test", is_active: false,
+  }));
+  await user.click(screen.getByText("Сбросить пароль сотрудника"));
+  await user.type(screen.getByLabelText("Новый пароль сотрудника"), "Changed-password-5678");
+  await user.click(screen.getByRole("button", { name: "Сменить пароль сотрудника" }));
+  await waitFor(() => expect(reset).toHaveBeenCalledWith("worker", {
+    expected_revision: 1, password: "Changed-password-5678",
+  }));
+});
+
 it("does not submit a read-only crew even through a programmatic form event", async () => {
   fixture.capabilities = {edit_workforce:false,manage_access:false};
   const save = vi.spyOn(managementApi, "saveCrew").mockResolvedValue(undefined);

@@ -21,7 +21,8 @@ from app.db.session import service_transaction
 from app.schemas.maintenance import CalendarPattern
 from app.schemas.management import (ApplicationDecision,AvailabilityInput,CrewInput,CrewEdit,
     EmploymentEdit,EquipmentCreate,EquipmentEdit,NamedReference,QualificationInput,
-    Registration,ServiceConfiguration,ShiftInput,ShiftEdit,SkillInput,Revision,PatternPreview,AccountEmailUpdate,AccountPasswordUpdate)
+    Registration,ServiceConfiguration,ShiftInput,ShiftEdit,SkillInput,Revision,PatternPreview,AccountEmailUpdate,AccountPasswordUpdate,
+    StaffCreate,StaffAccountEdit,StaffPasswordReset)
 from app.schemas.registry import SystemCreate
 from app.security.sessions import (
     COOKIE, SITE_ACCESS_MANAGERS, SQL_ROLES, digest, has_role, hash_password, role_is_enabled, verify_password,
@@ -412,7 +413,7 @@ def register_routes(app,views,db):
 
     @app.post(PREFIX+'/management/equipment-types',status_code=201)
     def type_create(command:NamedReference,v=Depends(views)):
-        with _edit(v,roles=SITE_ACCESS_MANAGERS):
+        with _edit(v,roles=SITE_ACCESS_MANAGERS,permission='site_access'):
             row=v.repo.add('equipment_types',**command.model_dump())
             return dict(id=row.equipment_type_id,name=row.name,code=row.code)
 
@@ -503,11 +504,32 @@ def _validate_bookings(v,user_ids):
                     raise HTTPException(409,'Изменение допуска затрагивает подтверждённую работу; сначала переназначьте её')
 
 
+def _sync_training_worker(v,site_id,user_id,role,active):
+    """Keep the explicit school worker allowlist in step with staff access."""
+    is_training=v.session.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"),
+                                 dict(site=site_id))
+    if not is_training:
+        return
+    if active and SQL_ROLES.get(role,role)=='executor':
+        exists=v.session.scalar(text("""SELECT 1 FROM training_site_workers
+            WHERE site_id=:site AND user_id=:user"""),dict(site=site_id,user=user_id))
+        if exists:
+            return
+        slot=int(v.session.scalar(text("""SELECT COALESCE(max(slot),0)+1 FROM training_site_workers
+            WHERE site_id=:site"""),dict(site=site_id)) or 1)
+        v.session.execute(text("""INSERT INTO training_site_workers(site_id,slot,user_id)
+            VALUES (:site,:slot,:user) ON CONFLICT (user_id) DO NOTHING"""),
+            dict(site=site_id,slot=slot,user=user_id))
+    else:
+        v.session.execute(text("DELETE FROM training_site_workers WHERE site_id=:site AND user_id=:user"),
+                          dict(site=site_id,user=user_id))
+
+
 def workforce_view(v):
     _guard(v,'director','admin','dispatcher','engineer')
     # Read-only projection: batch rows instead of one query per employee.
     members=v.prefetch('site_memberships','user_id')
-    manages_access=has_role(v.principal.role,SITE_ACCESS_MANAGERS,exact=True)
+    manages_access=has_role(v.principal.role,SITE_ACCESS_MANAGERS,exact=True,permission='site_access')
     pending=v.rows('employment_applications',status='pending') if manages_access else []
     user_ids={m.user_id for m in members}|{a.user_id for a in pending}
     users=v.models['users']
@@ -515,12 +537,16 @@ def workforce_view(v):
     v._task_rows[('users','user_id')]={r.user_id:[r] for r in records}
     for table,key in (('user_skills','user_id'),('employee_shift_rules','user_id'),('availability_slots','user_id'),('crew_members','crew_id')):v.prefetch(table,key)
     v.prefetch('crews');v.prefetch('skills')
+    training_slots=dict(v.session.execute(text("""SELECT user_id,slot FROM training_site_workers
+        WHERE site_id=:site"""),dict(site=v.principal.site_id)).all())
     staff=[]
     for member in v.rows('site_memberships'):
         user=v.one('users',user_id=member.user_id)
         staff.append(dict(user_id=user.user_id,full_name=user.full_name,email=user.email,
             role=SQL_ROLES.get(member.role,member.role),is_active=member.is_active and user.is_active,
             membership_is_active=member.is_active,account_is_active=user.is_active,revision=member.revision,
+            membership_revision=member.revision,account_revision=getattr(user,'revision',1),
+            training_slot=training_slots.get(user.user_id),
             employed_from=member.employed_from,employed_until=member.employed_until,
             qualifications=[dict(skill_id=r.skill_id,verified_at=r.verified_at,valid_until=r.valid_until,revision=r.revision) for r in v.rows('user_skills',user_id=user.user_id)],
             shifts=[dict(shift_rule_id=r.shift_rule_id,label=r.label,pattern=r.calendar_pattern,valid_from=r.valid_from,
@@ -568,7 +594,7 @@ def register_workforce_routes(app,views,db):
         user=own_user_for_update(v)
         if not user or not verify_password(command.current_password,user.password_hash):
             raise HTTPException(400,'Неверный текущий пароль')
-        user.email=command.email.lower()
+        user.email=command.email.lower();user.revision+=1
         try: v.session.commit()
         except IntegrityError:
             v.session.rollback()
@@ -580,7 +606,7 @@ def register_workforce_routes(app,views,db):
         user=own_user_for_update(v)
         if not user or not verify_password(command.current_password,user.password_hash):
             raise HTTPException(400,'Неверный текущий пароль')
-        user.password_hash=hash_password(command.new_password)
+        user.password_hash=hash_password(command.new_password);user.revision+=1
         v.session.execute(text('DELETE FROM fixrate_sessions WHERE user_id=:user AND token_hash<>:token'),
             dict(user=v.principal.user_id,token=digest(request.cookies.get(COOKIE,''))))
         v.session.commit()
@@ -588,7 +614,7 @@ def register_workforce_routes(app,views,db):
 
     @app.get(PREFIX+'/users')
     def users(v=Depends(views)):
-        _guard(v,*SITE_ACCESS_MANAGERS)
+        _guard(v,*SITE_ACCESS_MANAGERS,permission='site_access')
         return workforce_view(v)['staff']
 
     @app.get(PREFIX+'/users/roles')
@@ -599,7 +625,7 @@ def register_workforce_routes(app,views,db):
 
     @app.get(PREFIX+'/users/{user_id}/roles')
     def user_roles(user_id:UUID,v=Depends(views)):
-        if user_id!=v.principal.user_id: _guard(v,*SITE_ACCESS_MANAGERS)
+        if user_id!=v.principal.user_id: _guard(v,*SITE_ACCESS_MANAGERS,permission='site_access')
         row=v.one('site_memberships',user_id=user_id)
         return [dict(site_id=row.site_id,user_id=user_id,role=SQL_ROLES.get(row.role),is_active=row.is_active)]
 
@@ -609,14 +635,14 @@ def register_workforce_routes(app,views,db):
 
     @app.get(PREFIX+'/management/enrollment')
     def enrollment(v=Depends(views)):
-        _guard(v,*SITE_ACCESS_MANAGERS)
+        _guard(v,*SITE_ACCESS_MANAGERS,permission='site_access')
         rows=v.rows('site_join_codes')
         return dict(code=rows[0].code if rows else None)
 
     @app.post(PREFIX+'/management/enrollment')
     def enrollment_create(v=Depends(views)):
         from sqlalchemy.dialects.postgresql import insert
-        with _edit(v,roles=SITE_ACCESS_MANAGERS):
+        with _edit(v,roles=SITE_ACCESS_MANAGERS,permission='site_access'):
             table=v.models['site_join_codes'].__table__
             v.session.execute(insert(table).values(site_id=v.principal.site_id).on_conflict_do_nothing())
             return dict(code=v.one('site_join_codes').code)
@@ -624,7 +650,7 @@ def register_workforce_routes(app,views,db):
     @app.post(PREFIX+'/management/applications/{application_id}/decision')
     def application_decision(application_id:UUID,command:ApplicationDecision,v=Depends(views)):
         row=v.one('employment_applications',application_id=application_id)
-        with _edit(v,{row.user_id},roles=SITE_ACCESS_MANAGERS):
+        with _edit(v,{row.user_id},roles=SITE_ACCESS_MANAGERS,permission='site_access'):
             row=_lock(v,'employment_applications',application_id=application_id)[0]
             _revision(row,command.expected_revision)
             if row.status!='pending': raise HTTPException(409,'Заявка уже рассмотрена')
@@ -634,19 +660,23 @@ def register_workforce_routes(app,views,db):
                     raise HTTPException(403,'Роль отключена серверным профилем')
                 v.repo.add('site_memberships',site_id=row.site_id,user_id=row.user_id,role=command.role,is_active=command.is_active,
                     employed_from=command.employed_from,employed_until=command.employed_until)
+                v.session.flush()
+                account_active=bool(v.session.scalar(text("SELECT is_active FROM users WHERE user_id=:user"),
+                    dict(user=row.user_id)))
+                _sync_training_worker(v,row.site_id,row.user_id,command.role,command.is_active and account_active)
             row.status=command.decision;row.revision+=1;row.decided_at=datetime.now(timezone.utc);row.decided_by=v.principal.user_id
             _audit(v,'employment_applications',application_id,'decide',dict(status=row.status,role=command.role if command.decision=='accepted' else None))
             return dict(status=row.status)
 
     @app.put(PREFIX+'/management/staff/{user_id}')
     def staff_edit(user_id:UUID,command:EmploymentEdit,v=Depends(views)):
-        with _edit(v,{user_id},roles=SITE_ACCESS_MANAGERS):
+        with _edit(v,{user_id},roles=SITE_ACCESS_MANAGERS,permission='site_access'):
             row=v.one('site_memberships',user_id=user_id)
             _revision(row,command.expected_revision)
             if not role_is_enabled(command.role):
                 raise HTTPException(403,'Роль отключена серверным профилем')
             enabled_managers = tuple(role for role in SITE_ACCESS_MANAGERS
-                if role_is_enabled(role) and has_role(role,SITE_ACCESS_MANAGERS,exact=True))
+                if role_is_enabled(role))
             if row.is_active and SQL_ROLES.get(row.role) in enabled_managers and (command.role not in enabled_managers or not command.is_active):
                 # Serialize revocations even when two managers change different memberships.
                 v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
@@ -669,8 +699,96 @@ def register_workforce_routes(app,views,db):
                 raise HTTPException(422,'Дата окончания трудоустройства не может быть раньше даты начала') from None
             for key,value in changes.items():setattr(row,key,value)
             row.revision+=1;v.session.flush();_validate_bookings(v,{user_id})
+            account_active=bool(v.session.scalar(text("SELECT is_active FROM users WHERE user_id=:user"),
+                dict(user=user_id)))
+            _sync_training_worker(v,v.principal.site_id,user_id,row.role,row.is_active and account_active)
+            if not row.is_active:
+                v.session.execute(text("""DELETE FROM fixrate_sessions
+                    WHERE user_id=:user AND site_id=:site"""),
+                    dict(user=user_id,site=v.principal.site_id))
             _audit(v,'site_memberships',user_id,'update',dict(role=row.role,is_active=row.is_active,revision=row.revision))
             return dict(revision=row.revision)
+
+    @app.post(PREFIX+'/management/staff',status_code=201)
+    def staff_create(command:StaffCreate,v=Depends(views)):
+        if not role_is_enabled(command.role):
+            raise HTTPException(403,'Роль отключена серверным профилем')
+        with _edit(v,roles=SITE_ACCESS_MANAGERS,permission='site_access'):
+            site=v.principal.site_id
+            email=command.email.lower()
+            if v.session.scalar(text("SELECT 1 FROM users WHERE lower(email)=:email"),dict(email=email)):
+                raise HTTPException(409,'Этот email уже зарегистрирован')
+            identity=uuid4()
+            try:
+                v.session.execute(text("""INSERT INTO users(user_id,full_name,email,password_hash,is_active)
+                    VALUES (:id,:name,:email,:password,:active)"""),
+                    dict(id=identity,name=command.full_name,email=email,
+                         password=hash_password(command.password),active=command.is_active))
+                v.session.flush()
+                v.session.execute(text("""INSERT INTO site_memberships
+                    (site_id,user_id,role,is_active,employed_from,employed_until)
+                    VALUES (:site,:id,:role,:active,:from_date,:until_date)"""),
+                    dict(site=site,id=identity,role=command.role,active=command.is_active,
+                         from_date=command.employed_from,until_date=command.employed_until))
+                v.session.flush()
+            except IntegrityError:
+                raise HTTPException(409,'Этот email уже зарегистрирован') from None
+            _sync_training_worker(v,site,identity,command.role,command.is_active)
+            member=v.one('site_memberships',user_id=identity)
+            _audit(v,'site_memberships',identity,'create',dict(role=command.role,is_active=command.is_active,
+                revision=member.revision,full_name=command.full_name,email=email))
+            return dict(user_id=identity,revision=member.revision)
+
+    @app.put(PREFIX+'/management/staff/{user_id}/account')
+    def staff_account_update(user_id:UUID,command:StaffAccountEdit,v=Depends(views)):
+        with _edit(v,{user_id},roles=SITE_ACCESS_MANAGERS,permission='site_access'):
+            member=v.one('site_memberships',user_id=user_id)
+            user=v.one('users',user_id=user_id)
+            _revision(user,command.expected_revision)
+            if not command.is_active:
+                if user_id==v.principal.user_id:
+                    raise HTTPException(409,'Нельзя отключить собственную учётную запись.')
+                enabled_managers=tuple(role for role in SITE_ACCESS_MANAGERS
+                    if role_is_enabled(role))
+                if member.is_active and SQL_ROLES.get(member.role) in enabled_managers:
+                    v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+                        {"key":f"site-access:{v.principal.site_id}"})
+                    members,users=v.models['site_memberships'],v.models['users']
+                    other_manager=select(members.user_id).join(users,users.user_id==members.user_id).where(
+                        members.site_id==v.principal.site_id,members.user_id!=user_id,
+                        members.role.in_(enabled_managers),members.is_active,users.is_active,
+                    ).exists()
+                    if not v.session.scalar(select(other_manager)):
+                        raise HTTPException(409,'На объекте должен остаться главный инженер или администратор с доступом')
+            try:
+                user.full_name=command.full_name
+                user.email=command.email.lower()
+                user.is_active=command.is_active
+                user.revision+=1
+                v.session.flush()
+            except IntegrityError:
+                raise HTTPException(409,'Этот email уже зарегистрирован') from None
+            if not command.is_active:
+                v.session.execute(text("DELETE FROM fixrate_sessions WHERE user_id=:user"),dict(user=user_id))
+            _sync_training_worker(v,v.principal.site_id,user_id,member.role,
+                member.is_active and command.is_active)
+            _audit(v,'users',user_id,'account_update',dict(full_name=user.full_name,email=user.email,
+                is_active=user.is_active,revision=user.revision))
+            return dict(revision=user.revision,full_name=user.full_name,email=user.email,is_active=user.is_active)
+
+    @app.post(PREFIX+'/management/staff/{user_id}/credentials')
+    def staff_reset_password(user_id:UUID,command:StaffPasswordReset,v=Depends(views)):
+        with _edit(v,{user_id},roles=SITE_ACCESS_MANAGERS,permission='site_access'):
+            v.one('site_memberships',user_id=user_id)
+            if user_id==v.principal.user_id:
+                raise HTTPException(409,'Свой пароль измените в профиле.')
+            user=v.one('users',user_id=user_id)
+            _revision(user,command.expected_revision)
+            user.password_hash=hash_password(command.password);user.revision+=1
+            v.session.flush()
+            v.session.execute(text("DELETE FROM fixrate_sessions WHERE user_id=:user"),dict(user=user_id))
+            _audit(v,'users',user_id,'credentials_reset',dict(revision=user.revision))
+            return dict(revision=user.revision)
 
     @app.post(PREFIX+'/management/staff/{user_id}/shifts',status_code=201)
     def shift_create(user_id:UUID,command:ShiftInput,v=Depends(views)):

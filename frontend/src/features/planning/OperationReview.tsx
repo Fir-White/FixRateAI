@@ -4,6 +4,7 @@ import {request} from '@/shared/api/request';
 import {workbooks,type SaveWorkbookCells} from '@/shared/api/workbooks';
 import {requirementsApi} from '@/shared/api/requirements';
 import {Button} from '@/shared/ui/Button';
+import {RowClarification} from './ClarificationsPanel';
 import type {Calendar,Work} from './SourceCalendar';
 
 type Source={book_id:string;version:number};
@@ -169,7 +170,7 @@ function Clarify({plan,source,rows,issue}:{plan:Calendar;source:Source;rows:Work
   </div>;
 }
 
-export function OperationReview({plan,source,open}:{plan:Calendar;source?:Source;open:(row:number,sheet?:string)=>void}){
+export function OperationReview({plan,source,open,path,onClarified}:{plan:Calendar;source?:Source;open:(row:number,sheet?:string,column?:string)=>void;path?:string;onClarified?:()=>void}){
   const all=[...plan.tasks,...plan.excluded];
   return <section className="space-y-3">
     <p className="text-sm">Всего операций: {all.length} · Без длительности: {all.filter(o=>!o.minutes).length}. Одна работа может требовать нескольких уточнений.</p>
@@ -190,7 +191,8 @@ export function OperationReview({plan,source,open}:{plan:Calendar;source?:Source
           {o.aggregated_norm&&<p className="text-sky-200">Норматив родителя совпал с суммой дочерних и учтён один раз.</p>}
           {issue!=='unmarked'&&<p>{o.reason}</p>}
           {issue==='unmarked'&&<NormativeCheck work={o} plan={plan}/>}
-          <button type="button" className="py-1 text-accent underline" onClick={()=>open(o.row,o.sheet??plan.source)}>Открыть строку {o.row} в таблице</button>
+          <button type="button" className="py-1 text-accent underline" onClick={()=>open(o.row,o.sheet??plan.source,o.title_cell?.match(/^[A-Za-z]+/)?.[0])}>Открыть строку {o.row} в таблице</button>
+          {path&&onClarified&&<RowClarification calendar={plan} path={path} row={o.row} sheet={o.sheet??plan.source} onResolved={onClarified}/>}
         </article>)}
       </details>;
     })}

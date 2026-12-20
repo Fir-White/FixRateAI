@@ -6954,6 +6954,144 @@
       "operator": "confirmation"
     },
     {
+      "name": "staff_create",
+      "title": "Создать учётную запись сотрудника и выдать роль на объекте",
+      "method": "POST",
+      "path": "/api/v1/maintenance/management/staff",
+      "roles": [
+        "admin",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [
+        "password"
+      ],
+      "optional_protected_inputs": [],
+      "domain": "workforce",
+      "handler": "app.integration.management:register_workforce_routes.<locals>.staff_create",
+      "operation_id": "staff_create_api_v1_maintenance_management_staff_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "email",
+          "employed_from",
+          "employed_until",
+          "full_name",
+          "is_active",
+          "password",
+          "role"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "staff_account_edit",
+      "title": "Изменить ФИО, email или активность учётной записи сотрудника",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/management/staff/{user_id}/account",
+      "roles": [
+        "admin",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "workforce",
+      "handler": "app.integration.management:register_workforce_routes.<locals>.staff_account_update",
+      "operation_id": "staff_account_update_api_v1_maintenance_management_staff__user_id__account_put",
+      "argument_fields": {
+        "path": [
+          "user_id"
+        ],
+        "query": [],
+        "body": [
+          "email",
+          "expected_revision",
+          "full_name",
+          "is_active"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "staff_read",
+      "operator": "unavailable"
+    },
+    {
+      "name": "staff_credentials_reset",
+      "title": "Задать новый пароль сотрудника и завершить его сессии",
+      "method": "POST",
+      "path": "/api/v1/maintenance/management/staff/{user_id}/credentials",
+      "roles": [
+        "admin",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [
+        "password"
+      ],
+      "optional_protected_inputs": [],
+      "domain": "workforce",
+      "handler": "app.integration.management:register_workforce_routes.<locals>.staff_reset_password",
+      "operation_id": "staff_reset_password_api_v1_maintenance_management_staff__user_id__credentials_post",
+      "argument_fields": {
+        "path": [
+          "user_id"
+        ],
+        "query": [],
+        "body": [
+          "expected_revision",
+          "password"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "staff_read",
+      "operator": "unavailable"
+    },
+    {
       "name": "shift_create",
       "title": "Добавить смену сотрудника",
       "method": "POST",
@@ -8699,7 +8837,8 @@
           "scenario_year",
           "shift_hours",
           "time",
-          "to_share"
+          "to_share",
+          "worker"
         ]
       },
       "response_schemas": {
@@ -10093,6 +10232,7 @@
           "find",
           "include_analysis",
           "offset",
+          "row",
           "sheet"
         ]
       },

@@ -167,16 +167,23 @@ def test_school_site_full_cycle(registration,workbook_site,managed,alternate):
         assert c.scalar(text("SELECT count(*) FROM operation_templates WHERE site_id=:site"),ids)==3
         assert not c.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"),ids)
         task=str(c.scalar(text("SELECT work_order_id FROM work_orders WHERE site_id=:site ORDER BY planned_start_at LIMIT 1"),ids))
+        assigned=c.execute(text("""SELECT a.user_id,w.slot FROM work_assignments a
+            JOIN training_site_workers w ON w.site_id=a.site_id AND w.user_id=a.user_id
+            WHERE a.site_id=:site AND a.work_order_id=CAST(:task AS uuid)
+              AND a.status NOT IN ('cancelled','declined') LIMIT 1"""),
+            dict(ids,task=task)).mappings().one()
     url=PREFIX+"/tasks/"+task
-    with closing(workbook_site[3](workers[1]+"@example.test")) as other:
+    other_worker=next(person for person in workers if str(person)!=str(assigned["user_id"]))
+    with closing(workbook_site[3](f"{other_worker}@example.test")) as other:
         assert other.post(url+"/start",json={"expected_revision":1}).status_code in (403,404)
-    with closing(workbook_site[3](workers[0]+"@example.test")) as person:
+    with closing(workbook_site[3](f"{assigned['user_id']}@example.test")) as person:
         with engine.begin() as c:
-            c.execute(text("DELETE FROM training_site_workers WHERE site_id=:site AND slot=1"),ids)
+            c.execute(text("DELETE FROM training_site_workers WHERE site_id=:site AND user_id=:user"),
+                      dict(ids,user=assigned["user_id"]))
         assert person.post(url+"/start",json={"expected_revision":1}).status_code==409
         with engine.begin() as c:
-            c.execute(text("INSERT INTO training_site_workers(site_id,slot,user_id) VALUES (:site,1,:worker)"),
-                      dict(ids,worker=workers[0]))
+            c.execute(text("INSERT INTO training_site_workers(site_id,slot,user_id) VALUES (:site,:slot,:worker)"),
+                      dict(ids,slot=assigned["slot"],worker=assigned["user_id"]))
         r=person.post(url+"/start",json={"expected_revision":1})
         assert r.status_code==200,r.text
         data=r.json()
@@ -191,6 +198,58 @@ def test_school_site_full_cycle(registration,workbook_site,managed,alternate):
         execution_id=data["execution"]["id"],verdict="accepted",reason="Учебный отчёт проверен"))
     assert r.status_code==200,r.text
     assert r.json()["task"]["state"]=="accepted"
+
+
+def test_solver_distributes_work_across_arbitrary_worker_slots():
+    from app.scheduling.training_plan import InfeasibleSchedule, optimize, optimize_partial
+    jobs=[dict(row=1,period="окно",window=[1,1],minutes=40),
+          dict(row=2,period="окно",window=[1,1],minutes=40),
+          dict(row=3,period="окно",window=[1,1],minutes=40)]
+    calendar=dict(sha256="a"*64,month="2027-01",capacity=60,reserve=0,source="Лист",system_id="s",
+                  source_tasks=None,tasks=[dict(row=i,title=f"Работа {i}",kind="ТО1") for i in (1,2,3)],
+                  days=[dict(date="2027-01-01",worker=1,jobs=jobs)],workers=[1,2,3,4,5])
+    with pytest.raises(InfeasibleSchedule):
+        optimize(dict(calendar,workers=[1]))
+    placed,loads=optimize(calendar,[])
+    assert len(placed)==3 and len({j["worker"] for j in placed})==3
+    assert {j["worker"] for j in placed}<={1,2,3,4,5}
+    assert max(loads)==120
+    single_jobs,single_loads,single_unplaced=optimize_partial(dict(calendar,workers=[1]),[])
+    assert len(single_jobs)==1 and len(single_unplaced)==2
+    two_jobs,two_loads,two_unplaced=optimize_partial(dict(calendar,workers=[1,2]),[])
+    assert len(two_jobs)==2 and len(two_unplaced)==1 and {j["worker"] for j in two_jobs}=={1,2}
+    five_jobs,five_loads,five_unplaced=optimize_partial(dict(calendar,workers=[1,2,3,4,5]),[])
+    assert len(five_jobs)==3 and not five_unplaced and len({j["worker"] for j in five_jobs})==3
+
+
+@pytest.mark.parametrize("managed",[True],indirect=True)
+@pytest.mark.parametrize("count",[1,5])
+def test_training_plan_works_for_any_number_of_workers(registration,workbook_site,managed,count):
+    from tests.backend.test_draft_plans import worker
+    register,engine,admin,ids=registration
+    people=[worker(workbook_site,f"School {i}") for i in range(count)]
+    with engine.begin() as c:
+        for slot,user in enumerate(people,1):
+            c.execute(text("UPDATE site_memberships SET role='executor' WHERE site_id=:site AND user_id=:user"),
+                      dict(site=ids["site"],user=user))
+            c.execute(text("INSERT INTO training_site_workers(site_id,slot,user_id) VALUES (:site,:slot,:user)"),
+                      dict(site=ids["site"],slot=slot,user=user))
+    stream=BytesIO();book=calendar_book();book.save(stream)
+    item,=register(uuid4(),[("any-workers.xlsx",stream.getvalue())])
+    path=BASE+"/"+item["analysis_id"]
+    assert process(engine,claim(engine,site_id=ids["site"]),workbook_site[1].state.models)
+    calendar=admin.chief.get(path+"/source-calendar").json()["calendar"]
+    assert calendar["worker_count"]==count and [w["slot"] for w in calendar["workers"]]==list(range(1,count+1))
+    api=path+"/training-plan"
+    roster=admin.chief.get(api).json()
+    assert roster["roster_key"] and sorted(roster["workers"])==list(range(1,count+1))
+    calculated=admin.chief.post(api,json=dict(action="calculate",expected_revision=0,request_id=str(uuid4())))
+    assert calculated.status_code==200,calculated.text
+    plan=admin.chief.get(api).json()
+    assert plan["jobs"] and {j["worker"] for j in plan["jobs"]} <= set(range(1,count+1))
+    assert len(plan["worker_loads"])==len(calendar["days"])
+    staffing=admin.chief.get(path+"/staffing").json()
+    assert staffing["workers"]==count and staffing["roster_count"]==count and staffing["available_workers"]==count
 
 
 @pytest.mark.parametrize("stop",[False,True])

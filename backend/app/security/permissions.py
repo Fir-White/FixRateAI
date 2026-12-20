@@ -58,6 +58,9 @@ TOOL_PERMISSIONS = {
     **dict.fromkeys(("task_instruction_change_preview", "task_instruction_change_confirm",
                      "started_instruction_preview", "started_instruction_propose"), "confirm_task_instructions"),
     **dict.fromkeys(("catalog_import_preview", "catalog_import", "catalog_decision"), "prepare_catalog"),
+    **dict.fromkeys(("users_list", "enrollment_read", "enrollment_create", "application_decide",
+                     "staff_edit", "staff_create", "staff_account_edit", "staff_credentials_reset",
+                     "equipment_type_create"), "site_access"),
     **dict.fromkeys(("workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
                      "document_analysis_create", "document_analysis_existing", "document_analysis_list", "document_analysis_read", "document_analysis_candidates", "document_candidate_matches", "document_candidate_confirm", "document_decision_read", "document_analysis_cancel", "document_analysis_retry",
                      "workbook_cells_save", "workbook_type", "workbook_from_registry", "workbook_delete",
@@ -82,7 +85,7 @@ def has_role(role, roles, *, exact=False, permission=None):
     if permission=="create_system":
         return role in GATES[permission]
     """Keep compatibility by default; grant MVP extras only by explicit gate."""
-    if permission in ("edit_source_workbook", "confirm_task_instructions", "procurement_read", "confirm_procurement", "approve_service", "configure_ai_model"):
+    if permission in ("edit_source_workbook", "confirm_task_instructions", "procurement_read", "confirm_procurement", "approve_service", "configure_ai_model", "site_access"):
         return role in GATES[permission]
     if permission_profile() == "mvp" and role in ENGINEERING_ROLES:
         if permission is not None:

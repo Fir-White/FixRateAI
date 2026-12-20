@@ -312,6 +312,8 @@ def test_workbook_search_and_safe_sheet_changes_preserve_versions(workbook_site)
     endpoint = versions + "/1/cells"
     view = chief.get(endpoint, params={"find": "НАЙТИ НАСОС"}).json()
     assert view["matches"] == [dict(number=111, key="A", offset=100)]
+    located = chief.get(endpoint, params={"row": 111}).json()
+    assert located["offset"] == 100 and any(row["number"] == 111 for row in located["rows"])
     search = chief.get(versions + "/1/search", params={"q": "насос"})
     assert search.status_code == 200
     assert search.json() == {"matches": [

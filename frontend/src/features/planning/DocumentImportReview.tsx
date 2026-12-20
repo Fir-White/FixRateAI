@@ -13,7 +13,7 @@ interface Props {
   provider?: string;
   createdEquipment?: number;
   onBackToLibrary: () => void;
-  onOpenExcel: (row?: number, hint?: string) => void;
+  onOpenExcel: (row?: number, hint?: string, column?: string) => void;
   onOpenPlanning: () => void;
 }
 
@@ -390,7 +390,7 @@ export function DocumentImportReview({
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => onOpenExcel(activeRow.row, activeRow.sheet)}
+                  onClick={() => onOpenExcel(activeRow.row, activeRow.sheet, activeRow.cell)}
                 >
                   Открыть строку {activeRow.row} в Excel ↗
                 </Button>

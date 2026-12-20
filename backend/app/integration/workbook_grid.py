@@ -236,7 +236,8 @@ def register_routes(app, views):
     @app.get(path)
     def cells(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
               sheet: str | None = Query(None, max_length=255), offset: int = Query(0, ge=0, le=5000),
-              find: str = Query("", max_length=160), include_analysis: bool = Query(False), v=Depends(views)):
+              find: str = Query("", max_length=160), row: int | None = Query(None, ge=1, le=1048576),
+              include_analysis: bool = Query(False), v=Depends(views)):
         _read_guard(v)
         info = read_version(v, book_id, version, include_content=True, include_analysis=include_analysis)
         content = bytes(info["content"])
@@ -248,6 +249,10 @@ def register_routes(app, views):
         registered = bool(fields or related)
         headers = _values(rows[0][1]) if registered else {}
         display = rows[1:] if registered else rows
+        if row is not None:
+            found = next((index for index, (number, _cells) in enumerate(display) if number == row), None)
+            if found is not None:
+                offset = found // PORTION * PORTION
         page = display[offset:offset + PORTION]
         records = (_records(v, book_id, version, title, [(n, _values(cells)) for n, cells in page], fields)
                    if fields and latest == version else {})
@@ -279,7 +284,7 @@ def register_routes(app, views):
                 if truncated:
                     break
         response.headers.update(CACHE)
-        return dict(sheets=names, sheet=title, total=len(display), limit=PORTION, latest_version=latest, registry=registered,
+        return dict(sheets=names, sheet=title, total=len(display), limit=PORTION, offset=offset, latest_version=latest, registry=registered,
                     registry_kind="equipment" if fields else "maintenance" if related and title==WORKS else "part" if related else None,
                     appearance=appearance, matches=matches, matches_truncated=truncated,
                     can_add=max((n for n, _ in rows), default=0)<1048576 and not cell_is_protected("A", max((n for n, _ in rows), default=0)+1, spans),

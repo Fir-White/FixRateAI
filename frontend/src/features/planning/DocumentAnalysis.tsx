@@ -8,7 +8,7 @@ import {useSession} from '@/shared/session/SessionContext';
 import {hasPermission} from '@/shared/lib/roles';
 import {TrainingBoard} from './TrainingBoard';
 import {WorkList} from './SourceCalendar';
-import {ClarificationsPanel} from './ClarificationsPanel';
+import {ClarificationsPanel,RowClarification} from './ClarificationsPanel';
 import {StaffingPanel} from './StaffingPanel';
 const DocumentImportReview=lazy(()=>import('./DocumentImportReview').then(m=>({default:m.DocumentImportReview})));
 import {AnalysisExcelEditor} from './AnalysisExcelEditor';
@@ -78,6 +78,7 @@ const effects:Record<string,string>={create:'Оборудование добав
   support:'Подтверждено источником без изменения полей',changed:'Запись изменилась после импорта',
   conflict:'Противоречие в источниках',waiting:'Ожидается система',confirmed:'Связь подтверждена инженером'};
 const message=(e:unknown)=>e instanceof Error?e.message:'Нет ответа от сервера';
+const cellColumn=(cell?:string)=>cell?.match(/^[A-Za-z]+/)?.[0]?.toUpperCase();
 const errorText=(code?:string)=>code?(errorLabels[code]??'Не удалось завершить обработку документа. Файл сохранён.'):'';
 const sessionStates:Record<string,string>={draft:'Черновик',approved:'Согласован',released:'Наряды сформированы'};
 
@@ -147,10 +148,11 @@ function Pager({offset,total,size,onChange}:{offset:number;total:number;size:num
   </div>;
 }
 
-function Candidates({id,waiting,onOpenRow}:{id:string;waiting:boolean;onOpenRow:(row:number,sheet?:string)=>void}){
+function Candidates({id,waiting,onOpenRow,calendar,onClarified}:{id:string;waiting:boolean;onOpenRow:(row:number,sheet?:string,column?:string)=>void;calendar:Calendar|null;onClarified:()=>void}){
   const [offset,setOffset]=useState(0);
   const [view,setView]=useState('review');
   const path=`${base}/${encodeURIComponent(id)}/candidates`;
+  const clarificationsPath=`${base}/${encodeURIComponent(id)}`;
   const query=useApiQuery(()=>request<Page<Candidate>>(`${path}?offset=${offset}&limit=25&view=${view}`),[path,offset,waiting,view]);
   if(!query.data)return <p role="status">{query.error||'Загрузка уточнений…'}</p>;
   const {items,total}=query.data;
@@ -164,13 +166,18 @@ function Candidates({id,waiting,onOpenRow}:{id:string;waiting:boolean;onOpenRow:
       <p className="text-sm text-muted">Найдено: {total}</p>
     </div>
     {!total&&<p>{view==='all'?'Нет распознанных значений. Исходная книга сохранена.':view==='review'?'Нет значений, требующих проверки.':'Нет записей по этому фильтру.'}</p>}
-    {items.map(n=><article key={n.id} className="space-y-2 rounded-xl border border-line p-3 [overflow-wrap:anywhere]">
+    {items.map(n=>{
+      const evidenceRow=Number(n.evidence.address.match(/\d+$/)?.[0]);
+      const evidenceColumn=cellColumn(n.evidence.address);
+      return <article key={n.id} className="space-y-2 rounded-xl border border-line p-3 [overflow-wrap:anywhere]">
       <p className="text-sm text-muted">{kinds[n.kind]??n.kind} · {n.evidence.sheet}!{n.evidence.address}</p>
       <strong className="break-words">{n.value}</strong>
       {n.calendar_issue&&<div className="space-y-2 text-sm">
         <p>{n.calendar_issue}. Работа сохранена вне графика.</p>
-        <button type="button" className="text-accent underline" onClick={()=>onOpenRow(Number(n.evidence.address.match(/\d+$/)?.[0]),n.evidence.sheet)}>Открыть строку в таблице</button>
+        <button type="button" className="text-accent underline" onClick={()=>onOpenRow(evidenceRow,n.evidence.sheet,evidenceColumn)}>Открыть строку в таблице</button>
       </div>}
+      {calendar&&Number.isFinite(evidenceRow)&&evidenceRow>0&&<RowClarification calendar={calendar} path={clarificationsPath}
+        row={evidenceRow} sheet={n.evidence.sheet} onResolved={onClarified}/>}
       {n.effect&&effects[n.effect]&&<p>{effects[n.effect]}</p>}
       {n.reason&&<p>{reasons[n.reason]}</p>}
       {Object.entries(n.attributes??{}).map(([field,ref])=>
@@ -197,7 +204,7 @@ function Candidates({id,waiting,onOpenRow}:{id:string;waiting:boolean;onOpenRow:
       </div>}
       {n.relations?.map(r=><p key={r.id}>Предложенная связь: {links[r.kind]??r.kind} → {names.get(r.target_id)??'значение на другой странице'}</p>)}
       {n.kind==='equipment'&&<EvidenceMatch path={`${path}/${n.id}/matches`}/>}
-    </article>)}
+    </article>})}
     <Pager offset={offset} total={total} size={25} onChange={setOffset}/>
   </div>;
 }
@@ -318,7 +325,7 @@ const categoryNames:Record<string,string>={round:'Обход',inspection:'Осм
 const assignmentNames:Record<string,string>={blocked:'Назначение недоступно',needs_plan:'Нужен расчёт плана',
   needs_release:'Назначение после выпуска',needs_roster:'Нужна смена',available:'Можно назначить исполнителя',assigned:'Исполнитель назначен'};
 
-function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysisPath,onClarified,onPreparePlan,prepareBusy,prepareError}:{calendar:Calendar|null;source?:Run;meaning?:Run['manifest']['engineering'];notice?:string;onSwitchTab:(tab:string)=>void;onOpenRow:(row:number,sheet?:string)=>void;analysisPath:string;onClarified:()=>void;onPreparePlan:()=>void;prepareBusy:boolean;prepareError:string}){
+function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysisPath,onClarified,onPreparePlan,prepareBusy,prepareError}:{calendar:Calendar|null;source?:Run;meaning?:Run['manifest']['engineering'];notice?:string;onSwitchTab:(tab:string)=>void;onOpenRow:(row:number,sheet?:string,column?:string)=>void;analysisPath:string;onClarified:()=>void;onPreparePlan:()=>void;prepareBusy:boolean;prepareError:string}){
   const [showAllTasks,setShowAllTasks]=useState(false);
   const [showAllExcluded,setShowAllExcluded]=useState(false);
   if(!calendar)return <div className="space-y-3 rounded-xl border border-line p-4">
@@ -385,7 +392,7 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysis
       </div>}
     </section>
 
-    {calendar.fields&&<OperationReview plan={calendar} source={source?.book_id?{book_id:source.book_id,version:source.version}:undefined} open={onOpenRow}/>}
+    {calendar.fields&&<OperationReview plan={calendar} source={source?.book_id?{book_id:source.book_id,version:source.version}:undefined} open={onOpenRow} path={analysisPath} onClarified={onClarified}/>}
     {tasks.length>0&&<section className="space-y-2">
       <h3 className="font-semibold">Готово к планированию · {tasks.length}</h3>
       <div className="divide-y divide-line rounded-2xl border border-line">
@@ -409,8 +416,9 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysis
             {task.readiness&&<p className="text-xs text-muted">{assignmentNames[task.readiness.assignment]} · {task.readiness.released?'Наряд выпущен':task.readiness.release?'Готово к выпуску':'Выпуск недоступен'}</p>}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
               <span>Источник: {sheet||'книга'} · строка {task.row}{task.source?` · ${task.source}`:''}</span>
-              <button type="button" className="font-medium text-accent underline" onClick={()=>onOpenRow(task.row,sheet)}>Открыть строку в таблице</button>
+              <button type="button" className="font-medium text-accent underline" onClick={()=>onOpenRow(task.row,sheet,cellColumn(task.title_cell))}>Открыть строку в таблице</button>
             </div>
+            <RowClarification calendar={calendar} path={analysisPath} row={task.row} sheet={sheet} onResolved={onClarified}/>
           </article>;
         })}
       </div>
@@ -429,7 +437,8 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysis
             {row.duration_estimate.explanation}{!row.duration_estimate.auto_applied?' Оценка не применена автоматически.':''}
           </p>}
           {row.reason&&<p className="text-sm text-amber-200">{row.reason}</p>}
-          <button type="button" className="text-sm text-accent underline" onClick={()=>onOpenRow(row.row,row.sheet??calendar.source)}>Открыть строку {row.row} в таблице</button>
+          <button type="button" className="text-sm text-accent underline" onClick={()=>onOpenRow(row.row,row.sheet??calendar.source,cellColumn(row.title_cell))}>Открыть строку {row.row} в таблице</button>
+          <RowClarification calendar={calendar} path={analysisPath} row={row.row} sheet={row.sheet??calendar.source} onResolved={onClarified}/>
           {!!row.month_marks?.length&&<details className="text-sm text-muted">
             <summary className="cursor-pointer">Значения по предполагаемым месяцам · {row.month_marks.length}</summary>
             <ul>{row.month_marks.map(mark=><li key={mark.cell}>
@@ -505,6 +514,8 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
   const mayEditWorkbook=hasPermission(profile,'edit_source_workbook');
   const excelSheet=params.get('sheet')??'';
   const excelRow=Number(params.get('excelRow'))||null;
+  const excelColumn=(params.get('excelColumn')??'').toUpperCase();
+  const excelNonce=params.get('excelNonce')??'';
   const excelHint=params.get('excelHint')??'';
   const excelMode=params.get('excelMode')==='norm'?'norm':'move';
   const excelFromDay=Number(params.get('excelFromDay'))||0;
@@ -532,7 +543,7 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
   const activeTab=(['works','plan','review','excel','history'].includes(tabParam??'')
     ? tabParam : params.get('excelRow')?'excel':params.has('trainingVersion')?'plan':'works') as 'works'|'plan'|'review'|'excel'|'history';
   const clearExcelParams=(p:URLSearchParams)=>{
-    for(const key of ['excelRow','excelHint','excelMode','excelFromDay','excelToDay','excelPartRows',
+    for(const key of ['excelRow','excelColumn','excelNonce','excelHint','excelMode','excelFromDay','excelToDay','excelPartRows',
       'excelTargetMin','excelCurrentMin','excelTitle','excelFromPct','excelAfterPct'])p.delete(key);
   };
   const switchTab=(next:string)=>{
@@ -547,13 +558,16 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
   const dismissExcelHint=()=>{
     setParams(prev=>{const p=new URLSearchParams(prev);clearExcelParams(p);return p;});
   };
-  const openExcelRow=(row:number,sheet?:string)=>{
+  const openExcelRow=(row:number,sheet?:string,column?:string)=>{
     setParams(prev=>{
       const p=new URLSearchParams(prev);
       p.set('tab','excel');
       clearExcelParams(p);
       p.set('excelRow',String(row));
+      p.set('excelNonce',crypto.randomUUID());
       if(sheet)p.set('sheet',sheet);else p.delete('sheet');
+      const cell=cellColumn(column);
+      if(cell)p.set('excelColumn',cell);else p.delete('excelColumn');
       return p;
     });
   };
@@ -617,7 +631,7 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
       <summary className="cursor-pointer text-accent">Сводная таблица операций</summary>
       {showTable&&<Suspense fallback={<p>Загрузка таблицы…</p>}><DocumentImportReview plan={result.calendar} filename={run.filename} version={run.version}
         createdAt={run.created_at} provider={m.provider} createdEquipment={m.created_equipment} onBackToLibrary={backToDocuments}
-        onOpenExcel={(row,sheet)=>row?openExcelRow(row,sheet):switchTab('excel')} onOpenPlanning={()=>switchTab('plan')}/></Suspense>}
+        onOpenExcel={(row,sheet,column)=>row?openExcelRow(row,sheet,column):switchTab('excel')} onOpenPlanning={()=>switchTab('plan')}/></Suspense>}
     </details>}
     <div hidden={activeTab!=='works'} inert={activeTab!=='works'}>{pending(run)&&!result
       ? <p role="status">Читаем локальный результат…</p>
@@ -632,12 +646,12 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
       {calendarQuery.data?.calendar?.review?.filter(note=>note.includes('требует подтверждения')||note.includes('интервалы отличаются')).map(note=>
         <p key={note} className="text-sm text-amber-200">{note}</p>)}
       {calendarQuery.data?.calendar&&<ClarificationsPanel calendar={calendarQuery.data.calendar} path={`${base}/${encodeURIComponent(id)}`} onResolved={onClarified}/>}
-      <Candidates id={id} waiting={pending(run)} onOpenRow={openExcelRow}/>
+      <Candidates id={id} waiting={pending(run)} calendar={calendarQuery.data?.calendar??null} onClarified={onClarified} onOpenRow={openExcelRow}/>
     </div>}
 
     {(activeTab==='excel'||opened.excel)&&<div hidden={activeTab!=='excel'} inert={activeTab!=='excel'}>{run.book_id?
       <AnalysisExcelEditor bookId={run.book_id} version={run.version} initialSheet={excelSheet} focusRow={excelRow}
-        focusHint={excelHint} autoFix={excelAutoFix} onDismissHint={dismissExcelHint} mayEdit={mayEditWorkbook}
+        focusColumn={excelColumn} focusNonce={excelNonce} focusHint={excelHint} autoFix={excelAutoFix} onDismissHint={dismissExcelHint} mayEdit={mayEditWorkbook}
         onOpenPlan={()=>switchTab('plan')}
         onSynced={(nextAnalysisId,_newVersion,sheet,openPlan)=>{
           setParams(prev=>{
@@ -691,7 +705,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
   const releases=runs.data?.external_release_sha256??[];
   const checked=fingerprints?.files===files?fingerprints.values:undefined;
   const canSend=!!runs.data?.external_available&&!!checked?.length&&checked.every(checksum=>releases.includes(checksum));
-  const external=processing??(!!profile?.trainingSite&&canSend);
+  const external=processing??canSend;
   const checking=!!profile?.trainingSite&&processing===undefined&&files.length>0&&!runs.error&&
     (!runs.data||(runs.data.external_available&&checked===undefined));
   useEffect(()=>{
@@ -718,7 +732,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
       const next=new URLSearchParams(previous);
       next.set('analysis',analysisId);
       next.delete('tab');next.delete('trainingVersion');
-      for(const k of ['sheet','excelRow','excelHint','excelMode','excelFromDay','excelToDay','excelPartRows','excelTargetMin','excelCurrentMin','excelTitle','excelFromPct','excelAfterPct'])next.delete(k);
+      for(const k of ['sheet','excelRow','excelColumn','excelNonce','excelHint','excelMode','excelFromDay','excelToDay','excelPartRows','excelTargetMin','excelCurrentMin','excelTitle','excelFromPct','excelAfterPct'])next.delete(k);
       return next;
     });
     setUploadOpen(false);setFiles([]);setError('');

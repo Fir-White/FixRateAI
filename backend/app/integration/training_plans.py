@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from app.catalog_excel import write_workbook
-from app.scheduling.training_plan import InfeasibleSchedule, basis_sha256, optimize, optimize_partial, validate
+from app.scheduling.training_plan import (InfeasibleSchedule, basis_sha256, optimize, optimize_partial,
+                                          per_worker_loads, validate, worker_slots)
 from .management import _audit, _edit
 from .workbooks import require_editor
 from .training_dispatch import dispatch, roster, fingerprint
@@ -27,6 +28,7 @@ class TrainingCommand(BaseModel):
     job_id: str | None = Field(None, pattern="^[a-f0-9]{20}$")
     day: int | None = Field(None, ge=1, le=31, strict=True)
     time: str | None = Field(None, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    worker: int | None = Field(None, ge=1, strict=True)
     scenario_year: int | None = Field(None, ge=2000, le=2200, strict=True)
     shift_hours: float | None = Field(None, gt=0, le=24)
     to_share: float | None = Field(None, gt=0, le=1)
@@ -95,6 +97,8 @@ def _change(calendar, old, cmd, analysis_id):
         raise HTTPException(422, "Сценарные параметры передаются только с действием configure.")
     if action == "configure" and all(v is None for v in (cmd.scenario_year, cmd.shift_hours, cmd.to_share)):
         raise HTTPException(422, "Укажите хотя бы один сценарный параметр (год, фонд смены или долю ТО).")
+    if cmd.worker is not None and action not in ("move", "rebalance_move"):
+        raise HTTPException(422, "Сотрудник указывается только при переносе работы.")
     jobs = [dict(j) for j in old["jobs"]] if old else []
     change = None
     moved_job = None
@@ -115,6 +119,8 @@ def _change(calendar, old, cmd, analysis_id):
             if action in ("move", "rebalance_move"):
                 hour, minute = map(int, cmd.time.split(":"))
                 job.update(day=cmd.day, offset=((hour - 8) % 24) * 60 + minute)
+                if cmd.worker is not None:
+                    job["worker"] = cmd.worker
                 moved_job = job
         jobs, loads = validate(calendar, jobs)
         if change:
@@ -146,6 +152,8 @@ def _change(calendar, old, cmd, analysis_id):
         month=calendar["month"],
         jobs=jobs,
         loads=loads,
+        workers=worker_slots(calendar),
+        worker_loads=per_worker_loads(calendar,jobs),
         order_count=effective_order_count,
         change=change,
         unplaced=unplaced,
@@ -173,26 +181,34 @@ def register_training(app, views, path, preview):
                 raise HTTPException(409,"Для сравнения откройте последнюю действующую версию расчёта.")
             if capacity_minutes+source["reserve"]>1440:
                 raise HTTPException(422,"Фонд ТО вместе с резервом превышает длительность смены.")
-            comparison=dict(capacity=capacity_minutes, baseline=source["capacity"], baseline_peak=max(plan["loads"]),
+            baseline_worker_loads=plan.get("worker_loads") or per_worker_loads(source,plan["jobs"])
+            baseline_peak=max((max(row) for row in baseline_worker_loads if row),default=max(plan["loads"] or [0]))
+            comparison=dict(capacity=capacity_minutes, baseline=source["capacity"], baseline_peak=baseline_peak,
                             minutes=sum(plan["loads"]),excluded=len(source["excluded"]),peak=None,feasible=False)
             try:
-                jobs, loads = optimize(dict(source,capacity=capacity_minutes),plan["jobs"])
+                tightened=dict(source,capacity=capacity_minutes)
+                jobs, loads = optimize(tightened,plan["jobs"])
             except InfeasibleSchedule as exc:
                 comparison["reason"]=exc.detail
             else:
                 if {j["id"] for j in jobs}!={j["id"] for j in plan["jobs"]}:
                     raise HTTPException(409,"Изменился состав заданий. Обновите расчёт.")
-                comparison.update(feasible=True,peak=max(loads),loads=loads)
+                worker_loads=per_worker_loads(tightened,jobs)
+                comparison.update(feasible=True,peak=max((max(row) for row in worker_loads if row),default=0),
+                                  loads=loads,worker_loads=worker_loads)
             return dict(revision=plan["revision"],comparison=comparison)
         history = v.session.execute(text("""SELECT revision,created_at,snapshot->>'action' AS action
             FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id
             ORDER BY revision DESC LIMIT 100"""), dict(site=v.principal.site_id, id=analysis_id)).mappings().all()
         return dict(
-            plan or dict(revision=0, state="empty", jobs=[], loads=[], order_count=0, unplaced=[]),
+            plan or dict(revision=0, state="empty", jobs=[], loads=[], workers=worker_slots(source),
+                         worker_loads=[], order_count=0, unplaced=[]),
             history=history,
             replaced=source["replaced"],
             stopped=source["stopped"],
             roster_key=fingerprint(roster(v)),
+            workers=worker_slots(source),
+            worker_labels={str(item["slot"]):item["name"] for item in source.get("workers") or []},
         )
 
     @app.post(path)
@@ -341,8 +357,14 @@ def register_training(app, views, path, preview):
             rows.append([j["day"], j["worker"], j["start"], j["end"], j["kind"], j["title"], j["period"],
                          j["minutes"], j["duration"], j["row"], ", ".join(map(str, j.get("points") or [])),
                          "–".join(map(str, j["window"])), "да" if j["locked"] else "нет", j.get("order"), j["id"]])
+        slots = worker_slots(source)
+        labels = {item["slot"]: item["name"] for item in source.get("workers") or []}
+        worker_loads = plan.get("worker_loads") or per_worker_loads(source, plan["jobs"])
         loads = [["Дата начала", "Сотрудник", "Занято, мин", "Фонд ТО", "Резерв"]] + [
-            [d["date"], d["worker"], load, source["capacity"], source["reserve"]] for d, load in zip(source["days"], plan["loads"])]
+            [d["date"], labels.get(slot, slot), row[index] if index < len(row) else 0,
+             source["capacity"], source["reserve"]]
+            for d, row in zip(source["days"], worker_loads)
+            for index, slot in enumerate(slots)]
         info = [["SHA-256", source["sha256"]], ["Версия XLSX", source["book_version"]],
                 ["Источник", "Анализ остановлен / отозван" if source["stopped"] else "Заменён, только просмотр" if source["replaced"] else "Исходная версия"],
                 ["Лист", source["source"]], ["Часовой пояс", source["timezone"]],

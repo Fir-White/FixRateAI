@@ -39,7 +39,10 @@ export type Calendar={month:string;system:string;system_id?:string;registered_co
   clarifications?:Clarification[];other_tables?:{sheet:string;type:string;operations:number;summary_rows:number;candidate_year?:number}[];
   annual?:boolean;candidate_year?:number;summary_rows?:unknown[];
   tasks:Task[];
-  days:{date:string;minutes:number;shift:string|null;jobs:Job[];worker:number}[];
+  workers?:{slot:number;name:string}[];
+  worker_count?:number;
+  worker_slots?:number[];
+  days:{date:string;minutes:number;shift:string|null;jobs:Job[];worker?:number|null}[];
   excluded:Work[]};
 const num=(n:number)=>n.toLocaleString('ru-RU',{maximumFractionDigits:2});
 

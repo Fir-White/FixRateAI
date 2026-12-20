@@ -70,7 +70,7 @@ const WorkbookPreparation=lazy(()=>import('./WorkbookPreparation').then(module=>
 
 export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, workspaceActions, scheduleIssues, issueCount=scheduleIssues.length, checkingSchedule,
   keepCalendarCurrent, scheduleUpdateFailed, scheduleOptions, reviewSettings, report, hasReport=false, finishReview, onDiscardSettings, onClose, onLatest, onSaved,
-  canPrepare, preparationYear, onPreparationApplied, workspaceDialogs, replacementLocked, replacementOpen=false, includeAnalysis=false}: {
+  canPrepare, preparationYear, onPreparationApplied, workspaceDialogs, replacementLocked, replacementOpen=false, includeAnalysis=false, focusCell=null}: {
   book: WorkbookVersion; initialSheet: string; mayEdit: boolean; onClose: () => void; onLatest: (version: number) => void;
   onSaved: (result: WorkbookCellsSaved, sheet: string) => void; kind:WorkbookType;
   metadata:(busy:boolean)=>ReactNode;
@@ -84,6 +84,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   finishReview?:(sheet:string)=>void;
   canPrepare?:boolean; preparationYear?:number; onPreparationApplied?:()=>void;
   includeAnalysis?:boolean;
+  focusCell?:{row:number;column?:string;sheet?:string;nonce?:string|number}|null;
 }) {
   const {profile,registerSessionRecovery,recoverSession}=useSession();
   const location=useLocation();
@@ -141,6 +142,8 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   const cancelFormula=useRef(false);
   const [clipboardNotice,setClipboardNotice] = useState('');
   const pendingJump=useRef<WorkbookJump|null>(null);
+  const appliedFocus=useRef('');
+  const focusSequence=useRef(0);
   const grid=useRef<DataGridHandle>(null);
   const rowOpenedFromCell=useRef<Position|null>(null);
   const surface=useRef<HTMLElement>(null);
@@ -736,6 +739,28 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   useEffect(()=>{
     if(pendingJump.current)focusLocation(pendingJump.current);
   },[focusLocation,matchIndex]);
+
+  useEffect(()=>{
+    if(!focusCell?.row)return;
+    const signature=`${focusCell.sheet??''}:${focusCell.row}:${focusCell.column??''}:${focusCell.nonce??''}`;
+    if(appliedFocus.current===signature)return;
+    if(!data||editingPaused)return;
+    appliedFocus.current=signature;
+    const sequence=++focusSequence.current;
+    const targetSheet=focusCell.sheet||data.sheet;
+    void (async()=>{
+      try{
+        const located=await workbooks.cells(book.book_id,book.version,targetSheet,0,'',includeAnalysis,focusCell.row);
+        if(sequence!==focusSequence.current)return;
+        const offset=located.offset??0;
+        const wanted=focusCell.column&&located.columns.some(column=>column.key===focusCell.column)?focusCell.column:'';
+        const key=wanted||(located.columns.some(column=>column.key==='B')?'B':located.columns[0]?.key??'A');
+        openLocation({target:{sheet:targetSheet,number:focusCell.row,key,offset},source:'search'});
+      }catch{
+        if(sequence===focusSequence.current)setJumpProblem({source:'search',reason:'missing'});
+      }
+    })();
+  },[focusCell,data,editingPaused,includeAnalysis,book.book_id,book.version]);
 
   function selectCell(next:Position,extend=false,add=false) {
     if(add&&position) {

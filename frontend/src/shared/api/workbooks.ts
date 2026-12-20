@@ -182,7 +182,7 @@ export interface WorkbookSheetRow {
   styles?: Record<string, string>; formulas?: Record<string, string>;
 }
 export interface WorkbookSheet {
-  sheets: string[]; sheet: string; latest_version: number; total: number; limit: number; registry: boolean; can_add: boolean;
+  sheets: string[]; sheet: string; latest_version: number; total: number; limit: number; offset?: number; registry: boolean; can_add: boolean;
   registry_kind: 'equipment' | 'maintenance' | 'part' | null;
   columns: {key: string; title: string; editable: boolean}[];
   rows: WorkbookSheetRow[];
@@ -349,11 +349,12 @@ export const workbooks = {
     if (includeAnalysis) query.set('include_analysis', 'true');
     return request<{matches:WorkbookSearchMatch[];truncated:boolean}>(`${ver(id,version)}/search?${query}`);
   },
-  cells: (id: string, version: number, sheet: string, offset: number, find = '', includeAnalysis = false) => {
+  cells: (id: string, version: number, sheet: string, offset: number, find = '', includeAnalysis = false, row?: number) => {
     const query = new URLSearchParams({offset: String(offset)});
     if (sheet) query.set('sheet', sheet);
     if (find) query.set('find', find);
     if (includeAnalysis) query.set('include_analysis', 'true');
+    if (row) query.set('row', String(row));
     return request<WorkbookSheet>(`${ver(id,version)}/cells?${query}`);
   },
   saveCells: (id: string, version: number, command: SaveWorkbookCells, includeAnalysis = false) =>

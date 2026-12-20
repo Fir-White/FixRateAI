@@ -14,6 +14,10 @@ type Props = {
   loads: number[];
   jobs: ChartJob[];
   capacity: number;
+  workerCapacity?: number;
+  workers?: number[];
+  workerLabels?: Record<string, string>;
+  workerLoads?: number[][];
   selectedDay: number;
   onSelectDay: (day: number) => void;
 };
@@ -27,7 +31,7 @@ const fmtDur = (minutes: number) => {
   return rem ? `${h} ч ${rem} мин` : `${h} ч`;
 };
 
-export function PlanLoadChart({ days, loads, jobs, capacity, selectedDay, onSelectDay }: Props) {
+export function PlanLoadChart({ days, loads, jobs, capacity, workerCapacity = 0, workers = [], workerLabels = {}, workerLoads = [], selectedDay, onSelectDay }: Props) {
   const uid = useId().replace(/:/g, '');
   const [tab, setTab] = useState<'days' | 'balance'>('days');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
@@ -39,30 +43,27 @@ export function PlanLoadChart({ days, loads, jobs, capacity, selectedDay, onSele
   }, [jobs]);
 
   const workerStats = useMemo(() => {
-    const shiftCount = new Map<number, number>();
-    const loadMin = new Map<number, number>();
     const orderCount = new Map<number, number>();
-    days.forEach((d, idx) => {
-      shiftCount.set(d.worker, (shiftCount.get(d.worker) ?? 0) + 1);
-      loadMin.set(d.worker, (loadMin.get(d.worker) ?? 0) + (loads[idx] ?? 0));
-    });
     for (const j of jobs) orderCount.set(j.worker, (orderCount.get(j.worker) ?? 0) + 1);
-    const workers = [...new Set([...shiftCount.keys(), ...orderCount.keys()])].sort((a, b) => a - b);
-    return workers.map((w) => {
-      const shifts = shiftCount.get(w) ?? 0;
-      const mins = loadMin.get(w) ?? 0;
-      const cap = shifts * capacity;
+    const slots = workers.length ? workers : [...new Set([...orderCount.keys(), ...jobs.map((j) => j.worker)])].sort((a, b) => a - b);
+    const perWorker = workerCapacity || capacity;
+    return slots.map((w, index) => {
+      const mins = workerLoads.length
+        ? workerLoads.reduce((sum, row) => sum + (row[index] ?? 0), 0)
+        : jobs.filter((j) => j.worker === w).reduce((sum, j) => sum + j.duration, 0);
+      const shifts = days.length;
+      const cap = shifts * perWorker;
       const pct = cap > 0 ? (mins / cap) * 100 : 0;
       return {
         worker: w,
-        label: `Сотрудник ${w}`,
+        label: workerLabels[String(w)] || `Сотрудник ${w}`,
         shifts,
         hours: mins / 60,
         orders: orderCount.get(w) ?? 0,
         pct,
       };
     });
-  }, [days, loads, jobs, capacity]);
+  }, [days, jobs, capacity, workerCapacity, workers, workerLabels, workerLoads]);
 
   const kindStats = useMemo(() => {
     const byKind = new Map<string, { minutes: number; orders: number }>();
@@ -124,7 +125,7 @@ export function PlanLoadChart({ days, loads, jobs, capacity, selectedDay, onSele
             <p className="flex flex-wrap items-center gap-x-2.5 text-xs text-muted tabular-nums">
               <span className="font-medium text-ink">{activeDay.date.split('-').reverse().join('.')}</span>
               <span>·</span>
-              <span className="text-accent">Сотрудник {activeDay.worker}</span>
+              <span className="text-accent">Сотрудников: {workers.length || 1}</span>
               <span>·</span>
               <span>
                 <strong className="font-medium text-ink-soft">{fmtDur(activeMin)}</strong> ({activePct}%)

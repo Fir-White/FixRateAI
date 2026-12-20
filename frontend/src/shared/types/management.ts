@@ -58,6 +58,8 @@ export interface ShiftRule {
 }
 export interface StaffMember {
   user_id: string; full_name: string; email: string; role: Role; is_active: boolean; revision: number;
+  account_is_active?: boolean; membership_is_active?: boolean;
+  account_revision?: number; membership_revision?: number; training_slot?: number | null;
   employed_from: string | null; employed_until: string | null; shifts: ShiftRule[];
   qualifications: {skill_id: string; verified_at: string | null; valid_until: string | null;revision:number}[];
   exceptions: {id: string; start_at: string; end_at: string; status: "available" | "unavailable"; reason: string; revision:number}[];

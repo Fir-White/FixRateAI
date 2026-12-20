@@ -106,7 +106,7 @@ class Views:
                 JOIN site_memberships m USING(site_id,user_id) JOIN users u USING(user_id)
                 JOIN work_assignments a USING(site_id,user_id)
                 WHERE w.site_id=:site AND w.slot=:slot AND a.work_order_id=:task
-                AND m.role='technician' AND u.is_active AND m.is_active
+                AND m.role IN ('executor','technician') AND u.is_active AND m.is_active
                 AND a.status NOT IN ('cancelled','declined')
                 AND NOT EXISTS (SELECT FROM site_memberships other WHERE other.user_id=w.user_id
                     AND other.site_id<>w.site_id AND other.is_active)
