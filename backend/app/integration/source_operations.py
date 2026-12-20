@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import text
 
+from app.document_analysis.periodicity import parse_periodicity
 from app.document_analysis.source_calendar import normalize_maintenance_kind, source_calendar
 from app.schemas.registry import SystemCreate
 from .management import _audit, save_system
@@ -330,6 +331,7 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
         db.execute(text("""UPDATE site_source_operations SET system_id=:system,system_revision=:sysrev,
             operation_template_id=:op,operation_revision=:rev WHERE site_id=:site AND analysis_id=:id
             AND sheet=:sheet AND source_row=:row AND operation_template_id IS NULL"""), links)
+    draft_rules = _create_draft_rules(v, analysis, checksum, plan, system, recognized, rows, bindings)
     # Schedule points stay source-scoped points until an explicit asset match
     # identifies equipment. Do not invent inventory assets for every row.
     summary = dict(
@@ -338,6 +340,10 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
         school_excluded=len(plan.get("excluded", [])),
         school_system_created=created_system,
         source_tasks=len(plan.get("tasks", [])),
+        draft_rules_created=draft_rules,
+        school_groups=sum(1 for op in recognized if op.get("group")),
+        school_points=sum(len(op.get("parts") or []) - 1 for op in recognized if op.get("parts")),
+        school_components=sum(len(op.get("components") or []) for op in recognized),
     )
     db.execute(text("""UPDATE workbook_analysis_runs
         SET manifest = manifest || CAST(:summary AS jsonb)
@@ -348,6 +354,124 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
 def _template_identity(task):
     identity=[normalize_maintenance_kind(task["kind"]),task["section"],task["title"],[p["title"] for p in task["parts"]]]
     return "EDU-"+sha256(json.dumps(identity,ensure_ascii=False).encode()).hexdigest()
+
+
+def _create_draft_rules(v, analysis, checksum, plan, system_id, recognized, rows, bindings):
+    """Persist safe draft regulation projects; never approve them automatically."""
+    db, site = v.session, v.principal.site_id
+    if not recognized or not bindings:
+        return 0
+    first_day = date.fromisoformat(plan["days"][0]["date"]) if plan.get("days") else None
+    if first_day is None:
+        month = plan.get("month")
+        if month:
+            first_day = date.fromisoformat(month + "-01")
+        else:
+            year = int(plan.get("candidate_year") or 2027)
+            first_day = date(year, 1, 1)
+    op_by_row = {(op.get("sheet") or plan.get("source"), op.get("row")): op
+                 for op in recognized}
+    code_by_row = {}
+    for row, code in rows:
+        code_by_row.setdefault(row, code)
+    templates = {}
+    for row, code in rows:
+        binding = bindings.get(code)
+        if not binding:
+            continue
+        op = op_by_row.get((plan.get("source"), row))
+        if not op or not op.get("minutes"):
+            continue
+        minutes = op["minutes"]
+        try:
+            minutes = Decimal(str(minutes))
+        except (InvalidOperation, ValueError):
+            continue
+        if minutes <= 0:
+            continue
+        info = parse_periodicity(op.get("frequency"))
+        if info.get("basis") != "fixed" or info.get("unit") not in ("day", "month", "quarter", "year"):
+            continue
+        if not info.get("count"):
+            continue
+        templates.setdefault(str(binding[0]), dict(
+            operation_template_id=binding[0], row=row, minutes=minutes,
+            frequency=op.get("frequency") or "", period_unit=info["unit"],
+            occurrences=int(info["count"]),
+            crew=int(op.get("crew") or 1) if op.get("crew") else 1,
+        ))
+    if not templates:
+        return 0
+    existing = set(db.scalars(text("""SELECT operation_template_id FROM maintenance_rules
+        WHERE site_id=:site AND operation_template_id=ANY(CAST(:ids AS uuid[]))"""),
+        dict(site=site, ids=list(templates))))
+    candidates = [item for key, item in templates.items() if item["operation_template_id"] not in existing]
+    if not candidates:
+        return 0
+    reference = f"document-analysis:{analysis}"
+    document_id = db.scalar(text("""SELECT regulation_document_id FROM regulation_documents
+        WHERE site_id=:site AND external_reference=:ref LIMIT 1"""),
+        dict(site=site, ref=reference))
+    if not document_id:
+        document_id = db.scalar(text("""INSERT INTO regulation_documents
+            (site_id,title,source_kind,external_reference)
+            VALUES (:site,:title,'customer',:ref) RETURNING regulation_document_id"""),
+            dict(site=site, ref=reference,
+                 title=f"Проект регламента из Excel: {plan.get('source') or 'документ'}"[:256]))
+    edition_id = db.scalar(text("""SELECT regulation_edition_id FROM regulation_editions
+        WHERE site_id=:site AND regulation_document_id=:doc AND edition_code='document-source'"""),
+        dict(site=site, doc=document_id))
+    if not edition_id:
+        edition_id = db.scalar(text("""INSERT INTO regulation_editions
+            (site_id,regulation_document_id,edition_code,effective_from,source_sha256,is_approved)
+            VALUES (:site,:doc,'document-source',:effective,:sha,false) RETURNING regulation_edition_id"""),
+            dict(site=site, doc=document_id, effective=first_day, sha=checksum))
+    created = 0
+    for item in candidates:
+        rule_id = db.scalar(text("""INSERT INTO maintenance_rules
+            (site_id,system_id,operation_template_id,regulation_edition_id,rule_version,
+             period_unit,period_count,occurrences_per_period,scheduling_mode,source_text,
+             source_ref,schedule_parameters,required_people,norm_hours,norm_hours_basis,
+             active_from,publication_status)
+            VALUES (:site,:system,:op,:edition,1,:period_unit,1,:occurrences,'fixed_interval',
+                    :source_text,:source_ref,CAST(:params AS jsonb),:people,:norm_hours,
+                    'unknown',:active_from,'draft')
+            ON CONFLICT (site_id,operation_template_id,rule_version) DO NOTHING
+            RETURNING maintenance_rule_id"""),
+            dict(site=site, system=system_id, op=item["operation_template_id"], edition=edition_id,
+                 period_unit=item["period_unit"], occurrences=item["occurrences"],
+                 source_text=f"{item['frequency']}; исходное время {item['minutes']} мин."[:2000],
+                 source_ref=f"{reference}:row:{item['row']}"[:512],
+                 params=json.dumps(dict(document_duration_minutes=float(item["minutes"]),
+                                        requires_confirmation=True, source_row=item["row"],
+                                        analysis_id=str(analysis)), ensure_ascii=False),
+                 people=max(1, min(100, item["crew"])),
+                 norm_hours=(item["minutes"] / Decimal(60)).quantize(Decimal("0.001")),
+                 active_from=first_day))
+        if rule_id:
+            created += 1
+            _audit(v, "maintenance_rules", rule_id, "import_draft_rule",
+                   dict(analysis_id=str(analysis), source_sha256=checksum,
+                        operation_template_id=str(item["operation_template_id"]),
+                        source_row=item["row"], publication_status="draft"))
+    return created
+
+
+def sync_draft_rules(v, analysis, checksum, plan):
+    """Create missing draft rules after a clarification supplies duration/frequency."""
+    if not plan or not plan.get("system_id"):
+        return 0
+    sheet = plan.get("source")
+    operations = [op for op in (plan.get("tasks") or []) + (plan.get("excluded") or [])
+                  if (op.get("sheet") or sheet) == sheet and op.get("operation_id")]
+    rows = []
+    bindings = {}
+    for op in operations:
+        code = f"clarification-row-{op['row']}"
+        bindings[code] = (op["operation_id"], 1)
+        rows.append((op["row"], code))
+    return _create_draft_rules(v, analysis, checksum, plan, plan["system_id"],
+                               operations, rows, bindings)
 
 
 def register_school_source(v, analysis, content, checksum, *, _locked=False):
@@ -495,13 +619,17 @@ def bind_registry(db,params,plan,*,lock=False):
         if task.get("sheet",plan["source"])!=plan["source"]:
             continue
         record=found.get(task["row"])
+        if not record and task.get("split_from"):
+            record=found.get(task["split_from"])
         if not record:
             if "reason" not in task:
                 missing.append(str(task["row"]))
             continue
         plan["system"]=record.name
         plan["system_id"]=str(record.system_id)
-        task.update(operation_id=str(record.operation_template_id),title=record.title)
+        task.update(operation_id=str(record.operation_template_id))
+        if not task.get("split_from"):
+            task["title"]=record.title
         if "reason" in task:
             task["binding_ids"]=bindings.get(record.operation_template_id,[])
     if missing:

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from app.catalog_excel import write_workbook
-from app.scheduling.training_plan import InfeasibleSchedule, optimize, validate
+from app.scheduling.training_plan import InfeasibleSchedule, basis_sha256, optimize, optimize_partial, validate
 from .management import _audit, _edit
 from .workbooks import require_editor
 from .training_dispatch import dispatch, roster, fingerprint
@@ -45,6 +45,26 @@ def receipt(plan):
     return {key: plan[key] for key in ("revision", "state", "order_count", "analysis_id", "action", "request_id")}
 
 
+def _append_source_issues(calendar, unplaced):
+    current_sheet = calendar.get("source")
+    already = {(item.get("row"), item.get("id")) for item in unplaced}
+    for op in calendar.get("excluded") or []:
+        if (op.get("sheet") or current_sheet) != current_sheet:
+            continue
+        if not op.get("reason") or not (op.get("marks") or op.get("windows")):
+            continue
+        row = op.get("row")
+        if (row, None) in already:
+            continue
+        unplaced.append(dict(
+            id=f"source-{row}", row=row, title=op.get("title"), kind=op.get("kind"),
+            minutes=op.get("minutes"), period="окно" if op.get("windows") else "день",
+            window=op.get("windows") or None, day=None, reason_code="source_issue",
+            reason=f"Строка не включена в расчёт: {op['reason']}",
+        ))
+    return unplaced
+
+
 def _change(calendar, old, cmd, analysis_id):
     action = cmd.action
     state = old["state"] if old else "empty"
@@ -60,6 +80,14 @@ def _change(calendar, old, cmd, analysis_id):
         raise HTTPException(409, "Задания уже переданы исполнителям.")
     if action not in allowed[state]:
         raise HTTPException(409, "Действие недоступно на этом этапе учебного плана.")
+    current_basis = basis_sha256(calendar)
+    stale_basis = bool(old and old.get("basis_sha256") != current_basis)
+    if action not in ("calculate", "configure", "revise") and stale_basis:
+        raise HTTPException(409, "Исходный календарь или уточнения изменились. Создайте новый черновик («Исправить») и выполните расчёт заново.")
+    if action in ("approve", "release", "assign") and old and old.get("unplaced"):
+        rows = ", ".join(str(item.get("row")) for item in old["unplaced"][:20])
+        raise HTTPException(409, "Есть неразмещённые работы (строки " + rows + "). "
+                                 "Исправьте длительность, фонд или состав и повторите расчёт.")
     if (bool(cmd.job_id) != (action in ("move", "rebalance_move", "unlock")) or (cmd.day is not None) != (action in ("move", "rebalance_move"))
             or (cmd.time is not None) != (action in ("move", "rebalance_move"))):
         raise HTTPException(422, "Проверьте работу, смену и время переноса.")
@@ -70,8 +98,13 @@ def _change(calendar, old, cmd, analysis_id):
     jobs = [dict(j) for j in old["jobs"]] if old else []
     change = None
     moved_job = None
+    unplaced = list(old.get("unplaced") or []) if old else []
     if action in ("calculate", "configure"):
-        jobs, loads = optimize(calendar, jobs)
+        jobs, loads, unplaced = optimize_partial(calendar, jobs)
+        unplaced = _append_source_issues(calendar, unplaced)
+    elif action == "revise" and stale_basis:
+        jobs, loads, unplaced = optimize_partial(calendar, [])
+        unplaced = _append_source_issues(calendar, unplaced)
     else:
         if action in ("move", "rebalance_move", "unlock"):
             job = next((j for j in jobs if j["id"] == cmd.job_id), None)
@@ -115,6 +148,8 @@ def _change(calendar, old, cmd, analysis_id):
         loads=loads,
         order_count=effective_order_count,
         change=change,
+        unplaced=unplaced,
+        basis_sha256=basis_sha256(calendar),
     )
     if moved_job is not None:
         snapshot["_moved_job_id"] = moved_job["id"]
@@ -153,7 +188,7 @@ def register_training(app, views, path, preview):
             FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id
             ORDER BY revision DESC LIMIT 100"""), dict(site=v.principal.site_id, id=analysis_id)).mappings().all()
         return dict(
-            plan or dict(revision=0, state="empty", jobs=[], loads=[], order_count=0),
+            plan or dict(revision=0, state="empty", jobs=[], loads=[], order_count=0, unplaced=[]),
             history=history,
             replaced=source["replaced"],
             stopped=source["stopped"],
@@ -304,7 +339,7 @@ def register_training(app, views, path, preview):
                  "Занято, мин", "Строка", "Точки", "Окно", "Закреплено", "Наряд ТО", "ID"]]
         for j in plan["jobs"]:
             rows.append([j["day"], j["worker"], j["start"], j["end"], j["kind"], j["title"], j["period"],
-                         j["minutes"], j["duration"], j["row"], ", ".join(map(str, j.get("points", []))),
+                         j["minutes"], j["duration"], j["row"], ", ".join(map(str, j.get("points") or [])),
                          "–".join(map(str, j["window"])), "да" if j["locked"] else "нет", j.get("order"), j["id"]])
         loads = [["Дата начала", "Сотрудник", "Занято, мин", "Фонд ТО", "Резерв"]] + [
             [d["date"], d["worker"], load, source["capacity"], source["reserve"]] for d, load in zip(source["days"], plan["loads"])]
@@ -315,13 +350,26 @@ def register_training(app, views, path, preview):
                 *[[note] for note in source["review"]], ["Строка", "Не включено", "Причина"],
                 *[[t["row"], t["title"], t["reason"]] for t in source["excluded"]]]
         sheets = {"График": rows, "Смены": loads, "Основание": info}
+        unplaced = plan.get("unplaced") or []
+        if unplaced:
+            sheets["Неразмещено"] = [
+                ["Строка", "Работа", "Вид", "Минуты", "Код причины", "Причина"],
+                *[[item.get("row"), item.get("title"), item.get("kind"), item.get("minutes"),
+                   item.get("reason_code"), item.get("reason")] for item in unplaced],
+            ]
         if plan["state"] == "released":
             tasks = {t["row"]: t for t in source["tasks"]}
             orders = [["Наряд ТО", "Сотрудник", "Начало", "Окончание", "Задание", "Точки и проверки", "Статус"]]
             for job in plan["jobs"]:
-                parts = tasks[job["row"]]["parts"]
-                detail = "\n".join(f"{p['row']}. {p['title']}" for p in parts
-                                   if not job.get("points") or p["row"] in job["points"])
+                task = tasks.get(job["row"])
+                if task:
+                    parts = task.get("parts") or []
+                    detail = "\n".join(f"{p['row']}. {p['title']}" for p in parts
+                                       if not job.get("points") or p["row"] in job["points"])
+                else:
+                    detail = job.get("title") or ""
+                    if job.get("points"):
+                        detail += "\nТочки: " + ", ".join(map(str, job["points"]))
                 orders.append([job["order"], job["worker"], job["start"], job["end"], job["title"], detail,
                                "Выдан исполнителю" if plan["action"] == "assign" else "Сформирован · без отправки исполнителю"])
             sheets["Наряды ТО"] = orders

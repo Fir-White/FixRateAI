@@ -8,7 +8,12 @@ type Job={row:number;minutes:number;period:string;window:[number,number];points?
 type Part={row:number;title:string;hours:string};
 type Component={row:number;title?:string;component?:string;items?:string[];resource?:string;resource_note?:string;fields?:Record<string,string>};
 type GroupInfo={parent_row:number;child_rows:number[];group_type:string;duration_source:string;execution_mode:string;scope_confirmed?:boolean;missing_child_duration?:number[]};
-type Clarification={id:string;title:string;detail:string;affected_rows:number[];options:string[];source_column?:string;crew_column?:string|null;};
+export type Clarification={id:string;kind?:string;title:string;detail:string;affected_rows:number[];options:string[];
+  source_column?:string;crew_column?:string|null;sheet?:string;input?:string;status?:string;blocking?:boolean;
+  option?:string;rule_id?:string;revision?:number;decision?:unknown;source_rows?:{row:number;title?:string;kind?:string;frequency?:string}[]};
+export type DurationEstimate={minutes?:string|number;source?:string;status?:string;confidence?:string;count?:number;
+  median?:string;min?:string;max?:string;last_observation?:string;threshold?:number;auto_applied?:boolean;
+  explanation?:string;has_conflict?:boolean;conflicts?:{source:string;minutes:number}[]};
 type FrequencyCheck={expected:[number,number]|null;actual:number;matches:boolean};
 type Overload={minutes:number;capacity:number;deficit:number;percent:number};
 export type Work={row:number;title:string;section?:string;kind?:string;frequency?:string;sheet?:string;minutes?:number;
@@ -20,7 +25,9 @@ export type Work={row:number;title:string;section?:string;kind?:string;frequency
   reason?:string;end?:number;source?:string;title_cell?:string;parts?:Part[];
   crew?:number|null;crew_raw?:string|null;components?:Component[];group?:GroupInfo;scope_confirmed?:boolean;
   aggregated_norm?:boolean;norm_conflict?:boolean;frequency_check?:FrequencyCheck;overload?:Overload;
-  month_hint?:string;block_header_row?:number;months?:number[];hours_raw?:string};
+  month_hint?:string;block_header_row?:number;months?:number[];hours_raw?:string;
+  duration_estimate?:DurationEstimate;norm_scope?:string;labor_minutes?:string;split_from?:number;
+  scope?:string;manual_override?:boolean;forced_window?:number[]};
 type Task=Work&{section:string;kind:string;frequency:string;source:string;title_cell?:string;parts:Part[]};
 export type ScenarioMeta={unconfirmed:boolean;year:number;month:number;explicit_year:boolean;
   shift_hours:string;to_share:string;shift_begin:string;shift_end:string};
@@ -116,6 +123,14 @@ export function WorkList({plan}:{plan:Calendar}){
           {row.frequency_check&&!row.frequency_check.matches&&row.frequency_check.expected&&<p className="text-xs text-amber-300">
             По периодичности ожидалось {row.frequency_check.expected[0]}–{row.frequency_check.expected[1]} выполнений,
             в книге — {row.frequency_check.actual}. Исходные отметки сохранены.
+          </p>}
+          {row.duration_estimate?.explanation&&<p className="text-xs text-sky-200">
+            {row.duration_estimate.explanation}{!row.duration_estimate.auto_applied?' Оценка не применена автоматически.':''}
+            {row.duration_estimate.has_conflict?' Есть расхождение с другим источником.':''}
+          </p>}
+          {row.norm_scope&&<p className="text-xs text-muted">
+            Область норматива: {row.norm_scope==='per_crew'?'на бригаду':row.norm_scope==='per_executor'?'на исполнителя':'на выполнение'}
+            {row.labor_minutes?` · трудоёмкость ${row.labor_minutes} чел.-мин`:''}.
           </p>}
         </div>
         <span>{row.frequency||'Периодичность не указана'}{row.crew?` · исполнителей: ${row.crew}`:''}</span>

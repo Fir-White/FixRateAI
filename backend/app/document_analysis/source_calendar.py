@@ -2,6 +2,8 @@
 from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+import json
 import re
 
 from app.document_analysis.extract import extract, _coord
@@ -11,6 +13,8 @@ from app.document_analysis.periodicity import (
     is_daily,
     parse_periodicity,
 )
+
+PARSER_VERSION = 3
 
 
 _MONTH_NAMES = {
@@ -50,17 +54,20 @@ def _column(index):
     return name
 
 
-def operation_readiness(op, marks, *, daily=False):
+def operation_readiness(op, marks, *, daily=False, forced_window=None, separate=False):
     """Transfer source marks only. Normative due dates belong to the rule generator."""
-    windows=[]
-    previous=None
-    for day,mark in marks:
-        if (not daily and windows and windows[-1][1]==day-1 and mark==previous
-                and mark not in ("день","ночь","день ночь")):
-            windows[-1][1]=day
-        else:
-            windows.append([day,day])
-        previous=mark
+    if forced_window:
+        windows=[list(forced_window)]
+    else:
+        windows=[]
+        previous=None
+        for day,mark in marks:
+            if (not separate and not daily and windows and windows[-1][1]==day-1 and mark==previous
+                    and mark not in ("день","ночь","день ночь")):
+                windows[-1][1]=day
+            else:
+                windows.append([day,day])
+            previous=mark
     reason=op.get("reason")
     missing=[key for key in ("title","kind","frequency","minutes") if not op.get(key)]
     issues=[]
@@ -82,7 +89,8 @@ def operation_readiness(op, marks, *, daily=False):
     op.update(normalized_kind=normalize_maintenance_kind(op["kind"]),windows=windows,issues=issues,
               missing=missing,periodicity=periodicity,
               readiness=dict(recognized=bool(op["title"]),complete=not missing,
-              calendar="ambiguous" if marks and ("conflict" in issues or "calendar" in issues) else "explicit" if marks else "missing",
+              calendar="explicit" if forced_window else
+                       "ambiguous" if marks and ("conflict" in issues or "calendar" in issues) else "explicit" if marks else "missing",
               period="marked" if marks else "unmarked" if "marks" in op else "unknown",load=bool(op["minutes"]),
               planning=not reason,assignment="needs_roster" if not reason else "blocked",release=False))
 
@@ -105,9 +113,9 @@ def _number(value):
     return Decimal(value.replace(",","."))
 
 
-def source_calendar(content, checksum, *, training_site=False, timezone=None, scenario=None, site=None):
+def source_calendar(content, checksum, *, training_site=False, timezone=None, scenario=None, site=None, overrides=None):
     doc=extract(content,expected_sha256=checksum,site=site)
-    return from_document(doc, training_site=training_site, timezone=timezone, scenario=scenario)
+    return from_document(doc, training_site=training_site, timezone=timezone, scenario=scenario, overrides=overrides)
 
 
 def _work_list(visible,checksum):
@@ -150,8 +158,9 @@ def _work_list(visible,checksum):
             if len(excluded)>2000:
                 raise ValueError("Больше 2000 работ. Список не сокращён.")
     if excluded:
-        return dict(sha256=checksum,source=None,training=False,days=[],tasks=[],excluded=excluded,
-                    month=None,capacity=None,reserve=None,minutes=None,count=0,overload=0)
+        return _finalize_plan(dict(sha256=checksum,source=None,training=False,days=[],tasks=[],excluded=excluded,
+                    month=None,capacity=None,reserve=None,minutes=None,count=0,overload=0,
+                    review=[],clarifications=[]), _work_profile())
 
 
 def _day_band_length(sheet, day_row, offset, minimum=28):
@@ -698,7 +707,128 @@ def _annual_rows(title, sheet, layout):
                 candidate_year=candidate_year)
 
 
-def from_document(doc, *, training_site=False, timezone=None, scenario=None):
+def _profile_signature(profile):
+    canonical=json.dumps(profile,sort_keys=True,ensure_ascii=False,separators=(",",":"))
+    return sha256(canonical.encode()).hexdigest()
+
+
+def _monthly_profile(sheet, cols, day_row, in_minutes, hierarchical, has_parameters):
+    headers={}
+    for role in ("B", "C", "D", "E", "CREW", "PARTS", "RESOURCE"):
+        col=cols.get(role)
+        if not col:
+            continue
+        label=""
+        for r in range(1, max(1, day_row) + 1):
+            value=_literal(sheet, f"{col}{r}")
+            if value and _COLUMN_ROLES.get(_label(value)) == role:
+                label=_label(value)
+        headers[role]=label
+    return dict(
+        version=1, kind="monthly_day_grid", unit="minutes" if in_minutes else "hours",
+        hierarchical=bool(hierarchical), parameters=bool(has_parameters), headers=headers,
+    )
+
+
+def _annual_profile(sheet, layout, duration_header=""):
+    cols, header_row, offset, in_minutes, _, _ = layout
+    labels={}
+    for role in ("B", "C", "D", "E"):
+        col=cols.get(role)
+        if not col:
+            continue
+        label=""
+        for r in range(1, header_row + 1):
+            value=_literal(sheet, f"{col}{r}")
+            if value and _COLUMN_ROLES.get(_label(value)) == role:
+                label=_label(value)
+        labels[role]=label
+    return dict(version=1, kind="annual_month_grid",
+                unit="minutes" if in_minutes else "hours",
+                duration=_label(duration_header), headers=labels)
+
+
+def _finalize_plan(plan, profile):
+    sheet=plan.get("source")
+    clarifications=[c for c in (plan.get("clarifications") or []) if isinstance(c, dict)]
+    for item in clarifications:
+        item.setdefault("kind", item.get("id"))
+        item.setdefault("status", "open")
+        item.setdefault("sheet", sheet)
+        item.setdefault("blocking", item.get("kind") not in ("unmarked", "recognition"))
+        item.setdefault("affected_rows", [])
+        if item.get("kind") == "norm_scope" and not item.get("affected_rows"):
+            item["affected_rows"] = sorted({
+                op["row"] for op in plan.get("tasks", []) + plan.get("excluded", [])
+                if (op.get("sheet") or sheet) == sheet and op.get("minutes") is not None
+            })
+    existing={c.get("id") for c in clarifications}
+    grouped={}
+    for op in plan.get("tasks", []) + plan.get("excluded", []):
+        if op.get("readiness", {}).get("period") == "annual":
+            continue
+        op_sheet=op.get("sheet") or sheet
+        issues=set(op.get("issues") or [])
+        reason=op.get("reason") or ""
+        kind=None
+        if "duration" in issues:
+            kind="duration"
+        elif "frequency" in issues:
+            kind="frequency"
+        elif "conflict" in issues or reason in (
+                "Противоречивые отметки", "Неоднозначная отметка", "Уточните смысл диапазона"):
+            kind="calendar"
+        elif "calendar" in issues:
+            kind="frequency" if (not op.get("frequency") and not op.get("marks")) else "calendar"
+        elif "unrecognized" in issues:
+            kind="recognition"
+        elif "unmarked" in issues:
+            kind="unmarked"
+        if kind:
+            grouped.setdefault((op_sheet or "", kind), []).append(op)
+    definitions={
+        "duration": ("Не указана длительность", "duration",
+                     ["Указать длительность", "Применить к группе", "Отложить"],
+                     "Укажите длительность для выбранных работ. Значение будет сохранено как решение по документу; исходный Excel не изменяется."),
+        "frequency": ("Требуется уточнить периодичность", "periodicity",
+                      ["Выбрать периодичность", "Отложить"],
+                      "Отметки не задают периодичность однозначно. Выберите значение для выбранных работ."),
+        "calendar": ("Требует подтверждения календарный диапазон", "window",
+                     ["Одно окно в диапазоне", "Самостоятельные отметки", "Отложить"],
+                     "Подтвердите, что отметки образуют одно допустимое окно, или сохраните их как самостоятельные выполнения."),
+        "recognition": ("Строка требует проверки", "none", ["Отложить"],
+                        "Автоматический разбор не смог однозначно классифицировать строку."),
+        "unmarked": ("Не отмечены на выбранный месяц", "none",
+                     ["Подтвердить отсутствие отметок", "Отложить"],
+                     "В исходном расписании за выбранный месяц отметок нет. Это информационное состояние; срок по регламенту проверяется отдельно."),
+    }
+    for (op_sheet, kind), ops in sorted(grouped.items()):
+        cid=f"issue:{kind}:{op_sheet}"
+        if cid in existing:
+            continue
+        title, input_kind, options, detail = definitions[kind]
+        clarifications.append(dict(
+            id=cid, kind=kind, sheet=op_sheet or sheet, title=title, input=input_kind,
+            detail=f"{detail} Затронуто записей: {len(ops)}.",
+            affected_rows=sorted({op["row"] for op in ops}),
+            options=options, status="open",
+            blocking=kind not in ("unmarked", "recognition"),
+            source_rows=[dict(row=op["row"], title=op.get("title"), kind=op.get("kind"),
+                              frequency=op.get("frequency"), section=op.get("section"))
+                         for op in ops[:200]],
+        ))
+    plan["clarifications"]=clarifications
+    plan["profile"]=profile
+    plan["profile_signature"]=_profile_signature(profile) if profile else None
+    plan["parser_version"]=PARSER_VERSION
+    return plan
+
+
+def _work_profile(kind="work_list", headers=None):
+    return dict(version=1, kind=kind, headers=headers or {})
+
+
+def from_document(doc, *, training_site=False, timezone=None, scenario=None, overrides=None):
     checksum=doc.sha256
     visible=[(name,s) for name,s in doc.sheets.items() if s.state=="visible"]
     parameters=[(name,s) for name,s in visible if any(_literal(s,f"A{i}")=="Учитываемый фонд" for i in range(1,101))]
@@ -716,8 +846,10 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
             subset = {name: page}
             subdoc = type(doc)(doc.sha256, doc.date_system, subset)
             try:
+                sub_overrides={k:v for k,v in (overrides or {}).items() if k[0]==name}
                 subplan = from_document(subdoc, training_site=training_site,
-                                        timezone=timezone, scenario=scenario)
+                                        timezone=timezone, scenario=scenario,
+                                        overrides=sub_overrides or None)
             except (ValueError, KeyError, OverflowError):
                 continue
             if subplan and subplan.get("source") == name:
@@ -737,8 +869,11 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                         )
                     primary.setdefault("excluded", []).append(copied)
                 primary["review"] = list(primary.get("review") or []) + list(sub.get("review") or [])
-                if sub.get("clarifications"):
-                    primary.setdefault("clarifications", []).extend(sub["clarifications"])
+                for item in sub.get("clarifications") or []:
+                    copied = dict(item)
+                    copied["id"] = f"{item.get('id')}::{sub.get('source') or len(others) + 1}"
+                    copied["sheet"] = sub.get("source")
+                    primary.setdefault("clarifications", []).append(copied)
                 others.append(dict(sheet=sub.get("source"), type="monthly", month=sub.get("month"),
                                    tasks=len(sub.get("tasks") or []),
                                    excluded=len(sub.get("excluded") or [])))
@@ -779,15 +914,16 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
             if other:
                 excluded.extend(other["excluded"])
             first_page = next(page for name, page, _ in annual_grids if name == first_title)
-            return dict(
+            return _finalize_plan(dict(
                 sha256=checksum, source=first_title, parameters="Годовой график",
                 roster=None, system=_infer_system_name(first_page, first_title, first_layout, 4),
                 capacity=None, reserve=None, days=[], tasks=[], excluded=excluded,
                 count=0, minutes=None, training=False,
                 timezone=timezone or "Asia/Yekaterinburg", split=[], overload=0,
                 review=review, month=None, annual=True, summary_rows=summaries,
+                clarifications=[],
                 **({"candidate_year": candidate_year} if candidate_year is not None else {}),
-            )
+            ), _annual_profile(first_page, first_layout))
         base = _work_list(visible, checksum) or dict(
             sha256=checksum, source=None, training=False, days=[], tasks=[],
             excluded=[], month=None, capacity=None, reserve=None, minutes=None,
@@ -799,7 +935,7 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
             base["review"] = list(base.get("review") or []) + annual["review"]
             if annual["candidate_year"] is not None:
                 base.setdefault("candidate_year", annual["candidate_year"])
-        return base
+        return _finalize_plan(base, _work_profile())
     title,sheet,layout=schedules[0]
     if layout is None:
         cols, day_row, offset, in_minutes, hierarchical, header_row = {k:k for k in "ABCDE"}, 4, 7, False, True, 3
@@ -1018,6 +1154,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
 
     while row<=last_row:
         name,kind,frequency=(read(col,row) for col in "BCD")
+        ov=(overrides or {}).get((title,row)) or {}
+        separate_marks=bool(ov.get("separate_marks"))
         if (name and _label(name) in {"наименование операции", "наименование работ", "работа", "операция"}
                 and _day_band_length(sheet, row, offset) == days):
             row += 1
@@ -1030,6 +1168,15 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
             row+=1
             continue
         end=row
+        forced_window=None
+        if ov.get("window") is not None:
+            try:
+                window_value=ov["window"]
+                left_day,right_day=int(window_value[0]),int(window_value[1])
+                if 1<=left_day<=right_day<=days:
+                    forced_window=[left_day,right_day]
+            except (TypeError,ValueError,IndexError):
+                forced_window=None
         timed_children=[]
         duration_override=None
         aggregated_norm=False
@@ -1168,6 +1315,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
         else:
             first, last = row, end
 
+        if ov.get("frequency") is not None:
+            frequency=str(ov["frequency"])
         if kind and normalize_maintenance_kind(kind) not in ("TO1", "TO2", "TO3"):
             nonstandard_kinds.setdefault(kind, []).append(row)
 
@@ -1191,7 +1340,7 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                               f"{', '.join(map(str,missing))}. Учтены только отметки книги.")
         periodicity = parse_periodicity(frequency)
         daily = is_daily(periodicity)
-        if conflicting:
+        if conflicting and not forced_window:
             reason="Противоречивые отметки"
         elif not kind:
             reason="Не указан вид ТО"
@@ -1201,7 +1350,7 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
             reason="Нет отметок на месяц"
         elif not name or not frequency or any(not x["title"] for x in labels):
             reason="Не хватает описания или периодичности"
-        elif any(mark not in ("день ночь","ночь","день","одно окно") and mark != kind
+        elif not forced_window and any(mark not in ("день ночь","ночь","день","одно окно") and mark != kind
                  and normalize_maintenance_kind(mark) != normalize_maintenance_kind(kind)
                  for _,mark in marks):
             reason="Неоднозначная отметка"
@@ -1212,10 +1361,16 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                 duration=sum(_number(read("E",r))*(1 if in_minutes else 60) for r in range(first,last+1))
             except (ValueError,InvalidOperation):
                 duration=None
-        if any(mark=="одно окно" for _,mark in marks) and (daily or not frequency or
+        if ov.get("minutes") is not None:
+            try:
+                override_minutes=Decimal(str(ov["minutes"]))
+                duration=override_minutes if override_minutes>0 else None
+            except (ValueError,InvalidOperation):
+                pass
+        if not forced_window and any(mark=="одно окно" for _,mark in marks) and (daily or not frequency or
                 not all(mark=="одно окно" for _,mark in marks) or len(marks)!=marks[-1][0]-marks[0][0]+1):
             reason="Противоречивые отметки"
-        if not reason and not daily and any(b[0]==a[0]+1 and b[1]==a[1] and a[1] not in ("день","ночь","день ночь","одно окно")
+        if not forced_window and not separate_marks and not reason and not daily and any(b[0]==a[0]+1 and b[1]==a[1] and a[1] not in ("день","ночь","день ночь","одно окно")
                 for a,b in zip(marks,marks[1:])) and not parameters and not contiguous_window(periodicity):
             reason="Уточните смысл диапазона"
         if not duration:
@@ -1252,6 +1407,10 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
         extra = dict(periodicity=periodicity, crew=crew, crew_raw=crew_raw or None,
                      components=components, aggregated_norm=aggregated_norm,
                      norm_conflict=norm_conflict)
+        if forced_window:
+            extra["forced_window"]=list(forced_window)
+        if ov:
+            extra["manual_override"]=True
         if group_info:
             extra.update(group=group_info, scope_confirmed=False)
             grouped_rows.append(dict(row=row, end=end, title=name))
@@ -1268,18 +1427,28 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                       minutes=duration,parts=labels,source=address,title_cell=f"{cols['B']}{row}",
                       marks=[dict(column=_column(offset+d),value=mark) for d,mark in marks], **extra)
             tasks.append(task)
-            for d,mark in marks:
-                if mark in ("день ночь","ночь","день"):
-                    for period in mark.split():
-                        windows.append(dict(row=row,period=period,window=[d,d],minutes=duration))
-                elif daily:
-                    windows.append(dict(row=row,period="окно",window=[d,d],minutes=duration))
-                elif ((contiguous_window(periodicity) or mark == "одно окно") and windows
-                      and windows[-1]["row"]==row and windows[-1]["period"]=="окно"
-                      and windows[-1]["window"][1]==d-1):
-                    windows[-1]["window"][1]=d
+            if forced_window:
+                if daily and any(mark in ("день ночь","ночь","день") for _,mark in marks):
+                    passes=[]
+                    for d,mark in marks:
+                        for p in mark.split():
+                            passes.append(dict(row=row,period=p,window=list(forced_window),minutes=duration))
+                    windows.extend(passes or [dict(row=row,period="окно",window=list(forced_window),minutes=duration)])
                 else:
-                    windows.append(dict(row=row,period="окно",window=[d,d],minutes=duration))
+                    windows.append(dict(row=row,period="окно",window=list(forced_window),minutes=duration))
+            else:
+                for d,mark in marks:
+                    if mark in ("день ночь","ночь","день"):
+                        for period in mark.split():
+                            windows.append(dict(row=row,period=period,window=[d,d],minutes=duration))
+                    elif daily:
+                        windows.append(dict(row=row,period="окно",window=[d,d],minutes=duration))
+                    elif (not separate_marks and (contiguous_window(periodicity) or mark == "одно окно") and windows
+                          and windows[-1]["row"]==row and windows[-1]["period"]=="окно"
+                          and windows[-1]["window"][1]==d-1):
+                        windows[-1]["window"][1]=d
+                    else:
+                        windows.append(dict(row=row,period="окно",window=[d,d],minutes=duration))
             # Informational comparison of the source marks with its stated frequency.
             if marks and periodicity.get("basis") == "fixed" and not any(
                     mark in ("день", "ночь", "день ночь") for _, mark in marks):
@@ -1304,7 +1473,9 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                         )
         op=excluded[-1] if reason else tasks[-1]
         op.update(section_cell=section_cell,marks=[dict(column=_column(offset+d),value=value) for d,value in marks])
-        operation_readiness(op,marks,daily=daily)
+        operation_readiness(op,marks,daily=daily,forced_window=forced_window,separate=separate_marks)
+        if forced_window or separate_marks:
+            op["readiness"]["calendar"]="explicit"
         row=end+1
 
     for raw_kind, kind_rows in nonstandard_kinds.items():
@@ -1446,4 +1617,5 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
         result["other_tables"] = other_tables
     if scenario_meta:
         result["scenario"] = scenario_meta
-    return result
+    return _finalize_plan(
+        result, _monthly_profile(sheet, cols, day_row, in_minutes, hierarchical, layout is None))

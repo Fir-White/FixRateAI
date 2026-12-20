@@ -376,12 +376,14 @@ def register_routes(app, views):
             text("SELECT is_training, timezone FROM sites WHERE site_id=:site"), params
         ).mappings().one()
         try:
+            from app.document_analysis.source_calendar import PARSER_VERSION
             from .source_operations import load
             plan=load(v.session,params,row["source_sha256"])
             from .training_plans import _version
             current_plan=_version(v,analysis_id)
             has_versions=bool(current_plan)
-            if plan is None or (not has_versions and (not plan.get("source") or not plan.get("training") or not plan.get("fields"))):
+            if (plan is None or plan.get("parser_version") != PARSER_VERSION
+                    or (not has_versions and (not plan.get("source") or not plan.get("training") or not plan.get("fields")))):
                 computed = source_calendar(
                     bytes(original.content),
                     row["source_sha256"],
@@ -393,6 +395,15 @@ def register_routes(app, views):
                     plan = computed
             if plan:
                 bind_registry(v.session,params,plan)
+                from .document_clarifications import resolve_effective_plan
+                resolved=resolve_effective_plan(
+                    v, analysis_id, plan, bytes(original.content), row["source_sha256"],
+                    training_site=True, timezone=site_meta["timezone"],
+                )
+                if resolved is not plan:
+                    plan=resolved
+                    if plan.get("source"):
+                        bind_registry(v.session,params,plan)
                 from .training_dispatch import roster
                 active=bool(site_meta["is_training"] and plan.get("training") and not
                             (stopped or undone or original.replaced or plan.get("registry_issue")))
@@ -416,6 +427,8 @@ def register_routes(app, views):
                     from app.document_analysis.engineering import reconcile_schedule
                     reconcile_schedule(plan,meaning)
                 plan.update(replaced=original.replaced,stopped=stopped or undone,book_version=row["version"])
+                from .document_clarifications import attach_clarification_revisions
+                attach_clarification_revisions(v.session, v.principal.site_id, analysis_id, plan)
             return dict(calendar=plan)
         except (ValueError,KeyError,OverflowError):
             raise HTTPException(422,"Проверьте параметры месяца, смены и длительности в исходном графике.") from None
@@ -423,6 +436,11 @@ def register_routes(app, views):
     @app.get(BASE+"/{analysis_id}/source-calendar")
     def source_calendar_preview(analysis_id: UUID,response: Response,v=Depends(views)):
         return _load_source_calendar(analysis_id, response, v)
+
+    from .document_clarifications import register_clarification_routes
+    register_clarification_routes(app,views,BASE,_load_source_calendar)
+    from .document_staffing import register_staffing_routes
+    register_staffing_routes(app,views,BASE,_load_source_calendar)
 
     from .training_plans import register_training
     register_training(app,views,BASE+"/{analysis_id}/training-plan",_load_source_calendar)

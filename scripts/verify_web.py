@@ -56,6 +56,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--grep", help="Optional Playwright test name filter")
     parser.add_argument("--document-analysis", action="store_true", help="Synthetic package and local mock HTTP transport")
+    parser.add_argument("--document-clarifications", action="store_true", help="Synthetic school workbook with interactive clarifications, staffing and plan")
     parser.add_argument("--shift-budget-ui",action="store_true",help="Read synthetic whole-shift versions without business writes")
     parser.add_argument("--shift-policy-editor",action="store_true",help="Edit and create synthetic shift policies with a separate SQL mutation oracle")
     parser.add_argument("--procurement-ui",action="store_true",help="Check confirmed demand with chief/director using the isolated common-planning fixture")
@@ -118,6 +119,14 @@ def main():
             parser.error("Run document analysis separately")
         args.grep="document intelligence synthetic package"
         env.update(FIXRATE_PERMISSION_PROFILE="mvp",FIXRATE_AGENT_LIVE="0",ASSISTANT_PROVIDER="ollama")
+    if args.document_clarifications:
+        if any(value for key,value in vars(args).items() if key not in ("pg_bin","output","document_clarifications")):
+            parser.error("Run document clarifications separately")
+        args.grep="document clarifications interactive"
+        env.update(FIXRATE_DI_CALENDAR_TEST="1", FIXRATE_PERMISSION_PROFILE="mvp",
+                   FIXRATE_AGENT_LIVE="0", ASSISTANT_PROVIDER="ollama",
+                   FIXRATE_LLM_LOCAL_ONLY="1", MAINTENANCE_SCHEDULER="false",
+                   OPTIMIZATION_WORKER="false")
     for key in ("DATABASE_URL", "TEST_DATABASE_URL", "INTEGRATION_DATABASE_URL", "VITE_DEMO_MODE"):
         env.pop(key, None)
     env["PHOTO_REVIEW_PROVIDER"] = "aitunnel"  # Without AITUNNEL_API_KEY, cloud photo review reports unavailable.
@@ -293,6 +302,9 @@ def main():
                 if args.document_analysis:
                     from tests.fixtures.document_analysis_web import prepare
                     env["FIXRATE_DI_TEST_FILES"],env["FIXRATE_DI_TEST_RELEASES"]=prepare(engine,scratch)
+                if args.document_clarifications:
+                    from tests.fixtures.document_clarifications_web import prepare as prepare_clarifications
+                    env["FIXRATE_E2E_CLARIFY_BOOK"]=prepare_clarifications(scratch)
                 if args.readme:
                     from tests.fixtures.readme_capture import prepare_readme_capture
 
@@ -449,6 +461,16 @@ def main():
                         outcome=verify_database(engine)
                         (output/"document-analysis-postgres.json").write_text(json.dumps(outcome,indent=2)+"\n",encoding="utf-8")
                         results.append(dict(check="document_analysis_postgres",exit_code=0))
+                    finally:
+                        engine.dispose()
+                if args.document_clarifications:
+                    from tests.fixtures.document_clarifications_web import verify_database as verify_clarifications
+                    engine=make_engine(url)
+                    try:
+                        outcome=verify_clarifications(engine)
+                        (output/"document-clarifications-postgres.json").write_text(
+                            json.dumps(outcome,indent=2,default=str)+"\n",encoding="utf-8")
+                        results.append(dict(check="document_clarifications_postgres",exit_code=0))
                     finally:
                         engine.dispose()
             finally:

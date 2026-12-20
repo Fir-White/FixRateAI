@@ -28,6 +28,18 @@ type Job = {
   points?: number[];
 };
 type Action = 'calculate' | 'configure' | 'move' | 'rebalance_move' | 'unlock' | 'approve' | 'release' | 'revise' | 'assign';
+type Unplaced = {
+  id?: string;
+  row: number;
+  title?: string;
+  kind?: string;
+  minutes?: number;
+  duration?: number;
+  period?: string;
+  window?: number[];
+  reason: string;
+  reason_code?: string;
+};
 type Plan = {
   revision: number;
   replaced: boolean;
@@ -40,8 +52,9 @@ type Plan = {
   action?: Action;
   change?: { previous: string; current: string; row: number };
   history: { revision: number; action: Action }[];
+  unplaced?: Unplaced[];
 };
-type WorkspaceTab = 'matrix' | 'resources' | 'works' | 'history' | 'basis';
+type WorkspaceTab = 'matrix' | 'resources' | 'works' | 'unplaced' | 'history' | 'basis';
 
 const labels = { empty: 'Исходный график', draft: 'Черновик', approved: 'Согласован', released: 'Наряды созданы' };
 const actions: Record<Action, string> = {
@@ -398,7 +411,7 @@ function Board({
                   )}
                   {(trainingSite||next==='calculate'||next==='revise')&&<Button
                     size="sm"
-                    disabled={busy || !!editor}
+                    disabled={busy || !!editor || (next==='approve' && !!plan.unplaced?.length)}
                     onClick={() => (next === 'calculate' ? void save('calculate') : ask(next))}
                   >
                     {busy ? 'Сохраняем…' : button[next]}
@@ -412,6 +425,9 @@ function Board({
         <p className="text-sm text-muted">{trainingSite?'Учебный объект':'Предварительный план по Excel'} · Вне расчёта: {source.excluded.length}. Численность персонала требует проверки.</p>
         {!trainingSite&&<p>Расчёт использует условные смены. Для выпуска нарядов нужны подтверждённые смены и исполнители объекта.</p>}
         {plan.revision>0&&<p>Округление до целых минут: {num(source.minutes)} → {num(total)} мин.</p>}
+        {!!plan.unplaced?.length&&<div role="status" className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-100">
+          Не размещено работ: <strong>{plan.unplaced.length}</strong>. Причины — во вкладке «Не размещено». Согласование и выпуск недоступны до устранения дефицита или уточнения данных.
+        </div>}
         {plan.revision>0&&nextEnd<='2200-12-31'&&<Link className="text-accent" to={`/planning?mode=requirements&requirements_start=${nextStart}&requirements_end=${nextEnd}`}>Подготовить следующий месяц</Link>}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1a2a31] pt-3">
           <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Разделы планирования">
@@ -419,6 +435,7 @@ function Board({
               ['matrix', 'Матрица'],
               ['resources', `Нагрузка${highLoadDays > 0 ? ` (${highLoadDays})` : ''}`],
               ['works', 'Состав работ'],
+              ...(plan.unplaced?.length ? [['unplaced', `Не размещено (${plan.unplaced.length})`] as const] : []),
               ['history', 'Версии'],
               ['basis', `Параметры сценария · ${hrs(source.capacity+source.reserve)} · ТО ${hrs(source.capacity)}`],
             ] as const).map(([keyTab, label]) => (
@@ -890,6 +907,24 @@ function Board({
 
       {/* TAB 3: WORKS LIST */}
       {wsTab === 'works' && <div>{works}</div>}
+      {wsTab === 'unplaced' && (
+        <div className={`${panel} space-y-3`}>
+          <h4 className="text-base font-semibold text-ink">Неразмещённые работы · {plan.unplaced?.length ?? 0}</h4>
+          <p className="text-sm text-muted">Работы не помещаются в текущий фонд или допустимые окна. Длительности и фонд не изменялись автоматически.</p>
+          <div className="divide-y divide-line/60">
+            {(plan.unplaced ?? []).map((item, index) => (
+              <article key={`${item.id ?? item.row}:${index}`} className="space-y-1 py-3 text-sm">
+                <strong>Строка {item.row} · {item.title || 'Без названия'}</strong>
+                <p className="text-xs text-muted">
+                  {[item.kind, item.period, item.minutes !== undefined ? `${hrs(item.minutes)}` : null,
+                    item.window ? `окно ${item.window[0]}–${item.window[1]}` : null].filter(Boolean).join(' · ')}
+                </p>
+                <p className="text-amber-200">{item.reason}</p>
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
       {plan.revision>0&&!historical&&!plan.replaced&&!plan.stopped&&
         <ShiftComparison path={path} revision={plan.revision} capacity={source.capacity} reserve={source.reserve}/>}
 

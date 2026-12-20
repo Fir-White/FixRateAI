@@ -439,7 +439,35 @@ async def invoke(app,tool,args,headers):
         payload=dict(calendar=None if not plan else {
             **{k:plan[k] for k in ("month","capacity","reserve","minutes","count","overload")},
             "days":[dict(date=d["date"],minutes=d["minutes"],segments=len(d["jobs"])) for d in plan["days"]],
-            "excluded":len(plan["excluded"]),"preliminary":True})
+            "excluded":len(plan["excluded"]),"preliminary":True,
+            "clarifications":len(plan.get("clarifications") or [])})
+    if tool.name=='document_clarifications':
+        payload=dict(
+            profile_signature=payload.get("profile_signature"),
+            items=[dict(id=item.get("id"),kind=item.get("kind"),status=item.get("status"),
+                        revision=item.get("revision"),
+                        affected_rows=len(item.get("affected_rows") or []),
+                        options=item.get("options") or [],option=item.get("option"),
+                        blocking=item.get("blocking")) for item in payload.get("items") or []],
+            history_count=len(payload.get("history") or []),
+        )
+    if tool.name=='document_clarification_resolve':
+        payload=dict(clarification_id=payload.get("clarification_id"),status=payload.get("status"),
+                     revision=payload.get("revision"),rule_id=payload.get("rule_id"))
+    if tool.name=='document_staffing':
+        current=payload.get("current") or {}
+        payload=dict(month=payload.get("month"),workers=payload.get("workers"),
+                     available_workers=payload.get("available_workers"),
+                     known_minutes=payload.get("known_minutes"),
+                     unknown_operations=payload.get("unknown_operations"),
+                     blocked_operations=payload.get("blocked_operations"),
+                     unknown_note=payload.get("unknown_note"),
+                     current={k:current.get(k) for k in ("workers","capacity_per_shift","capacity_per_day",
+                         "known_required_minutes","peak_day_minutes","peak_percent","overloaded_days",
+                         "deficit_minutes","deficit_hours","sufficient_known","required_workers_lower_bound")},
+                     scenarios=[{k:item.get(k) for k in ("workers","capacity_per_day","peak_percent",
+                         "overloaded_days","deficit_minutes","sufficient_known")} for item in payload.get("scenarios") or []],
+                     lower_bound_note=payload.get("lower_bound_note"))
     if tool.name=='document_analysis_candidates':
         payload=dict(total=payload.get('total',0),offset=payload.get('offset',0))
     if tool.name=='document_candidate_matches':

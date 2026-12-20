@@ -38,10 +38,13 @@ def test_independent_excel_files_keep_honest_limits():
     assert work_list["candidate_year"] == 2027
     first = work_list["excluded"][0]
     assert first["row"] == 6 and first["sheet"] == "Лист2"
-    assert first["month_marks"][0] == {"month": 2, "cell": "I6", "value": "8"}
-    assert len(first["month_marks"]) == 11
+    assert first["month_marks"][0]["cell"] == "H6" and first["month_marks"][0]["formula"] == "G6*F6"
+    assert first["month_marks"][0]["cache"] == "0"
+    i6 = next(mark for mark in first["month_marks"] if mark["cell"] == "I6")
+    assert i6["month"] == 2 and i6["value"] == "8"
+    assert len(first["month_marks"]) == 12
     assert "12 дн." not in " ".join(work_list["review"])
-    assert any("календарь не сформирован" in note for note in work_list["review"])
+    assert any("дневной календарь" in note and "не формируется" in note for note in work_list["review"])
     assert work_list["excluded"][0]["kind"] == "ТО1" and work_list["excluded"][0]["minutes"] is not None
 
 

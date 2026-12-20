@@ -1,0 +1,513 @@
+"""Interactive clarifications, rule reuse and immutable source workbook."""
+from hashlib import sha256
+from io import BytesIO
+import json
+from uuid import uuid4
+
+from openpyxl import Workbook
+import pytest
+from sqlalchemy import text
+
+from app.integration.document_worker import claim, process
+from tests.backend.test_document_analysis_api import BASE
+from tests.backend.test_document_registration import registration
+from tests.backend.test_management import managed
+from tests.backend.test_runtime_integration import runtime
+from tests.backend.test_workbooks import workbook_site
+
+
+def book_bytes(book):
+    stream = BytesIO()
+    book.save(stream)
+    data = stream.getvalue()
+    return data, sha256(data).hexdigest()
+
+
+def schedule_book(*, month="Январь", days=31, sheet_name="Лист1", with_group=False,
+                  norm_headers=False, row4_minutes=None):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = sheet_name
+    sheet["A1"] = "Система теплоснабжения"
+    headers = ["№", "Наименование операции", "Вид ТО", "Периодичность", "Время на опер. Ч"]
+    extra = []
+    if norm_headers:
+        headers = ["№", "Наименование операции", "Вид ТО", "Периодичность"]
+        extra = ["кол-во человек", "Нормо-часы"]
+    for i, label in enumerate([*headers, *extra], 1):
+        sheet.cell(3, i, label)
+    day_col = len(headers) + len(extra) + 1
+    sheet.cell(3, day_col, 1)
+    sheet.cell(2, day_col, month)
+    for day in range(1, days + 1):
+        sheet.cell(3, day_col + day - 1, day)
+    day_marks = ["день\nночь"] * days
+    to2 = ["ТО2"] * 10 + [None] * (days - 10)
+    weekly = [None] * days
+    for day in (5, 12, 19, 26):
+        if day <= days:
+            weekly[day - 1] = "ТО1"
+    window = [None] * days
+    for day in range(5, min(10, days) + 1):
+        window[day - 1] = "ТО1"
+
+    def row(values):
+        sheet.append(values)
+
+    if with_group:
+        row(["1", "Внешний осмотр оборудования", "ТО1", "2/сутки", None, *day_marks])
+        row(["1.1", "Кроссовая 1", "ТО1", "2/сутки", 3, *day_marks])
+        row(["1.2", "Кроссовая 2", "ТО1", "2/сутки", 3, *day_marks])
+        row(["1.3", "Кроссовая 3", "ТО1", "2/сутки", 3, *day_marks])
+    elif norm_headers:
+        row(["1.1", "Контроль параметров", "ТО1", "1/мес", 2, 60, *(["ТО1"] * 6 + [None] * (days - 6))])
+        row(["1.2", "Проверка связи", "ТО2", None, 1, 30, *weekly])
+    else:
+        row(["1.1", "Осмотр оборудования", "ТО1", "2/сутки", row4_minutes, *day_marks])
+        row(["1.2", "Чистка фильтра", "ТО2", "1/мес", None, *to2])
+        row(["1.3", "Проверка связи", "ТО1", None, 0.5, *weekly])
+        row(["1.4", "Годовая проверка", "ТО3", "1/год", None])
+        row(["1.5", "Работа по событию", "ТО2", "по необходимости", 1, *window])
+    return book_bytes(book)
+
+
+def clarify(client, path, clarification_id, **body):
+    return client.post(path + "/clarifications/" + clarification_id.replace(":", "%3A"),
+                       json={"request_id": str(uuid4()), **body})
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_clarification_resolution_persists_immutable_excel_and_reuses_rule(registration, workbook_site, managed):
+    register, engine, admin, ids = registration
+    first, _ = schedule_book()
+    (item,) = register(uuid4(), [("Январь.xlsx", first)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path = BASE + "/" + item["analysis_id"]
+    # Clarifications, decisions and staffing are restricted to the chief engineer.
+    assert admin.get(path + "/source-calendar").status_code == 403
+    assert admin.get(path + "/clarifications").status_code == 403
+    assert admin.get(path + "/staffing").status_code == 403
+    assert clarify(admin, path, "issue:duration:Январь", action="confirm", value="20").status_code == 403
+    plan = admin.chief.get(path + "/source-calendar").json()["calendar"]
+    assert plan["month"] == "2027-01"
+    clarifications = admin.chief.get(path + "/clarifications").json()
+    duration = next(c for c in clarifications["items"] if c["kind"] == "duration")
+    assert duration["affected_rows"] == [4, 5]
+    frequency = next(c for c in clarifications["items"] if c["kind"] == "frequency")
+    assert frequency["affected_rows"] == [6]
+    calendar = next(c for c in clarifications["items"] if c["kind"] == "calendar")
+    assert calendar["affected_rows"] == [8]
+    unmarked = next(c for c in clarifications["items"] if c["kind"] == "unmarked")
+    assert unmarked["affected_rows"] == [7]
+
+    # Idempotent repeat and conflict on the same receipt key.
+    unordered_key = str(uuid4())
+    unordered_body = {"action": "defer", "option": "Отложить", "request_id": unordered_key}
+    first_defer = admin.chief.post(path + "/clarifications/" + unmarked["id"].replace(":", "%3A"), json=unordered_body)
+    second_defer = admin.chief.post(path + "/clarifications/" + unmarked["id"].replace(":", "%3A"), json=unordered_body)
+    assert first_defer.status_code == second_defer.status_code == 200
+    assert first_defer.json() == second_defer.json()
+    changed_repeat = admin.chief.post(path + "/clarifications/" + unmarked["id"].replace(":", "%3A"),
+                                      json={**unordered_body, "option": "Другой вариант"})
+    assert changed_repeat.status_code == 409
+    reset_unmarked = clarify(admin.chief, path, unmarked["id"], action="reset")
+    assert reset_unmarked.status_code == 200 and reset_unmarked.json()["state"] == "open"
+    assert reset_unmarked.json()["revision"] == 2
+    reconfirm_unmarked = clarify(admin.chief, path, unmarked["id"], action="confirm",
+                                 option=unmarked["options"][0], expected_revision=2)
+    assert reconfirm_unmarked.status_code == 200, reconfirm_unmarked.text
+    assert reconfirm_unmarked.json()["revision"] == 3
+
+    # Deferring keeps the question open for later.
+    deferred = clarify(admin.chief, path, duration["id"], action="defer", option="Отложить")
+    assert deferred.status_code == 200, deferred.text
+    assert deferred.json()["status"] == "deferred"
+    after_defer = admin.chief.get(path + "/clarifications").json()["items"]
+    assert next(c for c in after_defer if c["id"] == duration["id"])["status"] == "deferred"
+
+    # Confirm duration for both rows without modifying the original workbook.
+    confirmed = clarify(admin.chief, path, duration["id"], action="confirm",
+                       option="Указать длительность", value="30", unit="minutes",
+                       rows=[4, 5])
+    assert confirmed.status_code == 200, confirmed.text
+    body = confirmed.json()
+    assert body["status"] == "confirmed" and body["rule_id"]
+    result = admin.chief.get(path + "/source-calendar").json()["calendar"]
+    tasks = {t["row"]: t for t in result["tasks"]}
+    assert float(tasks[4]["minutes"]) == 30.0 and float(tasks[5]["minutes"]) == 30.0
+    assert result["count"] == 63  # 2 passes/day + one monthly window
+    with engine.connect() as conn:
+        assert bytes(conn.scalar(text("""SELECT content FROM source_workbook_versions
+            WHERE site_id=:site AND book_id=:book AND version=1"""),
+            dict(ids, book=item["book_id"]))) == first
+        assert conn.scalar(text("""SELECT count(*) FROM document_clarifications
+            WHERE site_id=:site AND analysis_id=:id AND clarification_id=:clarification"""),
+            dict(ids, id=item["analysis_id"], clarification=duration["id"])) == 1
+        assert conn.scalar(text("""SELECT count(*) FROM document_clarification_events
+            WHERE site_id=:site AND analysis_id=:id AND clarification_id=:clarification"""),
+            dict(ids, id=item["analysis_id"], clarification=duration["id"])) == 2
+        assert conn.scalar(text("""SELECT count(*) FROM site_clarification_rules
+            WHERE site_id=:site AND analysis_id=:id AND kind='duration' AND active"""),
+            dict(ids, id=item["analysis_id"])) == 1
+
+    # Idempotent repeat returns the same decision; a different payload with the same key conflicts.
+    repeat_id = body["decision_id"]
+    assert repeat_id
+    cl = admin.chief.get(path + "/clarifications").json()
+    assert any(event["action"] == "confirm" for event in cl["history"])
+
+    # Frequency and calendar answers also survive as overrides.
+    freq = clarify(admin.chief, path, frequency["id"], action="confirm",
+                   frequency="1/нед")
+    assert freq.status_code == 200, freq.text
+    cal_answer = clarify(admin.chief, path, calendar["id"], action="confirm",
+                         option="Одно окно в диапазоне")
+    assert cal_answer.status_code == 200, cal_answer.text
+    refreshed = admin.chief.get(path + "/source-calendar").json()["calendar"]
+    tasks = {t["row"]: t for t in refreshed["tasks"]}
+    assert 6 in tasks and tasks[6]["frequency"] == "1/нед"
+    assert 8 in tasks and tasks[8]["windows"] == [[5, 10]]
+    assert refreshed["profile_signature"]
+    with engine.connect() as conn:
+        assert conn.scalar(text("""SELECT count(*) FROM maintenance_rules r
+            JOIN regulation_editions e USING(site_id, regulation_edition_id)
+            JOIN regulation_documents d USING(site_id, regulation_document_id)
+            WHERE r.site_id=:site AND d.external_reference=:ref
+              AND r.publication_status='draft' AND NOT e.is_approved"""),
+            dict(ids, ref=f"document-analysis:{item['analysis_id']}")) >= 1
+
+    # A similar workbook in the next month with another sheet name inherits the confirmed rule.
+    second, _ = schedule_book(month="Февраль 2027", days=28, sheet_name="Другой лист")
+    (next_item,) = register(uuid4(), [("Февраль.xlsx", second)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    next_path = BASE + "/" + next_item["analysis_id"]
+    next_plan = admin.chief.get(next_path + "/source-calendar").json()["calendar"]
+    next_tasks = {t["row"]: t for t in next_plan["tasks"]}
+    assert next_plan["source"] == "Другой лист"
+    assert float(next_tasks[4]["minutes"]) == 30.0 and float(next_tasks[5]["minutes"]) == 30.0
+    assert any(item["kind"] == "duration" for item in next_plan.get("inherited_rules", []))
+    assert next_plan.get("profile_signature") == refreshed["profile_signature"]
+
+    # An explicit source value is never overwritten by the remembered duration rule.
+    third, _ = schedule_book(month="Март 2027", sheet_name="Третий лист", row4_minutes=1)
+    (third_item,) = register(uuid4(), [("Март.xlsx", third)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    third_plan = admin.chief.get(BASE + "/" + third_item["analysis_id"] + "/source-calendar").json()["calendar"]
+    third_tasks = {t["row"]: t for t in third_plan["tasks"]}
+    assert float(third_tasks[4]["minutes"]) == 60.0  # explicit 1 hour from the workbook
+    assert float(third_tasks[5]["minutes"]) == 30.0  # inherited clarification fills only the gap
+
+
+def simple_book(sheet_name, month, title="Осмотр оборудования", kind="ТО1", frequency="1/мес",
+                duration=None, marks=(5, 6, 7), days=31):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = sheet_name
+    sheet["A1"] = "Система теплоснабжения"
+    for i, label in enumerate(["№", "Наименование операции", "Вид ТО", "Периодичность", "Время на опер. Ч"], 1):
+        sheet.cell(3, i, label)
+    sheet.cell(2, 6, month)
+    for day in range(1, days + 1):
+        sheet.cell(3, 5 + day, day)
+    sheet.append(["1.1", title, kind, frequency, duration,
+                  *([kind if day in marks else None for day in range(1, days + 1)])])
+    return book_bytes(book)
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_automatic_recovery_from_documents_rule_and_history(registration, workbook_site, managed):
+    register, engine, admin, ids = registration
+    # Source document with an explicit duration.
+    first, _ = simple_book("Январь", "Январь 2027", duration=1)
+    (source_item,) = register(uuid4(), [("Основание.xlsx", first)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+
+    # Similar workbook without duration: recovered from the previously uploaded document.
+    second, _ = simple_book("Копия", "Февраль 2027", duration=None, days=28)
+    (copy_item,) = register(uuid4(), [("Копия.xlsx", second)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    copy_plan = admin.chief.get(BASE + "/" + copy_item["analysis_id"] + "/source-calendar").json()["calendar"]
+    recovered = next(t for t in copy_plan["tasks"] if t["row"] == 4)
+    assert float(recovered["minutes"]) == 60.0
+    assert recovered["duration_estimate"]["source"] == "previous_document"
+    assert recovered["duration_estimate"]["auto_applied"] is True
+    assert "предварительно" in recovered["duration_estimate"]["explanation"].lower() or \
+           "ранее загруженных" in recovered["duration_estimate"]["explanation"].lower()
+
+    # Approved published rule has the highest priority.
+    rule_book, _ = simple_book("Регламент", "Январь 2027", title="Регламентная работа", kind="ТО2",
+                               frequency="1/мес", duration=None)
+    (rule_item,) = register(uuid4(), [("Регламент.xlsx", rule_book)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    with engine.begin() as conn:
+        op_row = conn.execute(text("""SELECT system_id, operation_template_id FROM site_source_operations
+            WHERE site_id=:site AND analysis_id=:id AND source_row=4"""),
+            dict(ids, id=rule_item["analysis_id"])).mappings().one()
+        doc = conn.scalar(text("""INSERT INTO regulation_documents(site_id,title,source_kind)
+            VALUES (:site,'Утверждённый регламент','customer') RETURNING regulation_document_id"""), ids)
+        edition = conn.scalar(text("""INSERT INTO regulation_editions
+            (site_id,regulation_document_id,edition_code,effective_from,is_approved)
+            VALUES (:site,:doc,'2027',DATE '2027-01-01',true) RETURNING regulation_edition_id"""),
+            dict(ids, doc=doc))
+        conn.execute(text("""INSERT INTO maintenance_rules
+            (site_id,system_id,operation_template_id,regulation_edition_id,rule_version,
+             period_unit,period_count,occurrences_per_period,scheduling_mode,source_text,source_ref,
+             schedule_parameters,required_people,norm_hours,norm_hours_basis,active_from,publication_status)
+            VALUES (:site,:system,:op,:edition,1,'month',1,1,'fixed_interval','Регламент 3 чел.-ч','rule:1',
+                    '{}'::jsonb,2,3,'total_person_hours',DATE '2027-01-01','published')"""),
+            dict(ids, system=op_row["system_id"], op=op_row["operation_template_id"], edition=edition))
+    rule_plan = admin.chief.get(BASE + "/" + rule_item["analysis_id"] + "/source-calendar").json()["calendar"]
+    rule_task = next(t for t in rule_plan["tasks"] if t["row"] == 4)
+    assert float(rule_task["minutes"]) == 90.0
+    assert rule_task["duration_estimate"]["source"] == "approved_rule"
+    assert rule_task["duration_estimate"]["status"] == "approved_norm"
+
+    # Accepted history with enough observations gives a transparent preliminary estimate.
+    history_book, _ = simple_book("История", "Январь 2027", title="Историческая операция", kind="ТО3",
+                                  frequency="1/мес", duration=None)
+    (history_item,) = register(uuid4(), [("История.xlsx", history_book)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    with engine.begin() as conn:
+        system_id = conn.scalar(text("""SELECT system_id FROM site_source_operations
+            WHERE site_id=:site AND analysis_id=:id AND source_row=4"""),
+            dict(ids, id=history_item["analysis_id"]))
+        is_training = conn.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"), ids)
+        for index, (minutes, observed) in enumerate(((30, "2027-01-05"), (40, "2027-01-06"), (50, "2027-01-07")), 1):
+            snapshot = {"title": "Историческая операция", "maintenance_type": "ТО3"}
+            if is_training:
+                snapshot["training_segment"] = f"history-segment-{index}"
+            order_id = conn.scalar(text("""INSERT INTO work_orders
+                (site_id,system_id,origin,status,operation_snapshot,required_people_snapshot,
+                 norm_hours_snapshot,norm_hours_basis_snapshot,planned_start_at,planned_end_at,
+                 started_at,completed_at,created_by)
+                VALUES (:site,:system,'manual','completed',CAST(:snap AS jsonb),1,1,'unknown',
+                        CAST(:begin AS timestamptz),CAST(:finish AS timestamptz),
+                        CAST(:begin AS timestamptz),CAST(:finish AS timestamptz),:actor)
+                RETURNING work_order_id"""),
+                dict(ids, system=system_id, actor=ids["chief"],
+                     snap=json.dumps(snapshot, ensure_ascii=False),
+                     begin=f"2027-01-0{index}T09:00:00+00:00", finish=f"2027-01-0{index}T10:00:00+00:00"))
+            report_id = conn.scalar(text("""INSERT INTO work_reports
+                (site_id,work_order_id,submitted_by,status,submitted_at,execution_context)
+                VALUES (:site,:order,:actor,'reviewed',now(),CAST(:context AS jsonb))
+                RETURNING work_report_id"""),
+                dict(ids, order=order_id, actor=ids["chief"],
+                     context=f'{{"started_at":"{observed}T09:00:00+00:00","performed_at":"{observed}T{9 + minutes // 60:02d}:{minutes % 60:02d}:00+00:00"}}'))
+            conn.execute(text("""INSERT INTO acceptance_reviews
+                (site_id,work_order_id,work_report_id,reviewer_user_id,decision,reviewed_at)
+                VALUES (:site,:order,:report,:actor,'accepted',now())"""),
+                dict(ids, order=order_id, report=report_id, actor=ids["chief"]))
+    history_plan = admin.chief.get(BASE + "/" + history_item["analysis_id"] + "/source-calendar").json()["calendar"]
+    history_task = next(t for t in history_plan["tasks"] if t["row"] == 4)
+    assert history_task["duration_estimate"]["source"] == "accepted_history"
+    assert history_task["duration_estimate"]["status"] == "historical_estimate"
+    assert history_task["duration_estimate"]["count"] == 3
+    assert float(history_task["minutes"]) == 50.0
+    assert "3 принятым работам" in history_task["duration_estimate"]["explanation"]
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_staffing_preview_and_partial_plan_with_unplaced_reasons(registration, workbook_site, managed):
+    register, engine, admin, ids = registration
+    group_book, _ = schedule_book(with_group=True)
+    (item,) = register(uuid4(), [("Маршрут.xlsx", group_book)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path = BASE + "/" + item["analysis_id"]
+    staffing = admin.chief.get(path + "/staffing", params={"workers": 1})
+    assert staffing.status_code == 200, staffing.text
+    data = staffing.json()
+    assert data["unknown_operations"] == 0
+    assert data["current"]["peak_day_minutes"] == 1080.0
+    assert data["current"]["required_workers_lower_bound"] == 2
+    assert data["current"]["overloaded_days"] == 31
+    assert data["current"]["deficit_minutes"] == 6200.0
+    assert data["current"]["sufficient_known"] is False
+    enough = admin.chief.get(path + "/staffing", params={"workers": 2}).json()
+    assert enough["current"]["sufficient_known"] is True
+    assert enough["current"]["deficit_minutes"] == 0.0
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM training_plan_versions WHERE site_id=:site"), ids) == 0
+        assert conn.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"), ids) == 0
+
+    # Unknown durations stay visible and are not counted as zero load.
+    unknown_book, _ = schedule_book()
+    (unknown_item,) = register(uuid4(), [("Без длительностей.xlsx", unknown_book)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    unknown_path = BASE + "/" + unknown_item["analysis_id"]
+    unknown_staffing = admin.chief.get(unknown_path + "/staffing", params={"workers": 3}).json()
+    assert unknown_staffing["unknown_operations"] == 2
+    assert "итоговая потребность может быть выше" in unknown_staffing["unknown_note"]
+
+    # CP-SAT places the possible part and explains the rest; release is blocked.
+    calculate = admin.chief.post(path + "/training-plan",
+                                 json=dict(action="calculate", expected_revision=0, request_id=str(uuid4())))
+    assert calculate.status_code == 200, calculate.text
+    plan = admin.chief.get(path + "/training-plan").json()
+    assert plan["state"] == "draft" and plan["unplaced"]
+    assert all(item["reason_code"] in ("no_capacity_in_window", "duration_exceeds_fund",
+                                       "duration_exceeds_window", "source_issue") for item in plan["unplaced"])
+    assert len(plan["jobs"]) > 0
+    approve = admin.chief.post(path + "/training-plan",
+                               json=dict(action="approve", expected_revision=1, request_id=str(uuid4())))
+    assert approve.status_code == 409 and "неразмещ" in approve.json()["detail"].lower()
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM work_orders WHERE site_id=:site"), ids) == 0
+    # A clarification that changes the monthly route makes the saved draft stale.
+    calendar = admin.chief.get(path + "/source-calendar").json()["calendar"]
+    overload = next(c for c in calendar["clarifications"] if c["kind"] == "overload_scope")
+    changed = clarify(admin.chief, path, overload["id"], action="confirm",
+                      option="Норматив на весь маршрут")
+    assert changed.status_code == 200, changed.text
+    stale = admin.chief.post(path + "/training-plan",
+                             json=dict(action="approve", expected_revision=1, request_id=str(uuid4())))
+    assert stale.status_code == 409 and "изменились" in stale.json()["detail"].lower()
+
+
+def crew_book():
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Январь"
+    sheet["A1"] = "Система теплоснабжения"
+    for i, label in enumerate(["№", "Наименование операции", "Вид ТО", "Периодичность",
+                               "Кол-во человек", "Нормо-часы"], 1):
+        sheet.cell(3, i, label)
+    sheet.cell(2, 7, "Январь")
+    for day in range(1, 32):
+        sheet.cell(3, 6 + day, day)
+    sheet.append(["1.1", "Проверка бригадой", "ТО1", "1/мес", 2, 1.5,
+                  *(["ТО1" if day in (5, 6, 7) else None for day in range(1, 32)])])
+    return book_bytes(book)
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_staffing_counts_crew_person_minutes(registration, workbook_site, managed):
+    register, engine, admin, ids = registration
+    book, _ = crew_book()
+    (item,) = register(uuid4(), [("Бригада.xlsx", book)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path = BASE + "/" + item["analysis_id"]
+    staffing = admin.chief.get(path + "/staffing",
+                               params={"workers": 1, "capacity_minutes": 120})
+    assert staffing.status_code == 200, staffing.text
+    data = staffing.json()
+    assert data["current"]["peak_day_minutes"] == 180.0  # 90 elapsed min x crew 2
+    assert data["current"]["deficit_minutes"] == 60.0
+    assert data["current"]["required_workers_lower_bound"] == 2
+    assert data["current"]["sufficient_known"] is False
+    enough = admin.chief.get(path + "/staffing",
+                             params={"workers": 2, "capacity_minutes": 120}).json()
+    assert enough["current"]["sufficient_known"] is True
+    assert enough["current"]["deficit_minutes"] == 0.0
+    crew_short = admin.chief.get(path + "/staffing",
+                                 params={"workers": 1, "capacity_minutes": 200}).json()
+    assert crew_short["current"]["deficit_minutes"] == 0.0
+    assert crew_short["current"]["crew_deficit"] == 1
+    assert crew_short["current"]["sufficient_known"] is False
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_stale_approved_plan_can_be_revised_but_not_released(registration, workbook_site, managed):
+    register, engine, admin, ids = registration
+    book, _ = crew_book()
+    (item,) = register(uuid4(), [("Жизненный цикл.xlsx", book)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path = BASE + "/" + item["analysis_id"]
+    items = admin.chief.get(path + "/clarifications").json()["items"]
+    scope = next(c for c in items if c["kind"] == "norm_scope")
+    assert scope["revision"] == 0
+    calendar_view = admin.chief.get(path + "/source-calendar").json()["calendar"]
+    assert next(c for c in calendar_view["clarifications"] if c["kind"] == "norm_scope")["revision"] == 0
+    api = path + "/training-plan"
+    calculate = admin.chief.post(api, json=dict(action="calculate", expected_revision=0,
+                                                request_id=str(uuid4())))
+    assert calculate.status_code == 200, calculate.text
+    approve = admin.chief.post(api, json=dict(action="approve", expected_revision=1,
+                                              request_id=str(uuid4())))
+    assert approve.status_code == 200, approve.text
+    changed = clarify(admin.chief, path, scope["id"], action="confirm", option="Время на бригаду")
+    assert changed.status_code == 200, changed.text
+    calendar_view = admin.chief.get(path + "/source-calendar").json()["calendar"]
+    assert next(c for c in calendar_view["clarifications"] if c["kind"] == "norm_scope")["revision"] == 1
+    blocked = admin.chief.post(api, json=dict(action="release", expected_revision=2,
+                                              request_id=str(uuid4())))
+    assert blocked.status_code == 409 and "изменились" in blocked.json()["detail"].lower()
+    revised = admin.chief.post(api, json=dict(action="revise", expected_revision=2,
+                                              request_id=str(uuid4())))
+    assert revised.status_code == 200, revised.text
+    plan = admin.chief.get(api).json()
+    assert plan["revision"] == 3 and plan["state"] == "draft"
+    assert plan["jobs"] and all(float(job["minutes"]) == 45.0 for job in plan["jobs"])
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_clarification_overlay_keeps_configured_scenario(registration, workbook_site, managed):
+    register, engine, admin, ids = registration
+    book, _ = schedule_book()
+    (item,) = register(uuid4(), [("Сценарий.xlsx", book)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path = BASE + "/" + item["analysis_id"]
+    calendar = admin.chief.get(path + "/clarifications").json()
+    duration = next(c for c in calendar["items"] if c["kind"] == "duration")
+    confirmed = clarify(admin.chief, path, duration["id"], action="confirm",
+                        option="Указать длительность", value="30", unit="minutes", rows=[4, 5])
+    assert confirmed.status_code == 200, confirmed.text
+    configured = admin.chief.post(path + "/training-plan", json=dict(
+        action="configure", expected_revision=0, request_id=str(uuid4()),
+        scenario_year=2028, shift_hours=12,
+    ))
+    assert configured.status_code == 200, configured.text
+    effective = admin.chief.get(path + "/source-calendar").json()["calendar"]
+    assert effective["month"] == "2028-01"
+    assert effective["capacity"] == 480
+    tasks = {task["row"]: task for task in effective["tasks"]}
+    assert float(tasks[4]["minutes"]) == 30.0
+    assert float(tasks[5]["minutes"]) == 30.0
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_norm_scope_and_group_scope_answers_recompute_plan(registration, workbook_site, managed):
+    register, engine, admin, ids = registration
+    norm_book, _ = schedule_book(norm_headers=True)
+    group_book, _ = schedule_book(with_group=True)
+    items = register(uuid4(), [("Норма.xlsx", norm_book), ("Маршрут.xlsx", group_book)])
+    for _ in items:
+        assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+
+    norm_path = BASE + "/" + items[0]["analysis_id"]
+    norm_plan = admin.chief.get(norm_path + "/source-calendar").json()["calendar"]
+    norm_question = next(c for c in norm_plan["clarifications"] if c["kind"] == "norm_scope")
+    assert set(norm_question["affected_rows"]) == {4, 5}
+    answer = clarify(admin.chief, norm_path, norm_question["id"], action="confirm",
+                     option="Время на бригаду")
+    assert answer.status_code == 200, answer.text
+    changed = admin.chief.get(norm_path + "/source-calendar").json()["calendar"]
+    task = next(t for t in changed["tasks"] if t["row"] == 4)
+    assert float(task["minutes"]) == 1800.0  # 60 h total crew norm / crew 2 = 30 h elapsed
+    assert task["norm_scope"] == "per_crew" and task["labor_minutes"] == "3600"
+    assert next(c for c in changed["clarifications"] if c["kind"] == "norm_scope")["status"] == "confirmed"
+
+    group_path = BASE + "/" + items[1]["analysis_id"]
+    group_plan = admin.chief.get(group_path + "/source-calendar").json()["calendar"]
+    overload = next(c for c in group_plan["clarifications"] if c["kind"] == "overload_scope")
+    route = next(c for c in group_plan["clarifications"] if c["kind"] == "group_scope")
+    assert group_plan["tasks"][0]["overload"]["percent"] == 122.7
+
+    whole = clarify(admin.chief, group_path, overload["id"], action="confirm",
+                    option="Норматив на весь маршрут")
+    assert whole.status_code == 200, whole.text
+    whole_plan = admin.chief.get(group_path + "/source-calendar").json()["calendar"]
+    parent = next(t for t in whole_plan["tasks"] if t["row"] == 4)
+    assert float(parent["minutes"]) == 270.0
+    assert parent.get("overload") is None
+    assert whole_plan["overload"] == 0
+
+    separate = clarify(admin.chief, group_path, route["id"], action="confirm",
+                       option="Отдельные самостоятельные работы")
+    assert separate.status_code == 200, separate.text
+    split_plan = admin.chief.get(group_path + "/source-calendar").json()["calendar"]
+    split_tasks = {t["row"]: t for t in split_plan["tasks"]}
+    assert set(split_tasks) == {5, 6, 7}
+    assert [float(split_tasks[row]["minutes"]) for row in (5, 6, 7)] == [180.0, 180.0, 180.0]
+    assert all(split_tasks[row].get("split_from") == 4 for row in (5, 6, 7))
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"), ids) == 0

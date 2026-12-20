@@ -8954,6 +8954,152 @@
       "operator": "unavailable"
     },
     {
+      "name": "document_clarifications",
+      "title": "Показать вопросы по документу, их статусы и историю решений",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/clarifications",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_clarifications:register_clarification_routes.<locals>.list_clarifications",
+      "operation_id": "list_clarifications_api_v1_maintenance_document_analyses__analysis_id__clarifications_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_clarification_resolve",
+      "title": "Разрешить вопрос документа: подтвердить область норматива, длительность, периодичность, диапазон, структуру маршрута или отложить; исходный Excel не изменяется",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/clarifications/{clarification_id}",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_clarifications:register_clarification_routes.<locals>.resolve_clarification",
+      "operation_id": "resolve_clarification_api_v1_maintenance_document_analyses__analysis_id__clarifications__clarification_id__post",
+      "argument_fields": {
+        "path": [
+          "analysis_id",
+          "clarification_id"
+        ],
+        "query": [],
+        "body": [
+          "action",
+          "expected_revision",
+          "frequency",
+          "option",
+          "remember",
+          "request_id",
+          "rows",
+          "unit",
+          "value",
+          "window"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_staffing",
+      "title": "Проверить, хватит ли сотрудников для исходного календаря: нагрузка по дням, дефицит, известная и неизвестная трудоёмкость, сравнение сценариев без изменения плана",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/staffing",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_staffing:register_staffing_routes.<locals>.staffing_preview",
+      "operation_id": "staffing_preview_api_v1_maintenance_document_analyses__analysis_id__staffing_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id"
+        ],
+        "query": [
+          "capacity_minutes",
+          "workers"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
       "name": "document_analysis_cancel",
       "title": "Отменить обработку документа по актуальной редакции",
       "method": "POST",

@@ -131,6 +131,15 @@ def test_school_site_full_cycle(registration,workbook_site,managed,alternate):
         assert model["system"]=="Вентиляция" and model["minutes"]==85
         assert model["excluded"][0]["title"]=="Нет нормы"
         assert model["tasks"][0]["source"]=="B3:B3"
+        items=admin.chief.get(path+"/clarifications").json()["items"]
+        duration=next(c for c in items if c["kind"]=="duration")
+        resolved=admin.chief.post(path+"/clarifications/"+duration["id"].replace(":","%3A"),
+                                  json=dict(action="confirm",option="Указать длительность",value="10",
+                                            unit="minutes",rows=duration["affected_rows"],
+                                            request_id=str(uuid4())))
+        assert resolved.status_code==200,resolved.text
+        schedulable={t["operation_id"] for t in admin.chief.get(path+"/source-calendar").json()["calendar"]["tasks"]}
+        assert len(schedulable)==3
     for rev,action in enumerate(["calculate","approve","release","assign"]):
         cmd=dict(action=action,expected_revision=rev,request_id=str(uuid4()))
         if action=="assign":
@@ -153,7 +162,7 @@ def test_school_site_full_cycle(registration,workbook_site,managed,alternate):
             dict(ids,book=item["book_id"],sha=sha256(content).hexdigest(),content=content))
     assert admin.chief.post(api,json=cmd).json()==r.json()
     with engine.connect() as c:
-        assert c.scalar(text("SELECT count(*) FROM work_orders WHERE site_id=:site"),ids)==3
+        assert c.scalar(text("SELECT count(*) FROM work_orders WHERE site_id=:site"),ids)==(4 if alternate else 3)
         assert set(c.scalars(text("SELECT operation_snapshot->>'operation_template_id' FROM work_orders WHERE site_id=:site"),ids))==schedulable
         assert c.scalar(text("SELECT count(*) FROM operation_templates WHERE site_id=:site"),ids)==3
         assert not c.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"),ids)

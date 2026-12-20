@@ -17,13 +17,14 @@ BEGIN
         'procurement_reminder_settings','component_reminder_settings','reminder_command_receipts','component_lifecycle_commands',
         'planning_workspaces','planning_workspace_commands','workbook_analysis_runs','workbook_analysis_blocks','document_decisions',
         'document_batch_members','document_import_effects','document_region_results','training_plan_versions',
-        'site_source_operations','site_source_calendars','training_site_workers','site_ai_settings'
+        'site_source_operations','site_source_calendars','training_site_workers','site_ai_settings',
+        'document_clarifications','document_clarification_events','site_clarification_rules'
     ]) name WHERE NOT EXISTS (
         SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('public.'||name) AND c.contype='p');
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime table/primary key: %',missing; END IF;
     SELECT count(*) INTO amount FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
         WHERE n.nspname='public' AND c.contype='p' AND c.conrelid<>coalesce(to_regclass('public.fixrate_schema_migrations'),0::oid);
-    IF amount<>98 THEN RAISE EXCEPTION 'Expected 98 application primary keys, found %',amount; END IF;
+    IF amount<>101 THEN RAISE EXCEPTION 'Expected 101 application primary keys, found %',amount; END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='document_batch_members'::regclass
         AND convalidated AND contype='f' AND pg_get_constraintdef(oid)=
         'FOREIGN KEY (site_id, analysis_id) REFERENCES workbook_analysis_runs(site_id, analysis_id) ON DELETE CASCADE')

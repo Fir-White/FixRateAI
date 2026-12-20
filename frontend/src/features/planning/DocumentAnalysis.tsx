@@ -8,6 +8,8 @@ import {useSession} from '@/shared/session/SessionContext';
 import {hasPermission} from '@/shared/lib/roles';
 import {TrainingBoard} from './TrainingBoard';
 import {WorkList} from './SourceCalendar';
+import {ClarificationsPanel} from './ClarificationsPanel';
+import {StaffingPanel} from './StaffingPanel';
 const DocumentImportReview=lazy(()=>import('./DocumentImportReview').then(m=>({default:m.DocumentImportReview})));
 import {AnalysisExcelEditor} from './AnalysisExcelEditor';
 import type {Calendar} from './SourceCalendar';
@@ -316,7 +318,7 @@ const categoryNames:Record<string,string>={round:'Обход',inspection:'Осм
 const assignmentNames:Record<string,string>={blocked:'Назначение недоступно',needs_plan:'Нужен расчёт плана',
   needs_release:'Назначение после выпуска',needs_roster:'Нужна смена',available:'Можно назначить исполнителя',assigned:'Исполнитель назначен'};
 
-function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calendar:Calendar|null;source?:Run;meaning?:Run['manifest']['engineering'];notice?:string;onSwitchTab:(tab:string)=>void;onOpenRow:(row:number,sheet?:string)=>void}){
+function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysisPath,onClarified,onPreparePlan,prepareBusy,prepareError}:{calendar:Calendar|null;source?:Run;meaning?:Run['manifest']['engineering'];notice?:string;onSwitchTab:(tab:string)=>void;onOpenRow:(row:number,sheet?:string)=>void;analysisPath:string;onClarified:()=>void;onPreparePlan:()=>void;prepareBusy:boolean;prepareError:string}){
   const [showAllTasks,setShowAllTasks]=useState(false);
   const [showAllExcluded,setShowAllExcluded]=useState(false);
   if(!calendar)return <div className="space-y-3 rounded-xl border border-line p-4">
@@ -357,8 +359,11 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calend
           <h3 className="text-base font-semibold">Работы из документа</h3>
           <p className="text-sm text-muted">{calendar.system||'Система не определена'}{calendar.source?` · лист «${calendar.source}»`:''}</p>
         </div>
-        {hasSourceCalendar&&<Button onClick={()=>onSwitchTab('plan')}>{hasCalendar?'Перейти к графику':'Открыть исходный календарь'}</Button>}
+        {hasSourceCalendar&&<Button disabled={prepareBusy} onClick={()=>hasCalendar?onPreparePlan():onSwitchTab('plan')}>
+          {prepareBusy?'Готовим график…':hasCalendar?'Подготовить график':'Открыть исходный календарь'}
+        </Button>}
       </div>
+      {prepareError&&<p role="alert" className="text-sm text-rose-300">{prepareError}</p>}
       {hasCalendar?<p className="text-sm text-muted" role="status">
         По отметкам книги: комплексов в графике — <strong className="text-ink">{tasks.length}</strong>, выполнений — <strong className="text-ink">{total}</strong>,
         нагрузка — <strong className="text-ink">{formatMinutes(Number(calendar.minutes))}</strong>, вне графика — <strong className="text-ink">{excluded.length}</strong>.
@@ -370,14 +375,7 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calend
       </p>:<p className="text-sm text-muted" role="status">
         Работы сохранены списком: календарь по дням не сформирован. Записей — <strong className="text-ink">{tasks.length+excluded.length}</strong>.
       </p>}
-      {calendar.clarifications&&calendar.clarifications.length>0&&<div className="rounded-xl border border-sky-400/30 bg-sky-400/5 p-3 text-sm text-sky-100">
-        <p className="font-semibold">Требует вашего внимания · {calendar.clarifications.length}</p>
-        <ul className="mt-2 space-y-2">{calendar.clarifications.map(item=><li key={item.id}>
-          <strong>{item.title}</strong> · затронуто записей: {item.affected_rows.length}
-          <p className="text-ink-soft">{item.detail}</p>
-          <p className="text-xs text-muted">Варианты: {item.options.join(' · ')}</p>
-        </li>)}</ul>
-      </div>}
+      <ClarificationsPanel calendar={calendar} path={analysisPath} onResolved={onClarified}/>
       {!!calendar.other_tables?.length&&<p className="text-sm text-muted">
         Дополнительно распознаны таблицы: {calendar.other_tables.map(t=>`лист «${t.sheet}» · ${t.type==='annual'?'годовой график':'таблица'} · работ ${t.operations}`).join('; ')}.
       </p>}
@@ -400,7 +398,14 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calend
             </div>
             {task.section&&<p className="text-xs text-muted">{task.section}</p>}
             {composition(task)}
-            <p className="text-sm text-ink-soft">{task.kind||'Вид ТО не указан'} · {task.frequency||'Периодичность не указана'} · {formatMinutes(task.minutes)}</p>
+            <p className="text-sm text-ink-soft">{task.kind||'Вид ТО не указан'} · {task.frequency||'Периодичность не указана'} · {formatMinutes(task.minutes)}{task.crew?` · исполнителей: ${task.crew}`:''}</p>
+            {task.duration_estimate?.explanation&&<p className="text-xs text-sky-200">
+              {task.duration_estimate.explanation}{task.duration_estimate.has_conflict?' Есть расхождение с другим источником.':''}
+            </p>}
+            {task.norm_scope&&<p className="text-xs text-muted">
+              Область норматива: {task.norm_scope==='per_crew'?'на бригаду':task.norm_scope==='per_executor'?'на исполнителя':'на выполнение'}
+              {task.labor_minutes?` · трудоёмкость ${task.labor_minutes} чел.-мин`:''}.
+            </p>}
             {task.readiness&&<p className="text-xs text-muted">{assignmentNames[task.readiness.assignment]} · {task.readiness.released?'Наряд выпущен':task.readiness.release?'Готово к выпуску':'Выпуск недоступен'}</p>}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
               <span>Источник: {sheet||'книга'} · строка {task.row}{task.source?` · ${task.source}`:''}</span>
@@ -420,6 +425,9 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calend
           {meaning?.categories&&<p className="text-sm text-muted">{categoryNames[row.category??meaning.categories[row.row]]||'Вид работы требует уточнения'}</p>}
           {row.section&&<p className="text-xs text-muted">{row.section}</p>}
           <p className="text-sm text-ink-soft">{[row.kind||'Вид ТО не указан',row.frequency||'Периодичность не указана',row.minutes?formatMinutes(row.minutes):'Длительность не указана'].join(' · ')}</p>
+          {row.duration_estimate?.explanation&&<p className="text-xs text-sky-200">
+            {row.duration_estimate.explanation}{!row.duration_estimate.auto_applied?' Оценка не применена автоматически.':''}
+          </p>}
           {row.reason&&<p className="text-sm text-amber-200">{row.reason}</p>}
           <button type="button" className="text-sm text-accent underline" onClick={()=>onOpenRow(row.row,row.sheet??calendar.source)}>Открыть строку {row.row} в таблице</button>
           {!!row.month_marks?.length&&<details className="text-sm text-muted">
@@ -439,18 +447,26 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calend
 function PlanTab({calendar,id,onScenarioChanged}:{calendar:Calendar|null;id:string;onScenarioChanged:()=>void}){
   const usable=!!calendar&&!!calendar.source&&!!calendar.days?.length&&(calendar.tasks?.length??0)>0;
   const hasSourceMarks=!!calendar?.excluded?.some(o=>o.marks?.length&&o.windows?.length&&!o.minutes);
-  if(!usable)return <div className="space-y-3 rounded-xl border border-line p-4">
-    {calendar&&<PendingWindows plan={calendar}/>}
-    <h3 className="font-semibold">{hasSourceMarks?'Исходный календарь отметок':'График по документу'}</h3>
-    {hasSourceMarks?<p className="text-sm text-muted" role="status">
-      Отметки книги сохранены и показаны выше. Для расчёта по сменам не хватает длительности или других обязательных данных;
-      система не подставляет фиктивные значения. Длительность можно указать на вкладке «Работы».
-    </p>:<>
-      <p className="text-sm text-muted">{calendar?.review?.[0]||'В этом документе не найден календарь по дням и сменам. Сначала проверьте список работ и замечания к разбору.'}</p>
-      <p className="text-sm text-muted">Чтобы построить график, нужны работы с видом ТО, периодичностью, длительностью, явными днями месяца и сменами. Файл можно дополнить или исправить в исходной таблице.</p>
-    </>}
+  const analysisPath=`${base}/${encodeURIComponent(id)}`;
+  if(!usable)return <div className="space-y-3">
+    <div className="space-y-3 rounded-xl border border-line p-4">
+      {calendar&&<PendingWindows plan={calendar}/>}
+      <h3 className="font-semibold">{hasSourceMarks?'Исходный календарь отметок':'График по документу'}</h3>
+      {hasSourceMarks?<p className="text-sm text-muted" role="status">
+        Отметки книги сохранены и показаны выше. Для расчёта по сменам не хватает длительности или других обязательных данных;
+        система не подставляет фиктивные значения. Длительность можно указать на вкладке «Работы».
+      </p>:<>
+        <p className="text-sm text-muted">{calendar?.review?.[0]||'В этом документе не найден календарь по дням и сменам. Сначала проверьте список работ и замечания к разбору.'}</p>
+        <p className="text-sm text-muted">Чтобы построить график, нужны работы с видом ТО, периодичностью, длительностью, явными днями месяца и сменами. Файл можно дополнить или исправить в исходной таблице.</p>
+      </>}
+    </div>
+    {calendar?.month&&!!calendar.days?.length&&<StaffingPanel calendar={calendar} path={analysisPath}/>}
   </div>;
-  return <><PendingWindows plan={calendar}/><TrainingBoard source={calendar} works={<WorkList plan={calendar}/>} path={`${base}/${encodeURIComponent(id)}/training-plan`} onScenarioChanged={onScenarioChanged}/></>;
+  return <div className="space-y-4">
+    <PendingWindows plan={calendar}/>
+    <TrainingBoard source={calendar} works={<WorkList plan={calendar}/>} path={analysisPath+"/training-plan"} onScenarioChanged={onScenarioChanged}/>
+    <StaffingPanel calendar={calendar} path={analysisPath}/>
+  </div>;
 }
 
 function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onChanged:()=>void}){
@@ -458,6 +474,22 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
   const [params,setParams]=useSearchParams();
   const [opened,remember]=useState({plan:false,excel:false});
   const [showTable,setShowTable]=useState(false);
+  const [calendarRefresh,setCalendarRefresh]=useState(0);
+  const [prepareBusy,setPrepareBusy]=useState(false);
+  const [prepareError,setPrepareError]=useState('');
+  const onClarified=()=>{setCalendarRefresh(n=>n+1);};
+  async function preparePlan(){
+    if(prepareBusy)return;
+    setPrepareBusy(true);setPrepareError('');
+    try{
+      const current=await request<{revision:number;state:string}>(`${base}/${encodeURIComponent(id)}/training-plan`);
+      if(current.revision>0){switchTab('plan');return;}
+      await request(`${base}/${encodeURIComponent(id)}/training-plan`,{method:'POST',body:JSON.stringify({
+        action:'calculate',expected_revision:0,request_id:crypto.randomUUID(),
+      })});
+      setCalendarRefresh(n=>n+1);onChanged();switchTab('plan');
+    }catch(e){setPrepareError(message(e));}finally{setPrepareBusy(false);}
+  }
   const runQuery=useApiQuery(()=>request<Run>(`${base}/${encodeURIComponent(id)}`),[id],run=>pending(run),
     undefined,{pollMs:1000,retainOnUnavailable:true});
   const run=runQuery.data;
@@ -466,7 +498,7 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
     if(run.error_code==='ACCESS_REVOKED'||run.error_code==='INVALID_SOURCE'||run.manifest.undone)return Promise.resolve({calendar:null});
     return request<{calendar:Calendar|null}>(`${base}/${encodeURIComponent(id)}/source-calendar`)
       .catch(error=>({calendar:null,notice:message(error)}));
-  },[id,run?.state,run?.revision,run?.manifest?.undone,run?.error_code,params.get('trainingVersion')]);
+  },[id,run?.state,run?.revision,run?.manifest?.undone,run?.error_code,params.get('trainingVersion'),calendarRefresh]);
   const [lastCalendar,rememberCalendar]=useState<CalendarResponse>();
   useEffect(()=>{if(calendarQuery.data)rememberCalendar(calendarQuery.data);},[calendarQuery.data]);
   const result=calendarQuery.data??(calendarQuery.status==='loading'&&run&&!run.error_code&&!run.manifest.undone?lastCalendar:undefined);
@@ -589,7 +621,7 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
     </details>}
     <div hidden={activeTab!=='works'} inert={activeTab!=='works'}>{pending(run)&&!result
       ? <p role="status">Читаем локальный результат…</p>
-      : <WorksTab calendar={result?.calendar??null} source={mayEditWorkbook&&!pending(run)&&!m.undone?run:undefined} meaning={m.engineering} notice={result?.notice} onSwitchTab={switchTab} onOpenRow={openExcelRow}/>}</div>
+      : <WorksTab calendar={result?.calendar??null} source={mayEditWorkbook&&!pending(run)&&!m.undone?run:undefined} meaning={m.engineering} notice={result?.notice} onSwitchTab={switchTab} onOpenRow={openExcelRow} analysisPath={`${base}/${encodeURIComponent(id)}`} onClarified={onClarified} onPreparePlan={()=>void preparePlan()} prepareBusy={prepareBusy} prepareError={prepareError}/>}</div>
 
     {(activeTab==='plan'||opened.plan)&&<div hidden={activeTab!=='plan'} inert={activeTab!=='plan'}>{pending(run)&&!result
       ? <p role="status">Читаем график…</p>
@@ -599,6 +631,7 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
       <Callout>Здесь собраны нерешённые вопросы. Исходные ячейки графика доступны в фильтре «Все распознанные значения».</Callout>
       {calendarQuery.data?.calendar?.review?.filter(note=>note.includes('требует подтверждения')||note.includes('интервалы отличаются')).map(note=>
         <p key={note} className="text-sm text-amber-200">{note}</p>)}
+      {calendarQuery.data?.calendar&&<ClarificationsPanel calendar={calendarQuery.data.calendar} path={`${base}/${encodeURIComponent(id)}`} onResolved={onClarified}/>}
       <Candidates id={id} waiting={pending(run)} onOpenRow={openExcelRow}/>
     </div>}
 

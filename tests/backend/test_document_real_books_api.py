@@ -57,19 +57,35 @@ def test_real_books_flow_without_external_ai(registration, workbook_site, manage
     assert [(t["row"], t["end"]) for t in g6["tasks"]] == [(5, 8), (9, 12), (13, 16), (17, 20), (21, 24)]
     assert g6["tasks"][0]["overload"]["deficit"] == 200.0
     assert g6["capacity"] == 880
-    # Grouped route is not silently converted into a fabricated feasible plan.
+    # Overloaded book produces an honest partial draft with unplaced reasons, not a fake full plan.
     calculate = admin.chief.post(paths[0] + "/training-plan",
                                  json=dict(action="calculate", expected_revision=0, request_id=str(uuid4())))
-    assert calculate.status_code == 409
-    assert "не изменена" in calculate.json()["detail"].lower() or "нет размещения" in calculate.json()["detail"].lower() \
-        or "длиннее" in calculate.json()["detail"].lower() or "фонд" in calculate.json()["detail"].lower()
+    assert calculate.status_code == 200, calculate.text
+    partial = admin.chief.get(paths[0] + "/training-plan").json()
+    assert partial["state"] == "draft" and partial["unplaced"]
+    assert any("длительн" in item["reason"].lower() or "фонд" in item["reason"].lower()
+               for item in partial["unplaced"])
+    approve = admin.chief.post(paths[0] + "/training-plan",
+                               json=dict(action="approve", expected_revision=1, request_id=str(uuid4())))
+    assert approve.status_code == 409 and "неразмещ" in approve.json()["detail"].lower()
 
     g5 = admin.chief.get(paths[1] + "/source-calendar").json()["calendar"]
     assert g5["source"] == "Лист1" and g5["month"] == "2027-01"
-    assert g5["tasks"] == [] and len(g5["excluded"]) == 231
+    monthly_ops = [op for op in g5["tasks"] + g5["excluded"] if not op.get("sheet")]
+    annual_ops = [op for op in g5["excluded"] if op.get("sheet") == "Лист2"]
+    assert len(monthly_ops) == 217 and len(annual_ops) == 14
+    # Operations from the batch that arrived earlier provide a preliminary duration
+    # for identical missing operations, with an explicit source and estimate status.
+    recovered = [task for task in g5["tasks"] if task.get("duration_estimate")]
+    assert len(recovered) >= 5
+    assert all(task["duration_estimate"]["source"] in ("previous_document", "approved_rule",
+                                                       "accepted_history", "analog_history")
+               for task in recovered)
+    assert sum(1 for e in monthly_ops if e.get("marks")) == 51
+    assert sum(1 for e in monthly_ops if not e.get("marks")) == 166
+    assert sum(len(op.get("marks") or []) for op in monthly_ops) == 1275
     assert g5["scenario"]["explicit_year"] is False  # 2027 only on the unrelated annual sheet
     assert g5["other_tables"][0]["sheet"] == "Лист2"
-    assert sum(1 for e in g5["excluded"] if not e.get("sheet") and e.get("marks")) == 51
     with engine.connect() as conn:
         assert conn.scalar(text("""SELECT count(*) FROM site_source_operations
             WHERE site_id=:site AND analysis_id=:id AND sheet='Лист1'"""), dict(ids, id=items[1]["analysis_id"])) == 217
@@ -89,6 +105,25 @@ def test_real_books_flow_without_external_ai(registration, workbook_site, manage
         assert conn.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"), ids) == 0
         assert conn.scalar(text("SELECT count(*) FROM engineering_systems WHERE site_id=:site"), ids) >= 1
         assert conn.scalar(text("SELECT count(*) FROM operation_templates WHERE site_id=:site"), ids) >= 4
+        # Operations, groups, points, components and draft regulation projects belong to the site.
+        assert conn.scalar(text("""SELECT count(*) FROM maintenance_rules
+            WHERE site_id=:site AND publication_status='draft'"""), ids) >= 5
+        assert conn.scalar(text("""SELECT count(*) FROM regulation_documents
+            WHERE site_id=:site AND source_kind='customer'"""), ids) >= 1
+        g6_id = items[0]["analysis_id"]
+        assert conn.scalar(text("""SELECT count(*) FROM site_source_operations
+            WHERE site_id=:site AND analysis_id=:id AND operation ? 'group'"""),
+            dict(ids, id=g6_id)) == 5
+        assert conn.scalar(text("""SELECT count(*) FROM site_source_operations
+            WHERE site_id=:site AND analysis_id=:id
+              AND jsonb_array_length(coalesce(operation->'parts','[]'::jsonb)) > 1"""),
+            dict(ids, id=g6_id)) == 5
+        assert conn.scalar(text("""SELECT count(*) FROM site_source_operations
+            WHERE site_id=:site AND analysis_id=:id AND operation ? 'components'"""),
+            dict(ids, id=g6_id)) >= 3
+        assert conn.scalar(text("""SELECT count(*) FROM site_source_operations
+            WHERE site_id=:site AND analysis_id=:id AND operation_template_id IS NOT NULL"""),
+            dict(ids, id=g6_id)) == 5
 
     # Repeated upload of the same bytes does not duplicate the analysis or database facts.
     (repeat,) = register(uuid4(), [files[2]])

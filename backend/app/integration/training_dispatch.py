@@ -73,13 +73,19 @@ def fingerprint(workers):
 def dispatch(v,source,plan,expected):
     db=v.session
     site=v.principal.site_id
+    jobs=plan["jobs"]
+    crews={t["row"]: max(1, int(t.get("crew") or 1)) for t in source["tasks"]}
+    for job in jobs:
+        crew=crews.get(job["row"],1)
+        if crew>1:
+            raise HTTPException(409,f"Строка {job['row']} требует {crew} исполнителей одновременно; "
+                                     "учебная выдача одним сотрудником невозможна. Уточните состав бригады.")
     is_training=bool(db.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"),dict(site=site)))
     workers=roster(v,True)
     if not workers or expected!=fingerprint(workers):
         raise HTTPException(409,"Проверьте состав трёх учебных смен и обновите план.")
     if source["timezone"]!=v.principal.timezone or not source["system"]:
         raise HTTPException(409,"Сверьте систему и часовой пояс объекта.")
-    jobs=plan["jobs"]
     if sorted(j["id"] for j in jobs)!=sorted(j["id"] for j in segments(source)):
         raise HTTPException(409,"Изменился состав работ.")
     zone=ZoneInfo(source["timezone"])
