@@ -6,21 +6,32 @@ import {TrainingBoard} from './TrainingBoard';
 
 type Job={row:number;minutes:number;period:string;window:[number,number];points?:number[]};
 type Part={row:number;title:string;hours:string};
+type Component={row:number;title?:string;component?:string;items?:string[];resource?:string;resource_note?:string;fields?:Record<string,string>};
+type GroupInfo={parent_row:number;child_rows:number[];group_type:string;duration_source:string;execution_mode:string;scope_confirmed?:boolean;missing_child_duration?:number[]};
+type Clarification={id:string;title:string;detail:string;affected_rows:number[];options:string[];source_column?:string;crew_column?:string|null;};
+type FrequencyCheck={expected:[number,number]|null;actual:number;matches:boolean};
+type Overload={minutes:number;capacity:number;deficit:number;percent:number};
 export type Work={row:number;title:string;section?:string;kind?:string;frequency?:string;sheet?:string;minutes?:number;
   normalized_kind?:string;section_cell?:string;issues?:string[];missing?:string[];windows?:[number,number][];
   marks?:{column:string;value:string}[];operation_id?:string;binding_ids?:string[];
   readiness?:{recognized:boolean;complete:boolean;calendar:string;period:string;load:boolean;planning:boolean;assignment:string;release:boolean;released?:boolean};
   category?:string;category_source?:string;point_rows?:number[];point_source?:string;
-  month_marks?:{month:number;cell:string;value:string}[];
-  reason?:string;end?:number;source?:string;title_cell?:string;parts?:Part[]};
+  month_marks?:{month:number;cell:string;value:string;formula?:string;cache?:string|null;is_formula?:boolean;suspicious?:boolean;error?:boolean}[];
+  reason?:string;end?:number;source?:string;title_cell?:string;parts?:Part[];
+  crew?:number|null;crew_raw?:string|null;components?:Component[];group?:GroupInfo;scope_confirmed?:boolean;
+  aggregated_norm?:boolean;norm_conflict?:boolean;frequency_check?:FrequencyCheck;overload?:Overload;
+  month_hint?:string;block_header_row?:number;months?:number[];hours_raw?:string};
 type Task=Work&{section:string;kind:string;frequency:string;source:string;title_cell?:string;parts:Part[]};
 export type ScenarioMeta={unconfirmed:boolean;year:number;month:number;explicit_year:boolean;
   shift_hours:string;to_share:string;shift_begin:string;shift_end:string};
 export type Calendar={month:string;system:string;system_id?:string;registered_count?:number;registry_issue?:string;
-  fields?:{duration:string;frequency?:string;kind?:string;unit:'minutes'|'hours';days:string[]};
+  fields?:{duration:string;frequency?:string;kind?:string;crew?:string|null;parts?:string|null;resource?:string|null;unit:'minutes'|'hours';days:string[]};
   source:string;parameters:string;roster:string|null;
   training:boolean;timezone:string;sha256:string;scenario?:ScenarioMeta;
-  capacity:number;reserve:number;count:number;minutes:number;overload:number;split:number[];review:string[];tasks:Task[];
+  capacity:number;reserve:number;count:number;minutes:number;overload:number;split:number[];review:string[];
+  clarifications?:Clarification[];other_tables?:{sheet:string;type:string;operations:number;summary_rows:number;candidate_year?:number}[];
+  annual?:boolean;candidate_year?:number;summary_rows?:unknown[];
+  tasks:Task[];
   days:{date:string;minutes:number;shift:string|null;jobs:Job[];worker:number}[];
   excluded:Work[]};
 const num=(n:number)=>n.toLocaleString('ru-RU',{maximumFractionDigits:2});
@@ -43,6 +54,20 @@ export function WorkList({plan}:{plan:Calendar}){
     {!!plan.days.length&&<p className="text-sm text-muted">Строки объединены в комплексы без умножения норм по вложенным точкам. Выполнений по отметкам за месяц: <strong>{plan.count}</strong> ({num((plan.minutes||0)/60)} ч).</p>}
     {!plan.days.length&&<p>Распознаны работы без календаря. Для расчёта нужны даты, смены и доступный фонд времени.</p>}
     {plan.registry_issue&&<Callout tone="warning">{plan.registry_issue}</Callout>}
+    {!!plan.other_tables?.length&&<p className="text-sm text-muted" role="status">
+      В книге дополнительно найдены таблицы: {plan.other_tables.map(t=>`лист «${t.sheet}» · ${t.type==='annual'?'годовой график':'таблица'} · работ ${t.operations}${t.candidate_year?` · ${t.candidate_year}`:''}`).join('; ')}.
+    </p>}
+    {plan.clarifications&&plan.clarifications.length>0&&<details className="rounded-xl border border-sky-400/30 bg-sky-400/5 p-3 text-sm" open>
+      <summary className="cursor-pointer font-semibold text-sky-200">Требует вашего внимания · {plan.clarifications.length}</summary>
+      <div className="mt-2 space-y-3">
+        {plan.clarifications.map(item=><article key={item.id} className="space-y-1 border-t border-line/60 pt-2 first:border-0 first:pt-0">
+          <strong>{item.title} · затронуто записей: {item.affected_rows.length}</strong>
+          <p className="text-ink-soft">{item.detail}</p>
+          <p className="text-xs text-muted">Варианты: {item.options.join(' · ')}</p>
+          <p className="text-xs text-muted">Строки: {item.affected_rows.slice(0,30).join(', ')}{item.affected_rows.length>30?' …':''}</p>
+        </article>)}
+      </div>
+    </details>}
     {plan.review&&plan.review.length>0&&<details className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 text-sm" open>
       <summary className="cursor-pointer font-semibold text-amber-200">Замечания и допущения разбора ({plan.review.length})</summary>
       <ul className="mt-2 list-inside list-disc space-y-1 text-ink-soft">
@@ -72,8 +97,28 @@ export function WorkList({plan}:{plan:Calendar}){
               {nested.map(p=><li key={p.row}>стр. {p.row}: {p.title}{p.hours?` · ${p.hours} ч`:''}</li>)}
             </ul>
           </details>}
+          {!!row.components?.length&&<details className="mt-1 text-xs text-ink-soft">
+            <summary className="cursor-pointer text-accent">Комплектующие и наработка ({row.components.length})</summary>
+            <ul className="mt-1 space-y-0.5 pl-2">
+              {row.components.map((c,i)=><li key={`${c.row}:${i}`}>
+                стр. {c.row}{c.title?` · ${c.title}`:''}{c.component?` · ${c.component}`:''}{c.resource?` · ресурс ${c.resource}`:''}
+                {c.items&&c.items.length>1?` · состав: ${c.items.join(', ')}`:''}
+              </li>)}
+            </ul>
+            <p className="mt-1 text-muted">Значения наработки — исходные, не фактическая наработка оборудования.</p>
+          </details>}
+          {row.aggregated_norm&&<p className="text-xs text-sky-200">Норматив родительской строки совпал с суммой дочерних и учтён один раз.</p>}
+          {row.norm_conflict&&<p className="text-xs text-amber-300">Норматив родительской строки и сумма дочерних различаются — требуется подтверждение.</p>}
+          {row.overload&&<p className="text-xs text-amber-300">
+            Возможная перегрузка: {num(row.overload.minutes)} мин в день при фонде {num(row.overload.capacity)} мин
+            {' '}({num(row.overload.percent)}% фонда, дефицит {num(row.overload.deficit)} мин).
+          </p>}
+          {row.frequency_check&&!row.frequency_check.matches&&row.frequency_check.expected&&<p className="text-xs text-amber-300">
+            По периодичности ожидалось {row.frequency_check.expected[0]}–{row.frequency_check.expected[1]} выполнений,
+            в книге — {row.frequency_check.actual}. Исходные отметки сохранены.
+          </p>}
         </div>
-        <span>{row.frequency||'Периодичность не указана'}</span>
+        <span>{row.frequency||'Периодичность не указана'}{row.crew?` · исполнителей: ${row.crew}`:''}</span>
         <span>{row.minutes?`${num(row.minutes)} мин`:'Время не указано'}</span>
         {row.reason&&<p className="text-amber-300 sm:col-span-3">{row.reason}</p>}
       </div>;

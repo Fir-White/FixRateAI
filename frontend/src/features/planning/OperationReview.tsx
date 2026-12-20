@@ -15,13 +15,48 @@ const labels:Record<string,string>={
 const ranges=(op:Work)=>op.windows?.map(([a,b])=>a===b?String(a):`${a}–${b}`).join(', ');
 const errorMessage=(e:unknown)=>e instanceof Error?e.message:'Не удалось получить ответ сервера';
 
+const markLabel=(value:string)=>{
+  const low=value.replace(/\s+/g,' ').trim().toLowerCase();
+  if(low==='день ночь')return 'д/н';
+  if(low==='день')return 'д';
+  if(low==='ночь')return 'н';
+  if(low==='одно окно')return 'окно';
+  return value.replace(/\s+/g,' ').trim();
+};
+
 export function PendingWindows({plan}:{plan:Calendar}){
   const works=plan.excluded.filter(o=>o.readiness?.calendar==='explicit'&&o.windows?.length&&!o.minutes);
-  return works.length?<section className="space-y-2 rounded-xl border border-line p-4 text-sm">
-    <h3 className="font-semibold">Предварительные окна без длительности · {works.length}</h3>
-    <p className="text-muted">В нагрузку и назначения пока не включены. Длительность можно указать на вкладке «Работы».</p>
-    {works.map(o=><p key={o.row}><strong className="text-accent">{ranges(o)} · {plan.month}</strong> · {o.title}</p>)}
-  </section>:null;
+  const days=plan.fields?.days??[];
+  if(!works.length)return null;
+  return <section className="min-w-0 space-y-2 rounded-xl border border-line p-4 text-sm">
+    <h3 className="font-semibold">Исходный календарь отметок · {works.length} работ без длительности</h3>
+    <p className="text-muted">В нагрузку и назначения эти работы пока не включены. Отметки книги сохранены как есть; длительность можно указать на вкладке «Работы».</p>
+    {days.length>0?<details open={works.length<=60} className="min-w-0">
+      <summary className="cursor-pointer font-medium">Календарь отметок по дням · {days.length} дн.</summary>
+      <div className="mt-2 max-h-[36rem] overflow-auto rounded-lg border border-line">
+        <table className="min-w-max border-collapse text-xs">
+          <thead><tr>
+            <th className="sticky left-0 z-10 bg-canvas-soft px-2 py-1 text-left font-semibold">Работа</th>
+            {days.map((_,i)=><th key={i} className="min-w-9 border-l border-line/60 px-1 py-1 text-center font-medium">{i+1}</th>)}
+          </tr></thead>
+          <tbody>
+            {works.map(o=>{
+              const byColumn=new Map((o.marks??[]).map(m=>[m.column,markLabel(m.value)]));
+              return <tr key={`${o.sheet??plan.source}:${o.row}`} className="border-t border-line/60">
+                <th scope="row" className="sticky left-0 z-10 max-w-64 bg-canvas-soft px-2 py-1 text-left font-normal">
+                  <span className="block truncate" title={o.title}>{o.row}. {o.title}</span>
+                  <span className="block text-[10px] text-muted">{[o.kind,o.frequency].filter(Boolean).join(' · ')}</span>
+                </th>
+                {days.map((col,i)=><td key={i} className="border-l border-line/60 px-1 py-1 text-center">
+                  {byColumn.get(col)??''}
+                </td>)}
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>
+    </details>:works.map(o=><p key={o.row}><strong className="text-accent">{ranges(o)} · {plan.month}</strong> · {o.title}</p>)}
+  </section>;
 }
 
 function NormativeCheck({work,plan}:{work:Work;plan:Calendar}){
@@ -98,6 +133,19 @@ function Clarify({plan,source,rows,issue}:{plan:Calendar;source:Source;rows:Work
       <legend className="font-semibold">Уточнить одну или несколько работ</legend>
       <label className="block"><input type="checkbox" checked={selected.length===eligible.length}
         onChange={e=>select(e.target.checked?eligible.map(o=>o.row):[])}/> Выбрать все · {eligible.length}</label>
+      {(() => {
+        const groups = new Map<string, number[]>();
+        for (const o of eligible) {
+          const key = [o.frequency || 'Без периодичности', o.kind || 'Без вида ТО'].join(' · ');
+          groups.set(key, [...(groups.get(key) || []), o.row]);
+        }
+        if (groups.size < 2) return null;
+        return <div className="flex flex-wrap gap-1.5" aria-label="Быстрый выбор однотипных работ">
+          {[...groups.entries()].map(([label, rows]) => <button key={label} type="button"
+            className="rounded-lg border border-line px-2 py-1 text-xs hover:border-accent"
+            onClick={() => select(rows)}>{label} · {rows.length}</button>)}
+        </div>;
+      })()}
       <div className="max-h-52 space-y-2 overflow-auto">{eligible.map(o=><label key={o.row} className="block">
         <input type="checkbox" checked={selected.includes(o.row)} onChange={e=>select(e.target.checked?[...selected,o.row]:selected.filter(n=>n!==o.row))}/>
         {' '}{o.row} · {o.title} {ranges(o)&&`· дни ${ranges(o)}`}
@@ -135,8 +183,11 @@ export function OperationReview({plan,source,open}:{plan:Calendar;source?:Source
         {rows.map(o=><article key={o.row} className="space-y-1 border-t border-line pt-3 text-sm [overflow-wrap:anywhere]">
           <strong>{o.title||'Без названия'}</strong>
           {o.section&&<p className="text-muted">{o.section_cell} · {o.section}</p>}
-          <p>{o.kind} {o.normalized_kind&&o.kind!==o.normalized_kind&&`(${o.normalized_kind})`} · {o.frequency||'Нет периодичности'} · {o.minutes?`${o.minutes} мин`:'Нет длительности'}</p>
+          <p>{o.kind} {o.normalized_kind&&o.kind!==o.normalized_kind&&`(${o.normalized_kind})`} · {o.frequency||'Нет периодичности'} · {o.minutes?`${o.minutes} мин`:'Нет длительности'}{o.crew?` · исполнителей: ${o.crew}`:''}</p>
           {o.windows?.length?<p>Дни: {ranges(o)} · {o.marks?.[0]?.column}{o.row}–{o.marks?.at(-1)?.column}{o.row}</p>:null}
+          {o.overload&&<p className="text-amber-200">Возможная перегрузка: {o.overload.minutes} мин в день при фонде {o.overload.capacity} мин ({o.overload.percent}%, дефицит {o.overload.deficit} мин).</p>}
+          {o.frequency_check&&!o.frequency_check.matches&&o.frequency_check.expected&&<p className="text-amber-200">Ожидалось {o.frequency_check.expected[0]}–{o.frequency_check.expected[1]} выполнений, в книге — {o.frequency_check.actual}.</p>}
+          {o.aggregated_norm&&<p className="text-sky-200">Норматив родителя совпал с суммой дочерних и учтён один раз.</p>}
           {issue!=='unmarked'&&<p>{o.reason}</p>}
           {issue==='unmarked'&&<NormativeCheck work={o} plan={plan}/>}
           <button type="button" className="py-1 text-accent underline" onClick={()=>open(o.row,o.sheet??plan.source)}>Открыть строку {o.row} в таблице</button>

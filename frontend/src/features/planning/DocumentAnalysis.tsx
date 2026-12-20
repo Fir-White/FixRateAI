@@ -344,6 +344,8 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calend
   }
   const excluded=calendar.excluded??[];
   const hasCalendar=!!calendar.source&&!!calendar.days?.length&&tasks.length>0;
+  const markedUnknown=excluded.filter(o=>o.marks?.length&&o.windows?.length&&!o.minutes).length;
+  const hasSourceCalendar=!!calendar.source&&!!calendar.days?.length&&(tasks.length>0||markedUnknown>0);
   const total=calendar.count??tasks.length;
   const visibleTasks=showAllTasks?tasks:tasks.slice(0,50);
   const other=excluded.filter(o=>!calendar.fields||!o.issues||o.sheet&&o.sheet!==calendar.source);
@@ -355,14 +357,29 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calend
           <h3 className="text-base font-semibold">Работы из документа</h3>
           <p className="text-sm text-muted">{calendar.system||'Система не определена'}{calendar.source?` · лист «${calendar.source}»`:''}</p>
         </div>
-        {hasCalendar&&<Button onClick={()=>onSwitchTab('plan')}>Перейти к графику</Button>}
+        {hasSourceCalendar&&<Button onClick={()=>onSwitchTab('plan')}>{hasCalendar?'Перейти к графику':'Открыть исходный календарь'}</Button>}
       </div>
       {hasCalendar?<p className="text-sm text-muted" role="status">
         По отметкам книги: комплексов в графике — <strong className="text-ink">{tasks.length}</strong>, выполнений — <strong className="text-ink">{total}</strong>,
         нагрузка — <strong className="text-ink">{formatMinutes(Number(calendar.minutes))}</strong>, вне графика — <strong className="text-ink">{excluded.length}</strong>.
         Это предварительная оценка по исходным отметкам, а не утверждённые регламенты.
+      </p>:hasSourceCalendar?<p className="text-sm text-muted" role="status">
+        Исходный календарь отметок сохранён: работ с отметками без длительности — <strong className="text-ink">{markedUnknown}</strong>,
+        всего записей — <strong className="text-ink">{tasks.length+excluded.length}</strong>.
+        Расчёт по сменам не сформирован, пока длительность не указана; исходные отметки не потеряны.
       </p>:<p className="text-sm text-muted" role="status">
         Работы сохранены списком: календарь по дням не сформирован. Записей — <strong className="text-ink">{tasks.length+excluded.length}</strong>.
+      </p>}
+      {calendar.clarifications&&calendar.clarifications.length>0&&<div className="rounded-xl border border-sky-400/30 bg-sky-400/5 p-3 text-sm text-sky-100">
+        <p className="font-semibold">Требует вашего внимания · {calendar.clarifications.length}</p>
+        <ul className="mt-2 space-y-2">{calendar.clarifications.map(item=><li key={item.id}>
+          <strong>{item.title}</strong> · затронуто записей: {item.affected_rows.length}
+          <p className="text-ink-soft">{item.detail}</p>
+          <p className="text-xs text-muted">Варианты: {item.options.join(' · ')}</p>
+        </li>)}</ul>
+      </div>}
+      {!!calendar.other_tables?.length&&<p className="text-sm text-muted">
+        Дополнительно распознаны таблицы: {calendar.other_tables.map(t=>`лист «${t.sheet}» · ${t.type==='annual'?'годовой график':'таблица'} · работ ${t.operations}`).join('; ')}.
       </p>}
       {calendar.review&&calendar.review.length>0&&<div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 text-sm text-amber-100">
         <p className="font-semibold">Замечания к разбору ({calendar.review.length})</p>
@@ -421,11 +438,17 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calend
 
 function PlanTab({calendar,id,onScenarioChanged}:{calendar:Calendar|null;id:string;onScenarioChanged:()=>void}){
   const usable=!!calendar&&!!calendar.source&&!!calendar.days?.length&&(calendar.tasks?.length??0)>0;
+  const hasSourceMarks=!!calendar?.excluded?.some(o=>o.marks?.length&&o.windows?.length&&!o.minutes);
   if(!usable)return <div className="space-y-3 rounded-xl border border-line p-4">
     {calendar&&<PendingWindows plan={calendar}/>}
-    <h3 className="font-semibold">График по документу</h3>
-    <p className="text-sm text-muted">{calendar?.review?.[0]||'В этом документе не найден календарь по дням и сменам. Сначала проверьте список работ и замечания к разбору.'}</p>
-    <p className="text-sm text-muted">Чтобы построить график, нужны работы с видом ТО, периодичностью, длительностью, явными днями месяца и сменами. Файл можно дополнить или исправить в исходной таблице.</p>
+    <h3 className="font-semibold">{hasSourceMarks?'Исходный календарь отметок':'График по документу'}</h3>
+    {hasSourceMarks?<p className="text-sm text-muted" role="status">
+      Отметки книги сохранены и показаны выше. Для расчёта по сменам не хватает длительности или других обязательных данных;
+      система не подставляет фиктивные значения. Длительность можно указать на вкладке «Работы».
+    </p>:<>
+      <p className="text-sm text-muted">{calendar?.review?.[0]||'В этом документе не найден календарь по дням и сменам. Сначала проверьте список работ и замечания к разбору.'}</p>
+      <p className="text-sm text-muted">Чтобы построить график, нужны работы с видом ТО, периодичностью, длительностью, явными днями месяца и сменами. Файл можно дополнить или исправить в исходной таблице.</p>
+    </>}
   </div>;
   return <><PendingWindows plan={calendar}/><TrainingBoard source={calendar} works={<WorkList plan={calendar}/>} path={`${base}/${encodeURIComponent(id)}/training-plan`} onScenarioChanged={onScenarioChanged}/></>;
 }
@@ -622,7 +645,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
   const [uploadOpen,setUploadOpen]=useState(!selected);
   const [files,setFiles]=useState<File[]>([]);
   const [fingerprints,setFingerprints]=useState<{files:File[];values:string[]|null}>();
-  const [external,setExternal]=useState(false);
+  const [processing,setExternal]=useState<boolean>();
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [refresh,setRefresh]=useState(0);
@@ -635,6 +658,9 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
   const releases=runs.data?.external_release_sha256??[];
   const checked=fingerprints?.files===files?fingerprints.values:undefined;
   const canSend=!!runs.data?.external_available&&!!checked?.length&&checked.every(checksum=>releases.includes(checksum));
+  const external=processing??(!!profile?.trainingSite&&canSend);
+  const checking=!!profile?.trainingSite&&processing===undefined&&files.length>0&&!runs.error&&
+    (!runs.data||(runs.data.external_available&&checked===undefined));
   useEffect(()=>{
     if(!files.length)return;
     let active=true;
@@ -648,7 +674,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
   function choose(list:FileList|null){
     if(busy)return;
     const next=Array.from(list??[]);
-    key.current='';setExternal(false);
+    key.current='';setExternal(undefined);
     const invalid=next.length>10||next.some(f=>!f.name.toLowerCase().endsWith('.xlsx')||f.size>5*1024*1024)
       ||next.reduce((size,f)=>size+f.size,0)>20*1024*1024;
     setError(invalid?'Выберите до 10 файлов .xlsx, до 5 МБ каждый и до 20 МБ всего.': '');
@@ -665,7 +691,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
     setUploadOpen(false);setFiles([]);setError('');
   }
   async function upload(){
-    if(!files.length||busy||(external&&!canSend))return;
+    if(!files.length||busy||checking||(external&&!canSend))return;
     setBusy(true);setError('');
     try{
       const data=new FormData();
@@ -676,7 +702,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
       const result=await request<{items:{analysis_id:string}[]}>(base,{method:'POST',body:data});
       if(!mounted.current)return;
       selectAnalysis(result.items[0].analysis_id);
-      setRefresh(n=>n+1);setOffset(0);key.current='';setExternal(false);
+      setRefresh(n=>n+1);setOffset(0);key.current='';setExternal(undefined);
     }catch(e){setError(message(e));}finally{setBusy(false);}
   }
   const uploadForm=(uploadOpen||!selected)&&<section className="space-y-4 rounded-2xl border border-dashed border-line-strong bg-white/[0.02] p-5 sm:p-7"
@@ -698,10 +724,10 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
       {checked&&runs.data&&<span className="text-xs text-muted">
         {releases.includes(checked[i])?'Допуск GigaChat есть':'Нет допуска GigaChat для этой версии на объекте'}
       </span>}
-      <Button size="sm" variant="ghost" disabled={busy} onClick={()=>{const next=files.filter((_,at)=>at!==i);setFiles(next);setExternal(false);key.current='';if(!next.length)setError('');}}>Убрать</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={()=>{const next=files.filter((_,at)=>at!==i);setFiles(next);key.current='';if(!next.length)setError('');}}>Убрать</Button>
     </li>)}</ul>}
     <details className="rounded-xl border border-line p-3 text-sm">
-      <summary className="cursor-pointer font-medium">Как обработать документ</summary>
+      <summary className="cursor-pointer font-medium">Как обработать документ{checking?' · Проверяем допуск':external?' · GigaChat · Возможна оплата':files.length?' · Локально':''}</summary>
       <div className="mt-3 space-y-2">
         <label className="flex items-start gap-2"><input type="radio" name="document-processing" checked={!external} disabled={busy}
           onChange={()=>{key.current='';setExternal(false);}}/><span>Локально, без передачи данных во внешний ИИ. Доступны уже сейчас распознанные работы и поля.</span></label>
@@ -717,7 +743,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
     </details>
     {error&&<p role="alert" className="text-sm text-rose-200">{error}</p>}
     <div className="flex flex-wrap gap-2">
-      <Button disabled={busy||!files.length||(external&&!canSend)} onClick={()=>void upload()}>{busy?'Загрузка…':files.length>1?`Загрузить и проверить · ${files.length}`:'Загрузить и проверить'}</Button>
+      <Button disabled={busy||checking||!files.length||(external&&!canSend)} onClick={()=>void upload()}>{busy?'Загрузка…':external?'Загрузить и проверить в GigaChat':files.length>1?`Загрузить и проверить · ${files.length}`:'Загрузить и проверить'}</Button>
       {selected&&<Button variant="ghost" disabled={busy} onClick={()=>{setUploadOpen(false);setFiles([]);setError('');}}>Отмена</Button>}
     </div>
   </section>;
