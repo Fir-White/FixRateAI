@@ -111,6 +111,11 @@ test('unified Excel flow from empty object through accepted work', async ({ page
     await expect(original.getByText(/Дни: 10–31 · Q117–AL117/)).toBeVisible();
     await expect(original.getByText(/Дни: 5–15 · L118–V118/)).toBeVisible();
     await expect(original.getByText(/Дни: 10–31 · Q128–AL128/)).toBeVisible();
+    const summary=page.getByText('Сводная таблица операций',{exact:true});
+    await summary.click();
+    await page.getByRole('button',{name:'Уточнения (5)',exact:true}).click({timeout:10000});
+    await expect(page.locator('details[open] table tbody tr:visible')).toHaveCount(5);
+    await summary.click();
     await expect(original.getByText(/не указан год/).first()).toBeVisible();
     await page.getByRole('tab',{name:'График'}).click();
     await board.getByText(/Параметры сценария/).click();

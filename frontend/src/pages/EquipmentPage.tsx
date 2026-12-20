@@ -18,6 +18,7 @@ import { EquipmentRegistry } from "@/features/equipment/EquipmentRegistry";
 
 type StateFilter = "all" | EquipmentState;
 const ObjectWorks=lazy(()=>import('@/features/planning/ObjectWorks'));
+const EquipmentTree=lazy(()=>import('@/features/equipment/EquipmentTree').then(m=>({default:m.EquipmentRegistry})));
 
 export function EquipmentPage() {
   const { profile } = useSession();
@@ -31,7 +32,7 @@ function ObjectWorkspace({siteName,siteId}:{siteName:string;siteId?:string}) {
   const [params,setParams]=useSearchParams();
   const [chosenTab,setChosenTab]=useState<'equipment'|'works'|null>(null);
   const section=params.get('section');
-  const activeTab=section==='equipment'||section==='works'?section:chosenTab??(equipmentCount>0?'equipment':'works');
+  const activeTab=section==='equipment'||section==='works'||section==='registry'?section:chosenTab??(equipmentCount>0?'equipment':'works');
   function selectTab(tab:'equipment'|'works'){
     setChosenTab(tab);
     setParams(previous=>{const next=new URLSearchParams(previous);next.set('section',tab);return next;});
@@ -48,7 +49,8 @@ function ObjectWorkspace({siteName,siteId}:{siteName:string;siteId?:string}) {
           className={`rounded-lg px-3.5 py-2 text-sm font-semibold transition ${activeTab==='works'?'bg-accent text-accent-ink':'bg-surface text-ink-soft hover:bg-surface-raised'}`}>
           Работы из графика
         </button>
-        <Link role="tab" to="/planning?mode=documents" className="rounded-lg bg-surface px-3.5 py-2 text-sm font-semibold text-ink-soft transition hover:bg-surface-raised">
+        <Link role="tab" aria-selected={activeTab==='registry'} to="?section=registry" className="rounded-lg bg-surface px-3.5 py-2 text-sm">Реестр и экспорт</Link>
+        <Link role="tab" to="/documents" className="rounded-lg bg-surface px-3.5 py-2 text-sm font-semibold text-ink-soft transition hover:bg-surface-raised">
           Документы объекта
         </Link>
       </div>
@@ -56,7 +58,7 @@ function ObjectWorkspace({siteName,siteId}:{siteName:string;siteId?:string}) {
         <Link className="hover:underline" to="/settings/workforce">Сотрудники и смены</Link>
       </nav>
     </div>
-    {activeTab==='works'?<Suspense fallback={<LoadingState/>}><ObjectWorks/></Suspense>:<EquipmentRegistry/>}
+    <Suspense fallback={<LoadingState/>}>{activeTab==='works'?<ObjectWorks/>:activeTab==='registry'?<EquipmentRegistry/>:<EquipmentTree siteId={siteId} siteName={siteName}/>}</Suspense>
   </div>;
 }
 

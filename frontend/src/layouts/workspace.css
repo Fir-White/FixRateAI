@@ -10,7 +10,7 @@
   font-weight: 600;
   font-display: swap;
 }
-body:has(.workspace-root) { font-family: "IBM Plex Sans", var(--font-sans); }
+body:has(.workspace-root) { font-family: var(--font-sans); }
 .workspace-root {
   --glow-radius: 76%;
   --glow-strength: 1;
