@@ -354,8 +354,7 @@ def register_routes(app, views):
             FROM source_workbook_versions w
             WHERE site_id=:site AND book_id=:book AND version=:version AND sha256=:sha"""),
             dict(params,book=row["book_id"],version=row["version"],sha=row["source_sha256"])).first()
-        if not original or sha256(original.content).hexdigest()!=row["source_sha256"] or (original.replaced and not v.session.scalar(text("""SELECT 1 FROM training_plan_versions
-                WHERE site_id=:site AND analysis_id=:id LIMIT 1"""),params)):
+        if not original or sha256(original.content).hexdigest()!=row["source_sha256"]:
             raise HTTPException(409,"Версия книги изменилась.")
         site_meta = v.session.execute(
             text("SELECT is_training, timezone FROM sites WHERE site_id=:site"), params

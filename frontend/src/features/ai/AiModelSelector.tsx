@@ -106,13 +106,13 @@ export function AiModelSelector({
             active={settings.provider === "aitunnel"}
             onClick={() => handleProviderSelect("aitunnel")}
           >
-            ☁️ AI Tunnel (Облако)
+            AI Tunnel (Облако)
           </FilterChip>
           <FilterChip
             active={settings.provider === "ollama"}
             onClick={() => handleProviderSelect("ollama")}
           >
-            🖥️ Ollama (Локально)
+            Ollama (Локально)
           </FilterChip>
         </div>
 
@@ -141,7 +141,7 @@ export function AiModelSelector({
                 disabled={loading || scanning}
                 title="Сканировать локально установленные модели Ollama"
               >
-                {scanning ? "Поиск…" : "🔄 Сканировать"}
+                {scanning ? "Поиск…" : "Сканировать"}
               </Button>
             </div>
 
@@ -217,13 +217,13 @@ export function AiModelSelector({
           active={settings.provider === "aitunnel"}
           onClick={() => handleProviderSelect("aitunnel")}
         >
-          ☁️ Облачный AI Tunnel
+          Облачный AI Tunnel
         </FilterChip>
         <FilterChip
           active={settings.provider === "ollama"}
           onClick={() => handleProviderSelect("ollama")}
         >
-          🖥️ Локальная Ollama
+          Локальная Ollama
         </FilterChip>
       </div>
 
@@ -245,7 +245,7 @@ export function AiModelSelector({
                 onClick={() => void refreshModels()}
                 disabled={loading || scanning}
               >
-                {scanning ? "Сканирование…" : "🔄 Сканировать модели"}
+                {scanning ? "Сканирование…" : "Сканировать модели"}
               </Button>
             </div>
           </div>

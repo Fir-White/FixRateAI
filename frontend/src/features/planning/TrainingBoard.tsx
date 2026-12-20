@@ -1,343 +1,949 @@
-import {useRef,useState} from 'react';
-import {Link,useSearchParams} from 'react-router-dom';
-import {request} from '@/shared/api/request';
-import {useApiQuery} from '@/shared/lib/useApiQuery';
-import {Button,buttonClassName} from '@/shared/ui/Button';
-import type {Calendar} from './SourceCalendar';
-import {PlanLoadChart} from './PlanLoadChart';
-import {PlanRecommendations} from './PlanRecommendations';
-import type {ExcelAutoFixRequest} from './AnalysisExcelEditor';
+import { useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { request } from '@/shared/api/request';
+import { useApiQuery } from '@/shared/lib/useApiQuery';
+import { Button, buttonClassName } from '@/shared/ui/Button';
+import type { Calendar } from './SourceCalendar';
+import { PlanLoadChart } from './PlanLoadChart';
+import { PlanRecommendations } from './PlanRecommendations';
+import type { ExcelAutoFixRequest } from './AnalysisExcelEditor';
 
-type Job={id:string;day:number;start:string;end:string;offset:number;duration:number;worker:number;
-  locked:boolean;order?:string;title:string;kind:string;minutes:number;row:number;window:number[];period:string;points?:number[]};
-type Action='calculate'|'configure'|'move'|'rebalance_move'|'unlock'|'approve'|'release'|'revise'|'assign';
-type Plan={revision:number;replaced:boolean;stopped:boolean;state:'empty'|'draft'|'approved'|'released';jobs:Job[];loads:number[];order_count:number;
-  roster_key?:string;action?:Action;change?:{previous:string;current:string;row:number};history:{revision:number;action:Action}[]};
-const labels={empty:'Исходный график',draft:'Черновик',approved:'Согласован',released:'Наряды созданы'};
-const actions:Record<Action,string>={calculate:'Расчёт',configure:'Параметры сценария',move:'Перенос',rebalance_move:'Выравнивание',unlock:'Снято закрепление',approve:'Согласование',release:'Наряды созданы',revise:'Новый черновик',assign:'Выдано исполнителям'};
-const num=(n:number)=>n.toLocaleString('ru-RU',{maximumFractionDigits:2});
-const hrs=(m:number)=>{
-  const total=Math.round(m);
-  if(total<60)return `${num(m)} мин`;
-  const h=Math.floor(total/60),rem=total%60;
-  return rem?`${h} ч ${rem} мин`:`${h} ч`;
+type Job = {
+  id: string;
+  day: number;
+  start: string;
+  end: string;
+  offset: number;
+  duration: number;
+  worker: number;
+  locked: boolean;
+  order?: string;
+  title: string;
+  kind: string;
+  minutes: number;
+  row: number;
+  window: number[];
+  period: string;
+  points?: number[];
 };
-const short=(s:string)=>`${s.slice(8,10)}.${s.slice(5,7)} ${s.slice(11)}`;
-const clock=(minute:number)=>`${String(Math.floor((minute+480)%1440/60)).padStart(2,'0')}:${String(minute%60).padStart(2,'0')}`;
-const employee=(n:number)=>`Сотрудник ${n}`;
-const field='min-w-0 rounded-lg border border-line bg-canvas-soft px-3 py-2 text-sm text-ink transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-line-strong focus:border-accent';
-const panel='min-w-0 rounded-2xl border border-line/70 bg-surface p-5';
+type Action = 'calculate' | 'configure' | 'move' | 'rebalance_move' | 'unlock' | 'approve' | 'release' | 'revise' | 'assign';
+type Plan = {
+  revision: number;
+  replaced: boolean;
+  stopped: boolean;
+  state: 'empty' | 'draft' | 'approved' | 'released';
+  jobs: Job[];
+  loads: number[];
+  order_count: number;
+  roster_key?: string;
+  action?: Action;
+  change?: { previous: string; current: string; row: number };
+  history: { revision: number; action: Action }[];
+};
+type WorkspaceTab = 'matrix' | 'resources' | 'works' | 'history' | 'basis';
 
-export function TrainingBoard({source,path,works,onScenarioChanged}:{source:Calendar;path:string;works?:React.ReactNode;onScenarioChanged?:()=>void}){
-  const [params,setParams]=useSearchParams();
-  const rev=Number(params.get('trainingVersion'))||0;
-  const [refresh,reload]=useState(0);
-  const [selected,select]=useState(1);
-  const query=useApiQuery(()=>request<Plan>(path+(rev?`?revision=${rev}`:'')),[path,rev,refresh]);
-  const plan=query.data;
-  if(!plan)return <div role="status">{query.error||'Открываем план…'}{query.error&&<Button onClick={()=>{
-    const next=new URLSearchParams(params);next.delete('trainingVersion');setParams(next);reload(n=>n+1);
-  }}>Последняя версия</Button>}</div>;
-  return <>{!plan.revision?works:null}<Board key={`${path}:${rev}:${plan.revision}`} source={source} path={path} plan={plan} selected={selected} select={select} reload={()=>reload(n=>n+1)} onScenarioChanged={onScenarioChanged}/>
-    {!!plan.revision&&<details><summary className="cursor-pointer">Состав работ · вне графика: {source.excluded.length}</summary>{works}</details>}</>;
+const labels = { empty: 'Исходный график', draft: 'Черновик', approved: 'Согласован', released: 'Наряды созданы' };
+const actions: Record<Action, string> = {
+  calculate: 'Расчёт',
+  configure: 'Параметры сценария',
+  move: 'Перенос',
+  rebalance_move: 'Выравнивание',
+  unlock: 'Снято закрепление',
+  approve: 'Согласование',
+  release: 'Наряды созданы',
+  revise: 'Новый черновик',
+  assign: 'Выдано исполнителям',
+};
+const WEEKDAYS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+const num = (n: number) => n.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+const hrs = (m: number) => {
+  const total = Math.round(m);
+  if (total < 60) return `${num(m)} мин`;
+  const h = Math.floor(total / 60),
+    rem = total % 60;
+  return rem ? `${h} ч ${rem} мин` : `${h} ч`;
+};
+const compactDur = (m: number) => {
+  const total = Math.round(m);
+  if (total < 60) return `${total}м`;
+  const h = Math.floor(total / 60),
+    rem = total % 60;
+  return rem ? `${h}ч${rem}` : `${h}ч`;
+};
+const short = (s: string) => `${s.slice(8, 10)}.${s.slice(5, 7)} ${s.slice(11)}`;
+const clock = (minute: number) => `${String(Math.floor(((minute + 480) % 1440) / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+const employee = (n: number) => `Сотрудник ${n}`;
+const field = 'min-w-0 rounded-lg border border-line bg-canvas-soft px-3 py-2 text-sm text-ink transition hover:border-line-strong focus:border-accent';
+const panel = 'min-w-0 rounded-2xl border border-line/80 bg-surface p-5';
+
+export function TrainingBoard({
+  source,
+  path,
+  works,
+  onScenarioChanged,
+}: {
+  source: Calendar;
+  path: string;
+  works?: React.ReactNode;
+  onScenarioChanged?: () => void;
+}) {
+  const [params, setParams] = useSearchParams();
+  const rev = Number(params.get('trainingVersion')) || 0;
+  const [refresh, reload] = useState(0);
+  const [selected, select] = useState(1);
+  const query = useApiQuery(() => request<Plan>(path + (rev ? `?revision=${rev}` : '')), [path, rev, refresh]);
+  const plan = query.data;
+  if (!plan)
+    return (
+      <div role="status" className="rounded-xl border border-line bg-surface p-4 text-sm text-muted">
+        {query.error || 'Открываем план…'}
+        {query.error && (
+          <Button
+            className="ml-3"
+            size="sm"
+            onClick={() => {
+              const next = new URLSearchParams(params);
+              next.delete('trainingVersion');
+              setParams(next);
+              reload(n => n + 1);
+            }}
+          >
+            Последняя версия
+          </Button>
+        )}
+      </div>
+    );
+  return (
+    <Board
+      key={`${path}:${rev}:${plan.revision}`}
+      source={source}
+      path={path}
+      plan={plan}
+      works={works}
+      selected={selected}
+      select={select}
+      reload={() => reload(n => n + 1)}
+      onScenarioChanged={onScenarioChanged}
+    />
+  );
 }
 
-function Board({source,path,plan,reload,selected,select,onScenarioChanged}:{source:Calendar;path:string;plan:Plan;reload:()=>void;selected:number;select:(n:number)=>void;onScenarioChanged?:()=>void}){
-  const [params,setParams]=useSearchParams();
-  const [editor,edit]=useState<{job:Job;day:number;time:string}|null>(null);
-  const [confirm,ask]=useState<Action|null>(null);
-  const [busy,setBusy]=useState(false);
-  const [failure,fail]=useState('');
-  const [scenarioYear,setScenarioYear]=useState(()=>String(source.scenario?.year??Number(source.month.slice(0,4))));
-  const [shiftHours,setShiftHours]=useState(()=>source.scenario?.shift_hours??'22');
-  const [toSharePct,setToSharePct]=useState(()=>String(Math.round(Number(source.scenario?.to_share??0.6667)*100)));
-  const key=useRef({intent:'',id:''});
-  function version(v:number){
-    const next=new URLSearchParams(params);
-    if(v)next.set('trainingVersion',String(v));else next.delete('trainingVersion');
-    setParams(next);ask(null);edit(null);fail('');
+function Board({
+  source,
+  path,
+  plan,
+  works,
+  reload,
+  selected,
+  select,
+  onScenarioChanged,
+}: {
+  source: Calendar;
+  path: string;
+  plan: Plan;
+  works?: React.ReactNode;
+  reload: () => void;
+  selected: number;
+  select: (n: number) => void;
+  onScenarioChanged?: () => void;
+}) {
+  const [params, setParams] = useSearchParams();
+  const [wsTab, setWsTab] = useState<WorkspaceTab>('matrix');
+  const [selectedTaskRow, setSelectedTaskRow] = useState<number | null>(null);
+  const [editor, edit] = useState<{ job: Job; day: number; time: string } | null>(null);
+  const [confirm, ask] = useState<Action | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failure, fail] = useState('');
+  const [scenarioYear, setScenarioYear] = useState(() => String(source.scenario?.year ?? Number(source.month.slice(0, 4))));
+  const [shiftHours, setShiftHours] = useState(() => source.scenario?.shift_hours ?? '22');
+  const [toSharePct, setToSharePct] = useState(() => String(Math.round(Number(source.scenario?.to_share ?? 0.6667) * 100)));
+  const key = useRef({ intent: '', id: '' });
+
+  function version(v: number) {
+    const next = new URLSearchParams(params);
+    if (v) next.set('trainingVersion', String(v));
+    else next.delete('trainingVersion');
+    setParams(next);
+    ask(null);
+    edit(null);
+    fail('');
   }
-  async function save(action:Action,extra:Record<string,unknown>={}){
-    if(!plan||busy)return;
-    const body={action,expected_revision:plan.revision,roster_key:action==='assign'?plan.roster_key:undefined,...extra};
-    const intent=JSON.stringify(body);
-    if(key.current.intent!==intent)key.current={intent,id:crypto.randomUUID()};
-    setBusy(true);fail('');
-    try{
-      const result=await request<{revision:number}>(path,{method:'POST',body:JSON.stringify({...body,request_id:key.current.id})});
-      if((action==='move'||action==='rebalance_move')&&typeof extra.day==='number')select(extra.day);
-      else if(action==='move'&&editor)select(editor.day);
-      if(action==='configure'&&onScenarioChanged)onScenarioChanged();
+
+  async function save(action: Action, extra: Record<string, unknown> = {}) {
+    if (!plan || busy) return;
+    const body = { action, expected_revision: plan.revision, roster_key: action === 'assign' ? plan.roster_key : undefined, ...extra };
+    const intent = JSON.stringify(body);
+    if (key.current.intent !== intent) key.current = { intent, id: crypto.randomUUID() };
+    setBusy(true);
+    fail('');
+    try {
+      const result = await request<{ revision: number }>(path, { method: 'POST', body: JSON.stringify({ ...body, request_id: key.current.id }) });
+      if ((action === 'move' || action === 'rebalance_move') && typeof extra.day === 'number') select(extra.day);
+      else if (action === 'move' && editor) select(editor.day);
+      if (action === 'configure' && onScenarioChanged) onScenarioChanged();
       version(result.revision);
       reload();
-    }catch(e){fail(e instanceof Error?e.message:'Не удалось сохранить. Повторите действие.');}
-    finally{setBusy(false);}
+    } catch (e) {
+      fail(e instanceof Error ? e.message : 'Не удалось сохранить. Повторите действие.');
+    } finally {
+      setBusy(false);
+    }
   }
-  function openExcelRow(row:number,hint:string){
-    const next=new URLSearchParams(params);
-    next.set('tab','excel');
-    next.set('excelRow',String(row));
-    next.set('excelHint',hint);
+
+  function openExcelRow(row: number, hint: string) {
+    const next = new URLSearchParams(params);
+    next.set('tab', 'excel');
+    next.set('excelRow', String(row));
+    next.set('excelHint', hint);
     next.delete('excelFromDay');
     next.delete('excelToDay');
     setParams(next);
   }
-  function openExcelAutoFix(req:ExcelAutoFixRequest){
-    const next=new URLSearchParams(params);
-    next.set('tab','excel');
-    next.set('excelMode',req.mode);
-    next.set('excelRow',String(req.row));
-    next.set('excelTitle',req.title);
-    if(req.fromPct)next.set('excelFromPct',String(req.fromPct));else next.delete('excelFromPct');
-    if(req.afterPct)next.set('excelAfterPct',String(req.afterPct));else next.delete('excelAfterPct');
-    if(req.mode==='move'){
-      next.set('excelFromDay',String(req.fromDay));
-      next.set('excelToDay',String(req.toDay));
+
+  function openExcelAutoFix(req: ExcelAutoFixRequest) {
+    const next = new URLSearchParams(params);
+    next.set('tab', 'excel');
+    next.set('excelMode', req.mode);
+    next.set('excelRow', String(req.row));
+    next.set('excelTitle', req.title);
+    if (req.fromPct) next.set('excelFromPct', String(req.fromPct));
+    else next.delete('excelFromPct');
+    if (req.afterPct) next.set('excelAfterPct', String(req.afterPct));
+    else next.delete('excelAfterPct');
+    if (req.mode === 'move') {
+      next.set('excelFromDay', String(req.fromDay));
+      next.set('excelToDay', String(req.toDay));
       next.delete('excelPartRows');
       next.delete('excelTargetMin');
       next.delete('excelCurrentMin');
     } else {
-      next.set('excelFromDay',String(req.day));
+      next.set('excelFromDay', String(req.day));
       next.delete('excelToDay');
-      next.set('excelPartRows',req.partRows.join(','));
-      next.set('excelTargetMin',String(req.targetMin));
-      next.set('excelCurrentMin',String(req.currentMin));
+      next.set('excelPartRows', req.partRows.join(','));
+      next.set('excelTargetMin', String(req.targetMin));
+      next.set('excelCurrentMin', String(req.currentMin));
     }
     next.delete('excelHint');
     setParams(next);
   }
-  const latest=plan.history[0]?.revision??0;
-  const historical=plan.revision!==latest;
-  const readOnly=plan.replaced||plan.stopped||plan.action==='assign';
-  const draft=plan.state==='draft'&&!historical&&!readOnly;
-  const canConfigure=!!source.scenario?.unconfirmed&&!historical&&!readOnly&&(plan.state==='empty'||plan.state==='draft');
-  const day=source.days[selected-1];
-  const loads=plan.revision?plan.loads:source.days.map(d=>d.minutes);
-  const jobs=plan.jobs.filter(j=>j.day===selected);
-  const month=new Date(`${source.month}-01T12:00:00`);
-  const dateName=month.toLocaleDateString('ru-RU',{month:'long',year:'numeric'});
-  const lead=(month.getDay()+6)%7;
-  const tasks=new Map(source.tasks.map(t=>[t.row,t]));
-  const total=loads.reduce((a,b)=>a+b,0);
-  const overloadedDays=loads.map((load,idx)=>load>source.capacity?{shift:idx+1,deficit:Math.ceil(load-source.capacity)}:null).filter((x):x is {shift:number;deficit:number}=>x!==null);
-  const totalDeficitMin=overloadedDays.reduce((acc,d)=>acc+d.deficit,0);
-  const freeFundHours=Math.max(0,(source.days.length*source.capacity-total)/60);
-  const next=plan.state==='empty'?'calculate':draft?'approve':plan.state==='approved'?'release':plan.roster_key?'assign':'revise';
-  const button:Record<Action,string>={calculate:'Сформировать план ТО',configure:'Применить параметры',approve:'Согласовать план',release:'Сформировать наряды',revise:'Новый черновик',assign:'Выдать задания исполнителям',move:'',rebalance_move:'',unlock:''};
-  const message:Record<Action,string>={calculate:'CP-SAT перераспределит работы в исходных окнах. Ручные закрепления сохранятся.',
-    configure:'',
-    approve:'Согласовать расчёт, разделение комплекса по точкам и границы дня и ночи? Для правок понадобится новый черновик.',
-    release:`Сформировать ${plan.jobs.length} нарядов по плану? Им будут присвоены номера без отправки исполнителям.`,
-    assign:`Выдать ${plan.jobs.length} заданий трём исполнителям объекта? Задания сразу появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
-    revise:'Сохранить новый черновик на основе этой версии? Предыдущая версия останется в истории.',
-    move:'',rebalance_move:'',unlock:''};
-  const error=failure&&<div role="alert" className="text-sm text-rose-300">{failure} <Button size="sm" variant="ghost"
-    onClick={()=>{version(0);reload();}}>Обновить</Button></div>;
-  return <section aria-label="План ТО" className="space-y-5">
-    <header className="flex flex-wrap items-end justify-between gap-4">
-      <div className="min-w-0 space-y-1.5">
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="rounded-md bg-accent/12 px-2 py-0.5 font-medium text-accent">Тестовый контур</span>
-          {source.scenario?.unconfirmed&&<span className="rounded-md bg-amber-400/10 px-2 py-0.5 font-medium text-amber-200">Сценарные допущения</span>}
-          <span role="status" className="font-medium text-ink-soft">
-            {plan.action==='assign'?'Задания выданы исполнителям':labels[plan.state]}{plan.revision>0&&` · v${plan.revision}`}
-          </span>
-        </div>
-        <h3 className="break-words text-2xl font-semibold tracking-tight first-letter:uppercase">{dateName}</h3>
-        <p className="text-sm text-muted">{source.system} · смены 08:00–08:00 · {source.timezone}</p>
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {plan.revision>0&&<>
-          <select className={field} aria-label="Версии плана" disabled={busy||!!editor} value={plan.revision} onChange={e=>version(Number(e.target.value))}>
-            {historical&&!plan.history.some(h=>h.revision===plan.revision)&&<option value={plan.revision}>v{plan.revision}</option>}
-            {plan.history.map(h=><option key={h.revision} value={h.revision}>v{h.revision} · {actions[h.action]}</option>)}
-          </select>
-          <a className={buttonClassName('secondary')} href={`${path}/export.xlsx?revision=${plan.revision}`}>Скачать Excel</a>
-        </>}
-        {plan.action==='assign'&&<Link className={buttonClassName('primary')} to="/tasks">Назначенные работы →</Link>}
-        {historical?<Button onClick={()=>version(0)}>К последней версии</Button>:!readOnly&&<>
-          {draft&&<Button variant="secondary" disabled={busy||!!editor} onClick={()=>ask('calculate')}>Оптимизировать</Button>}
-          {plan.state==='approved'&&<Button variant="secondary" disabled={busy} onClick={()=>ask('revise')}>Исправить</Button>}
-          <Button disabled={busy||!!editor} onClick={()=>next==='calculate'?void save('calculate'):ask(next)}>
-            {busy?'Сохраняем…':button[next]}</Button>
-        </>}
-      </div>
-    </header>
-    {plan.replaced&&<p role="status" className="text-sm text-muted">Книга заменена. Сохранённый план доступен только для чтения.</p>}
-    {plan.stopped&&<p role="status" className="text-sm text-muted">Анализ остановлен. Сохранённый план доступен только для чтения.</p>}
-    {confirm&&!historical&&!readOnly&&<div className={`${panel} space-y-3`} role="group" aria-label="Подтверждение">
-      <p className="text-sm">{message[confirm]}</p>
-      <div className="flex flex-wrap gap-2">
-        <Button disabled={busy} onClick={()=>void save(confirm)}>Подтвердить</Button>
-        <Button variant="ghost" disabled={busy} onClick={()=>ask(null)}>Отмена</Button>
-      </div>
-    </div>}
-    {!editor&&error}
-    {plan.change&&<p className="text-sm text-accent">Строка {plan.change.row}: {short(plan.change.previous)} → {short(plan.change.current)}</p>}
 
-    <div className="overflow-hidden rounded-2xl border border-line/70 bg-surface">
-      <div className="grid grid-cols-2 divide-y divide-line/60 md:grid-cols-4 md:divide-x md:divide-y-0">
-        {[[plan.order_count?'Нарядов ТО':'Выполнений',plan.order_count||source.count],
-          [plan.revision?'Занято по плану':'Норма по книге',`${num(total/60)} ч`],
-          ['Пик смены',`${hrs(Math.max(...loads))} / ${hrs(source.capacity)}`],
-          ['Резерв смены',hrs(source.reserve)]].map(([title,value])=>
-          <div key={title} className="px-5 py-4">
-            <p className="text-xs font-medium text-muted">{title}</p>
-            <p className="mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-ink">{value}</p>
-          </div>)}
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-line/60 bg-canvas-soft/60 px-5 py-3 text-xs">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
-          <span className={overloadedDays.length?'font-medium text-rose-200':'text-ink-soft'}>
-            <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${overloadedDays.length?'bg-rose-400':'bg-accent'}`} aria-hidden="true"/>
-            <strong className={overloadedDays.length?'font-semibold text-rose-200':'font-semibold text-ink'}>
-              {overloadedDays.length?`Дефицит в ${overloadedDays.length} смен.`:'Персонала достаточно'}
-            </strong>
-            <span className="ml-1.5 text-muted tabular-nums">
-              {overloadedDays.length
-                ?`нехватка ${hrs(totalDeficitMin)} (смены ${overloadedDays.slice(0,4).map(d=>d.shift).join(', ')})`
-                :`3 сотрудника · свободно ${num(freeFundHours)} ч`}
+  const latest = plan.history[0]?.revision ?? 0;
+  const historical = plan.revision !== latest;
+  const readOnly = plan.replaced || plan.stopped || plan.action === 'assign';
+  const draft = plan.state === 'draft' && !historical && !readOnly;
+  const canConfigure = !!source.scenario?.unconfirmed && !historical && !readOnly && (plan.state === 'empty' || plan.state === 'draft');
+  const day = source.days[selected - 1];
+  const loads = plan.revision ? plan.loads : source.days.map(d => d.minutes);
+  const dayJobs = plan.jobs.filter(j => j.day === selected);
+  const filteredDayJobs = selectedTaskRow ? dayJobs.filter(j => j.row === selectedTaskRow) : dayJobs;
+  const month = new Date(`${source.month}-01T12:00:00`);
+  const dateName = month.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
+  const tasks = useMemo(() => new Map(source.tasks.map(t => [t.row, t])), [source.tasks]);
+  const total = loads.reduce((a, b) => a + b, 0);
+  const peakPct = source.capacity > 0 && loads.length > 0 ? Math.round((Math.max(...loads) / source.capacity) * 100) : 0;
+  const highLoadDays = loads.filter(l => l > source.capacity * 0.85).length;
+
+  // Build matrix lookup: (taskRow, dayNum) -> list of jobs/occurrences
+  const matrixIndex = useMemo(() => {
+    const map = new Map<string, { count: number; minutes: number; kinds: string[] }>();
+    if (plan.revision && plan.jobs.length > 0) {
+      for (const j of plan.jobs) {
+        const k = `${j.row}:${j.day}`;
+        const cur = map.get(k) ?? { count: 0, minutes: 0, kinds: [] };
+        cur.count += 1;
+        cur.minutes += j.duration || j.minutes;
+        if (!cur.kinds.includes(j.kind)) cur.kinds.push(j.kind);
+        map.set(k, cur);
+      }
+    } else {
+      source.days.forEach((d, idx) => {
+        const dayNum = idx + 1;
+        for (const j of d.jobs) {
+          const k = `${j.row}:${dayNum}`;
+          const cur = map.get(k) ?? { count: 0, minutes: 0, kinds: [] };
+          cur.count += 1;
+          cur.minutes += j.minutes;
+          map.set(k, cur);
+        }
+      });
+    }
+    return map;
+  }, [plan.revision, plan.jobs, source.days]);
+
+  const next = plan.state === 'empty' ? 'calculate' : draft ? 'approve' : plan.state === 'approved' ? 'release' : plan.roster_key ? 'assign' : 'revise';
+  const button: Record<Action, string> = {
+    calculate: 'Сформировать план ТО',
+    configure: 'Применить параметры',
+    approve: 'Согласовать план',
+    release: 'Сформировать наряды',
+    revise: 'Новый черновик',
+    assign: 'Выдать задания исполнителям',
+    move: '',
+    rebalance_move: '',
+    unlock: '',
+  };
+  const message: Record<Action, string> = {
+    calculate: 'CP-SAT перераспределит работы в исходных окнах. Ручные закрепления сохранятся.',
+    configure: '',
+    approve: 'Согласовать расчёт, разделение комплекса по точкам и границы дня и ночи? Для правок понадобится новый черновик.',
+    release: `Сформировать ${plan.jobs.length} нарядов по плану? Им будут присвоены номера без отправки исполнителям.`,
+    assign: `Выдать ${plan.jobs.length} заданий исполнителям объекта? Задания сразу появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
+    revise: 'Сохранить новый черновик на основе этой версии? Предыдущая версия останется в истории.',
+    move: '',
+    rebalance_move: '',
+    unlock: '',
+  };
+  const error = failure && (
+    <div role="alert" className="text-sm text-rose-300">
+      {failure}{' '}
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => {
+          version(0);
+          reload();
+        }}
+      >
+        Обновить
+      </Button>
+    </div>
+  );
+
+  const selectedDayPct = source.capacity > 0 ? Math.round(((loads[selected - 1] ?? 0) / source.capacity) * 100) : 0;
+
+  return (
+    <section aria-label="Единое рабочее пространство планирования" className="space-y-4">
+      {/* Decluttered Stitch Screen 5 Top Control Bar */}
+      <div className="rounded-xl border border-[#1a2a31] bg-[#101c22] px-5 py-4 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <h3 className="text-xl font-semibold tracking-tight text-ink first-letter:uppercase">{dateName}</h3>
+            <span className="rounded-md bg-[#113834] px-2.5 py-0.5 text-xs font-medium text-[#9bf0e4]">
+              {plan.action === 'assign' ? 'Выдан' : labels[plan.state]}
+              {plan.revision > 0 && ` · v${plan.revision}`}
             </span>
-          </span>
-          <span className="text-muted">
-            Материалы по книге: <strong className="font-medium text-ink-soft">0 позиций</strong>{' '}
-            <Link to="/procurement" className="ml-1 font-semibold text-accent hover:underline">Ведомость →</Link>
-          </span>
-        </div>
-        {source.scenario?.unconfirmed&&<details className="w-full sm:w-auto">
-          <summary className="cursor-pointer font-semibold text-accent">
-            Параметры сценария ({source.scenario.year} г., {source.scenario.shift_hours} ч)
-          </summary>
-          <div className="mt-3 space-y-3 rounded-xl border border-line/70 bg-surface p-4 text-sm">
-            <p className="text-xs text-muted">В исходном Excel нет листа параметров смен — значения используются как сценарное допущение.</p>
-            {canConfigure&&<div className="flex flex-wrap items-end gap-3">
-              <label className="text-xs text-ink-soft">Год расчёта
-                <input className={`${field} mt-1 block w-28`} type="number" min={2024} max={2100} disabled={busy}
-                  value={scenarioYear} onChange={e=>setScenarioYear(e.target.value)}/></label>
-              <label className="text-xs text-ink-soft">Фонд смены, ч
-                <input className={`${field} mt-1 block w-28`} type="number" min={1} max={24} step={0.5} disabled={busy}
-                  value={shiftHours} onChange={e=>setShiftHours(e.target.value)}/></label>
-              <label className="text-xs text-ink-soft">Доля ТО, %
-                <input className={`${field} mt-1 block w-28`} type="number" min={10} max={100} step={1} disabled={busy}
-                  value={toSharePct} onChange={e=>setToSharePct(e.target.value)}/></label>
-              <Button size="sm" variant="secondary" disabled={busy} onClick={()=>void save('configure',{
-                scenario_year:Number(scenarioYear),
-                shift_hours:Number(shiftHours),
-                to_share:Math.min(1,Math.max(0.05,Number(toSharePct)/100)),
-              })}>Применить и пересчитать</Button>
-            </div>}
           </div>
-        </details>}
-      </div>
-    </div>
-    {!plan.revision&&<p className="text-xs text-muted">Нажмите «Сформировать план ТО», чтобы распределить работы по сменам и сотрудникам (дневной обход 08–20, ночной 20–08).</p>}
-    {!historical&&!plan.replaced&&!plan.stopped&&(
-      <PlanRecommendations
-        source={source}
-        loads={loads}
-        jobs={plan.jobs}
-        revision={plan.revision}
-        draft={draft}
-        canRevise={!readOnly&&(plan.state==='approved'||plan.state==='released')}
-        canConfigure={canConfigure}
-        assigned={plan.action==='assign'}
-        busy={busy}
-        onSelectDay={select}
-        onApplyMove={(jobId,targetDay,time)=>void save('rebalance_move',{job_id:jobId,day:targetDay,time})}
-        onOpenExcelRow={openExcelRow}
-        onOpenExcelAutoFix={openExcelAutoFix}
-        onStartRevise={()=>ask('revise')}
-        onApplyConfigure={({shift_hours,to_share})=>void save('configure',{
-          scenario_year:Number(scenarioYear),
-          shift_hours,
-          to_share,
-        })}
-      />
-    )}
-    <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(22rem,0.88fr)_minmax(0,1.12fr)]">
-      <div className={`${panel} space-y-4`}>
-        <h4 className="text-base font-semibold">Нагрузка по сменам</h4>
-        <div className="grid grid-cols-7 gap-1.5 text-center text-xs">
-          {['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map(s=><span className="pb-1 font-medium text-muted" key={s}>{s}</span>)}
-          {source.days.map((d,i)=><button key={d.date} type="button" disabled={busy||!!editor} onClick={()=>select(i+1)}
-            aria-label={`Смена ${i+1}, ${employee(d.worker)}, ${hrs(loads[i])}`} aria-pressed={i+1===selected}
-            style={i===0?{gridColumnStart:lead+1}:undefined}
-            className="min-h-12 min-w-0 rounded-lg border border-transparent bg-canvas-soft px-1 py-2 text-sm font-medium tabular-nums transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-line-strong hover:bg-surface-raised aria-pressed:border-accent aria-pressed:bg-accent/12 aria-pressed:text-accent">
-            {i+1}<span className="mt-1.5 block h-1 overflow-hidden rounded-full bg-white/10">
-              <span className={`block h-full rounded-full ${loads[i]>source.capacity?'bg-rose-400':loads[i]>source.capacity*.9?'bg-amber-400':'bg-accent'}`}
-                style={{width:`${Math.min(100,loads[i]*100/source.capacity)}%`}}/></span>
-          </button>)}
-        </div>
-        <div className="border-t border-line/60 pt-3">
-          {[1,2,3].map(n=>{
-            const shifts=source.days.map((d,i)=>d.worker===n?i:-1).filter(i=>i>=0);
-            return <div key={n} className="flex flex-wrap items-center justify-between gap-1 py-2 text-sm">
-              <span className={day.worker===n?'font-semibold text-accent':''}>{employee(n)}</span>
-              <span className="text-muted">{shifts.length} смен · {num(shifts.reduce((a,i)=>a+loads[i],0)/60)} ч</span></div>;
-          })}
-        </div>
-      </div>
-      <div className={panel}>
-        <div className="flex flex-wrap justify-between gap-2 border-b border-line pb-3">
-          <h4 className="font-semibold">{day.date.split('-').reverse().join('.')} · {employee(day.worker)}</h4>
-          <span className="text-sm tabular-nums text-accent">{hrs(loads[selected-1])} из {hrs(source.capacity)}</span>
-        </div>
-        {!plan.revision&&day.jobs.map((j,i)=><div className="border-b border-line py-3 last:border-0" key={i}>
-          <p className="text-xs font-semibold text-accent">{j.period} · {hrs(j.minutes)} · {tasks.get(j.row)?.kind}</p>
-          <p className="mt-1 break-words text-sm">{tasks.get(j.row)?.title}</p>
-          {j.points&&<p className="text-xs text-muted">Точки {j.points.join(', ')}</p>}</div>)}
-        {jobs.map(j=><details key={`${plan.revision}:${j.id}`} className="border-b border-line py-3 last:border-0">
-          <summary className="cursor-pointer break-words">
-            <span className="font-semibold tabular-nums text-accent">{j.start.slice(11)}–{j.end.slice(11)}</span>
-            <span className="text-xs text-muted tabular-nums"> {j.end.slice(0,10)!==day.date?'(+1) ':''}· {j.kind} · {hrs(j.duration)} {j.locked?' · закреплено':''}</span>
-            <span className="mt-1 block text-sm">{j.title}</span>
-            {j.order&&<span className="text-xs text-accent">Наряд {j.order}</span>}
-          </summary>
-          <div className="mt-2 space-y-2 text-sm">
-            <p className="text-muted">{j.period} · числа {j.window.join('–')} · норма {hrs(j.minutes)} · строка {j.row}</p>
-            {j.order&&<p>Наряд {j.order} · {employee(j.worker)} · {short(j.start)} — {short(j.end)}</p>}
-            <ul className="list-inside list-disc break-words text-xs text-ink-soft">
-              {tasks.get(j.row)?.parts.filter(p=>!j.points||j.points.includes(p.row)).map(p=><li key={p.row}>{p.row}. {p.title}</li>)}</ul>
-            {draft&&<div className="flex gap-2">
-              <Button size="sm" variant="secondary" disabled={busy||!!editor||!!confirm}
-                onClick={()=>edit({job:j,day:j.day,time:clock(j.offset)})}>Перенести</Button>
-              {j.locked&&<Button size="sm" variant="ghost" disabled={busy||!!editor||!!confirm}
-                onClick={()=>void save('unlock',{job_id:j.id})}>Снять закрепление</Button>}
-            </div>}
+
+          <div className="flex flex-wrap items-center gap-2">
+            {plan.revision > 0 && (
+              <a className={buttonClassName('secondary')} href={`${path}/export.xlsx?revision=${plan.revision}`}>
+                Скачать Excel
+              </a>
+            )}
+            {plan.action === 'assign' && (
+              <Link className={buttonClassName('primary')} to="/tasks">
+                Наряды ({plan.order_count}) →
+              </Link>
+            )}
+            {historical ? (
+              <Button size="sm" onClick={() => version(0)}>
+                К последней версии
+              </Button>
+            ) : (
+              !readOnly && (
+                <>
+                  {draft && (
+                    <Button size="sm" variant="secondary" disabled={busy || !!editor} onClick={() => ask('calculate')}>
+                      Оптимизировать
+                    </Button>
+                  )}
+                  {plan.state === 'approved' && (
+                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => ask('revise')}>
+                      Исправить
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={busy || !!editor}
+                    onClick={() => (next === 'calculate' ? void save('calculate') : ask(next))}
+                  >
+                    {busy ? 'Сохраняем…' : button[next]}
+                  </Button>
+                </>
+              )
+            )}
           </div>
-        </details>)}
-        {editor&&draft&&<div className="mt-3 space-y-3 rounded-xl border border-accent p-3" role="group" aria-label="Перенос работы">
-          <p className="text-sm font-semibold">{editor.job.title}</p>
-          <div className="flex flex-wrap gap-3 text-sm">
-            <label>Смена <select autoFocus className={field} value={editor.day} onChange={e=>edit({...editor,day:Number(e.target.value)})}>
-              {source.days.map((d,i)=>i+1>=editor.job.window[0]&&i+1<=editor.job.window[1]&&
-                <option key={i} value={i+1}>{i+1} · {employee(d.worker)}</option>)}</select></label>
-            <label>Начало <input className={field} type="time" value={editor.time} onChange={e=>edit({...editor,time:e.target.value})}/></label>
+        </div>
+
+        {/* Clean Minimal Tabs + Inline Summary */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1a2a31] pt-3">
+          <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Разделы планирования">
+            {([
+              ['matrix', 'График'],
+              ['resources', `Нагрузка${highLoadDays > 0 ? ` (${highLoadDays})` : ''}`],
+              ['works', 'Состав работ'],
+              ['history', 'Версии'],
+            ] as const).map(([keyTab, label]) => (
+              <button
+                key={keyTab}
+                type="button"
+                role="tab"
+                aria-selected={wsTab === keyTab}
+                onClick={() => setWsTab(keyTab)}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
+                  wsTab === keyTab
+                    ? 'bg-[#113834] text-[#9bf0e4]'
+                    : 'text-muted hover:bg-[#142329] hover:text-ink'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                const nextP = new URLSearchParams(params);
+                nextP.set('tab', 'excel');
+                setParams(nextP);
+              }}
+              className="rounded-md px-3 py-1.5 text-xs font-medium text-muted transition hover:bg-[#142329] hover:text-ink"
+            >
+              Таблица Excel
+            </button>
           </div>
-          <p className="text-xs text-muted">До 08:00 — следующие сутки. При оптимизации перенос сохранится.</p>
-          {error}
-          <Button size="sm" disabled={busy||!editor.time} onClick={()=>void save('move',{job_id:editor.job.id,day:editor.day,time:editor.time})}>Сохранить версию</Button>
-          <Button variant="ghost" size="sm" disabled={busy} onClick={()=>{edit(null);fail('');}}>Отмена</Button>
-        </div>}
+
+          <div className="flex flex-wrap items-center gap-3 text-xs text-muted tabular-nums">
+            <span>
+              <strong className="text-ink">{plan.order_count || source.count}</strong> работ
+            </span>
+            <span>·</span>
+            <span>
+              <strong className="text-ink">{num(total / 60)} ч</strong>
+            </span>
+            <span>·</span>
+            <span>
+              пик{' '}
+              <strong className={peakPct > 100 ? 'text-danger' : peakPct > 85 ? 'text-warning' : 'text-accent'}>
+                {peakPct}%
+              </strong>
+            </span>
+          </div>
+        </div>
       </div>
-    </div>
-    {!!plan.revision&&(
-      <PlanLoadChart
-        days={source.days}
-        loads={loads}
-        jobs={plan.jobs}
-        capacity={source.capacity}
-        selectedDay={selected}
-        onSelectDay={select}
-      />
-    )}
-    <details className={panel}>
-      <summary className="cursor-pointer font-semibold">Основание расчёта и замечания</summary>
-      <div className="mt-3 space-y-2 break-words text-sm">
-        <p>{[source.source,source.parameters,source.roster].filter(Boolean).join(' · ')}</p><p className="break-all text-xs text-muted">SHA-256: {source.sha256}</p>
-        {source.review.map(r=><p key={r}>{r}</p>)}
-        {source.split.length>0&&<p>Работы разделены по точкам внутри окна: строки {source.split.join(', ')}.</p>}
-      </div>
-    </details>
-  </section>;
+
+      {plan.replaced && <p role="status" className="text-sm text-muted">Книга заменена. Сохранённый план доступен только для чтения.</p>}
+      {plan.stopped && <p role="status" className="text-sm text-muted">Анализ остановлен. Сохранённый план доступен только для чтения.</p>}
+      {confirm && !historical && !readOnly && (
+        <div className={`${panel} space-y-3`} role="group" aria-label="Подтверждение">
+          <p className="text-sm">{message[confirm]}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={busy} onClick={() => void save(confirm)}>
+              Подтвердить
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => ask(null)}>
+              Отмена
+            </Button>
+          </div>
+        </div>
+      )}
+      {!editor && error}
+      {plan.change && (
+        <p className="text-sm text-accent">
+          Строка {plan.change.row}: {short(plan.change.previous)} → {short(plan.change.current)}
+        </p>
+      )}
+
+      {/* TAB 1: STITCH SCREEN 5 MATRIX CALENDAR + RIGHT INSPECTOR */}
+      {wsTab === 'matrix' && (
+        <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_350px]">
+          <div className="min-w-0 rounded-xl border border-[#1a2a31] bg-[#101c22] overflow-hidden">
+            {selectedTaskRow && (
+              <div className="flex items-center justify-end border-b border-[#1a2a31] px-4 py-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSelectedTaskRow(null)}
+                  className="text-accent hover:underline"
+                >
+                  Показать все работы смены {selected}
+                </button>
+              </div>
+            )}
+
+            <div className="overflow-x-auto scroll-boundary">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-line/70 bg-canvas-soft/80">
+                    <th className="sticky left-0 z-20 min-w-[240px] max-w-[280px] border-r border-line/70 bg-canvas-soft px-3.5 py-2.5 text-left font-semibold text-ink">
+                      Операции по системам
+                    </th>
+                    {source.days.map((d, i) => {
+                      const dayNum = i + 1;
+                      const dt = new Date(`${d.date}T12:00:00`);
+                      const wd = WEEKDAYS[dt.getDay()];
+                      const isWeekend = dt.getDay() === 0 || dt.getDay() === 6;
+                      const isSel = selected === dayNum;
+                      return (
+                        <th
+                          key={d.date}
+                          onClick={() => {
+                            select(dayNum);
+                            setSelectedTaskRow(null);
+                          }}
+                          className={`min-w-[38px] cursor-pointer border-r border-line/40 px-1 py-2 text-center font-medium transition ${
+                            isSel
+                              ? 'bg-accent/18 text-accent'
+                              : isWeekend
+                              ? 'bg-white/[0.02] text-muted'
+                              : 'text-ink-soft hover:bg-surface-raised'
+                          }`}
+                        >
+                          <div className="font-semibold tabular-nums">{String(dayNum).padStart(2, '0')}</div>
+                          <div className="text-[10px] opacity-75">{wd}</div>
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr className="border-b border-line/60 bg-surface-raised/45">
+                    <td
+                      colSpan={source.days.length + 1}
+                      className="sticky left-0 px-3.5 py-2 font-semibold text-accent"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <span className="h-2 w-2 rounded-full bg-[#e5a94c]" aria-hidden="true" />
+                        <span>{source.system} · {source.tasks.length} комплексов</span>
+                      </span>
+                    </td>
+                  </tr>
+                  {source.tasks.map(task => (
+                    <tr
+                      key={task.row}
+                      className={`border-b border-line/40 transition hover:bg-surface-raised/35 ${
+                        selectedTaskRow === task.row ? 'bg-accent/[0.06]' : ''
+                      }`}
+                    >
+                      <td className="sticky left-0 z-10 max-w-[280px] border-r border-line/70 bg-surface px-3.5 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTaskRow(prev => (prev === task.row ? null : task.row))}
+                          className="w-full text-left"
+                        >
+                          <div className="truncate font-medium text-ink" title={task.title}>
+                            {task.title}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-muted">
+                            <span className="rounded bg-surface-raised px-1.5 py-0.2 font-mono text-accent">{task.kind}</span>
+                            <span>{task.frequency}</span>
+                          </div>
+                        </button>
+                      </td>
+                      {source.days.map((d, i) => {
+                        const dayNum = i + 1;
+                        const cell = matrixIndex.get(`${task.row}:${dayNum}`);
+                        const shiftPct = source.capacity > 0 ? (loads[i] * 100) / source.capacity : 0;
+                        const isSel = selected === dayNum;
+                        const chipTone =
+                          shiftPct > 100
+                            ? 'bg-danger/25 text-danger border-danger/45'
+                            : shiftPct > 85
+                            ? 'bg-warning/20 text-warning border-warning/40'
+                            : 'bg-accent/18 text-accent border-accent/35';
+                        return (
+                          <td
+                            key={d.date}
+                            onClick={() => {
+                              select(dayNum);
+                              setSelectedTaskRow(cell ? task.row : null);
+                            }}
+                            className={`cursor-pointer border-r border-line/30 px-0.5 py-1.5 text-center align-middle ${
+                              isSel ? 'bg-accent/[0.08]' : ''
+                            }`}
+                          >
+                            {cell ? (
+                              <span
+                                title={`${task.title} · ${hrs(cell.minutes)} (${cell.count}×)`}
+                                className={`inline-flex min-w-[30px] items-center justify-center rounded-md border px-1 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${chipTone}`}
+                              >
+                                {cell.count > 1 ? `${cell.count}×` : compactDur(cell.minutes)}
+                              </span>
+                            ) : (
+                              <span className="text-line/40">·</span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-line bg-canvas-soft">
+                    <td className="sticky left-0 z-10 border-r border-line/70 bg-canvas-soft px-3.5 py-2.5 font-semibold text-ink">
+                      Загрузка смен (% от фонда)
+                    </td>
+                    {source.days.map((d, i) => {
+                      const dayNum = i + 1;
+                      const pct = source.capacity > 0 ? Math.round((loads[i] * 100) / source.capacity) : 0;
+                      const isSel = selected === dayNum;
+                      const tone =
+                        pct > 100
+                          ? 'text-danger bg-danger/15'
+                          : pct > 85
+                          ? 'text-warning bg-warning/12'
+                          : 'text-success';
+                      return (
+                        <td
+                          key={d.date}
+                          onClick={() => {
+                            select(dayNum);
+                            setSelectedTaskRow(null);
+                          }}
+                          className={`cursor-pointer border-r border-line/40 px-0.5 py-2 text-center font-mono text-[11px] font-bold tabular-nums ${tone} ${
+                            isSel ? 'ring-1 ring-inset ring-accent' : ''
+                          }`}
+                        >
+                          {pct}%
+                        </td>
+                      );
+                    })}
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+          {/* Right Slide-in Inspector Panel (Stitch Screen 5) */}
+          <aside className={`${panel} space-y-4`}>
+            <div className="flex items-start justify-between gap-2 border-b border-line/70 pb-3">
+              <div>
+                <div className="text-xs font-medium text-muted">
+                  Смена № {selected} · {employee(day.worker)}
+                </div>
+                <h4 className="mt-0.5 text-base font-semibold text-ink">{day.date.split('-').reverse().join('.')}</h4>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
+                  selectedDayPct > 100
+                    ? 'bg-danger/15 text-danger'
+                    : selectedDayPct > 85
+                    ? 'bg-warning/15 text-warning'
+                    : 'bg-accent/15 text-accent'
+                }`}
+              >
+                {selectedDayPct}%
+              </span>
+            </div>
+
+            <div className="text-xs text-muted flex items-center justify-between">
+              <span>Занято: <strong className="text-ink">{hrs(loads[selected - 1])}</strong></span>
+              <span>Фонд: {hrs(source.capacity)}</span>
+            </div>
+
+            {selectedDayPct > 85 && (
+              <div className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs text-warning space-y-1.5">
+                <strong>
+                  {selectedDayPct > 100 ? 'Перегрузка смены!' : 'Пиковая загрузка смены'} ({selectedDayPct}%)
+                </strong>
+                <p className="text-ink-soft">
+                  Откройте вкладку «Нагрузка и ресурсы», чтобы перенести работу или скорректировать норму в Excel в 1 клик.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setWsTab('resources')}
+                  className="font-semibold text-accent hover:underline"
+                >
+                  Открыть рекомендации →
+                </button>
+              </div>
+            )}
+
+            <div className="max-h-[460px] overflow-y-auto space-y-2.5 pr-1 scroll-boundary">
+              {!plan.revision &&
+                day.jobs.map((j, i) => (
+                  <div className="rounded-xl border border-line/60 bg-canvas-soft/60 p-3 text-xs" key={i}>
+                    <div className="font-semibold text-accent">
+                      {j.period} · {hrs(j.minutes)} · {tasks.get(j.row)?.kind}
+                    </div>
+                    <div className="mt-1 text-sm font-medium text-ink">{tasks.get(j.row)?.title}</div>
+                  </div>
+                ))}
+
+              {filteredDayJobs.map(j => (
+                <details key={`${plan.revision}:${j.id}`} className="rounded-xl border border-line/60 bg-canvas-soft/60 p-3 text-xs">
+                  <summary className="cursor-pointer list-none space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-accent tabular-nums">
+                        {j.start.slice(11)}–{j.end.slice(11)}
+                      </span>
+                      <span className="text-muted tabular-nums">
+                        {j.kind} · {hrs(j.duration)}
+                      </span>
+                    </div>
+                    <div className="text-[13px] font-medium text-ink">{j.title}</div>
+                    {j.order && <div className="font-mono text-[11px] text-accent">Наряд {j.order}</div>}
+                  </summary>
+                  <div className="mt-2.5 space-y-2 border-t border-line/50 pt-2 text-xs">
+                    <p className="text-muted">
+                      {j.period} · окно {j.window.join('–')} · норма {hrs(j.minutes)} · стр. {j.row}
+                    </p>
+                    <ul className="list-inside list-disc space-y-0.5 text-ink-soft">
+                      {tasks
+                        .get(j.row)
+                        ?.parts.filter(p => !j.points || j.points.includes(p.row))
+                        .map(p => (
+                          <li key={p.row}>
+                            {p.row}. {p.title}
+                          </li>
+                        ))}
+                    </ul>
+                    {draft && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy || !!editor || !!confirm}
+                          onClick={() => edit({ job: j, day: j.day, time: clock(j.offset) })}
+                        >
+                          Перенести
+                        </Button>
+                        {j.locked && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy || !!editor || !!confirm}
+                            onClick={() => void save('unlock', { job_id: j.id })}
+                          >
+                            Снять закрепление
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </details>
+              ))}
+            </div>
+
+            {editor && draft && (
+              <div className="space-y-3 rounded-xl border border-accent bg-canvas-soft p-3" role="group" aria-label="Перенос работы">
+                <p className="text-xs font-semibold text-ink">{editor.job.title}</p>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <label className="space-y-1">
+                    <span className="text-muted">Смена</span>
+                    <select
+                      autoFocus
+                      className={`${field} w-full`}
+                      value={editor.day}
+                      onChange={e => edit({ ...editor, day: Number(e.target.value) })}
+                    >
+                      {source.days.map(
+                        (d, i) =>
+                          i + 1 >= editor.job.window[0] &&
+                          i + 1 <= editor.job.window[1] && (
+                            <option key={i} value={i + 1}>
+                              {i + 1} · {employee(d.worker)}
+                            </option>
+                          ),
+                      )}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-muted">Начало</span>
+                    <input
+                      className={`${field} w-full`}
+                      type="time"
+                      value={editor.time}
+                      onChange={e => edit({ ...editor, time: e.target.value })}
+                    />
+                  </label>
+                </div>
+                {error}
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    disabled={busy || !editor.time}
+                    onClick={() => void save('move', { job_id: editor.job.id, day: editor.day, time: editor.time })}
+                  >
+                    Сохранить
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => {
+                      edit(null);
+                      fail('');
+                    }}
+                  >
+                    Отмена
+                  </Button>
+                </div>
+              </div>
+            )}
+          </aside>
+        </div>
+      )}
+
+      {/* TAB 2: RESOURCES, LOAD CHART & RECOMMENDATIONS ("Хватит ли сотрудников?") */}
+      {wsTab === 'resources' && (
+        <div className="space-y-5">
+          {!historical && !plan.replaced && !plan.stopped && (
+            <PlanRecommendations
+              source={source}
+              loads={loads}
+              jobs={plan.jobs}
+              revision={plan.revision}
+              draft={draft}
+              canRevise={!readOnly && (plan.state === 'approved' || plan.state === 'released')}
+              canConfigure={canConfigure}
+              assigned={plan.action === 'assign'}
+              busy={busy}
+              onSelectDay={d => {
+                select(d);
+                setWsTab('matrix');
+              }}
+              onApplyMove={(jobId, targetDay, time) => void save('rebalance_move', { job_id: jobId, day: targetDay, time })}
+              onOpenExcelRow={openExcelRow}
+              onOpenExcelAutoFix={openExcelAutoFix}
+              onStartRevise={() => ask('revise')}
+              onApplyConfigure={({ shift_hours, to_share }) =>
+                void save('configure', {
+                  scenario_year: Number(scenarioYear),
+                  shift_hours,
+                  to_share,
+                })
+              }
+            />
+          )}
+
+          {!!plan.revision && (
+            <PlanLoadChart
+              days={source.days}
+              loads={loads}
+              jobs={plan.jobs}
+              capacity={source.capacity}
+              selectedDay={selected}
+              onSelectDay={d => {
+                select(d);
+                setWsTab('matrix');
+              }}
+            />
+          )}
+
+          <div className={`${panel} space-y-3`}>
+            <h4 className="text-base font-semibold text-ink">Распределение нагрузки по сотрудникам</h4>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {[1, 2, 3].map(n => {
+                const shifts = source.days.map((d, i) => (d.worker === n ? i : -1)).filter(i => i >= 0);
+                const workerHours = shifts.reduce((a, i) => a + loads[i], 0) / 60;
+                return (
+                  <div key={n} className="rounded-xl border border-line/60 bg-canvas-soft/60 p-4">
+                    <div className="text-sm font-semibold text-ink">{employee(n)}</div>
+                    <div className="mt-1 text-2xl font-bold text-accent tabular-nums">{num(workerHours)} ч</div>
+                    <div className="mt-0.5 text-xs text-muted">{shifts.length} суточных смен в месяце</div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: WORKS LIST */}
+      {wsTab === 'works' && <div>{works}</div>}
+
+      {/* TAB 4: VERSION HISTORY */}
+      {wsTab === 'history' && (
+        <div className={`${panel} space-y-3`}>
+          <h4 className="text-base font-semibold text-ink">История версий плана</h4>
+          {!plan.history.length ? (
+            <p className="text-sm text-muted">План ещё не рассчитывался. Нажмите «Сформировать план ТО».</p>
+          ) : (
+            <ul className="divide-y divide-line/60">
+              {plan.history.map(h => (
+                <li key={h.revision} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+                  <div>
+                    <span className="font-mono font-semibold text-accent">v{h.revision}</span>
+                    <span className="ml-2 text-ink">{actions[h.action]}</span>
+                    {h.revision === plan.revision && (
+                      <span className="ml-2 rounded-full bg-accent/15 px-2 py-0.5 text-xs text-accent">Текущая</span>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="ghost" onClick={() => version(h.revision)}>
+                      Открыть
+                    </Button>
+                    <a className={buttonClassName('secondary')} href={`${path}/export.xlsx?revision=${h.revision}`}>
+                      Excel
+                    </a>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: BASIS & SCENARIO */}
+      {wsTab === 'basis' && (
+        <div className={`${panel} space-y-4`}>
+          <h4 className="text-base font-semibold text-ink">Параметры сценария и основание расчёта</h4>
+          {canConfigure && (
+            <div className="flex flex-wrap items-end gap-3 rounded-xl border border-line/70 bg-canvas-soft/60 p-4">
+              <label className="text-xs text-ink-soft">
+                Год расчёта
+                <input
+                  className={`${field} mt-1 block w-28`}
+                  type="number"
+                  min={2024}
+                  max={2100}
+                  disabled={busy}
+                  value={scenarioYear}
+                  onChange={e => setScenarioYear(e.target.value)}
+                />
+              </label>
+              <label className="text-xs text-ink-soft">
+                Фонд смены, ч
+                <input
+                  className={`${field} mt-1 block w-28`}
+                  type="number"
+                  min={1}
+                  max={24}
+                  step={0.5}
+                  disabled={busy}
+                  value={shiftHours}
+                  onChange={e => setShiftHours(e.target.value)}
+                />
+              </label>
+              <label className="text-xs text-ink-soft">
+                Доля ТО, %
+                <input
+                  className={`${field} mt-1 block w-28`}
+                  type="number"
+                  min={10}
+                  max={100}
+                  step={1}
+                  disabled={busy}
+                  value={toSharePct}
+                  onChange={e => setToSharePct(e.target.value)}
+                />
+              </label>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void save('configure', {
+                    scenario_year: Number(scenarioYear),
+                    shift_hours: Number(shiftHours),
+                    to_share: Math.min(1, Math.max(0.05, Number(toSharePct) / 100)),
+                  })
+                }
+              >
+                Применить и пересчитать
+              </Button>
+            </div>
+          )}
+          <div className="space-y-2 text-sm text-ink-soft">
+            <p>{[source.source, source.parameters, source.roster].filter(Boolean).join(' · ')}</p>
+            <p className="break-all font-mono text-xs text-muted">SHA-256: {source.sha256}</p>
+            {source.review.map(r => (
+              <p key={r} className="text-xs text-muted">
+                • {r}
+              </p>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
 }

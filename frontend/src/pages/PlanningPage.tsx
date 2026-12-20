@@ -11,7 +11,7 @@ import {SavedTrainingPlans} from '@/features/planning/SavedTrainingPlans';
 import { LoadingState } from '@/shared/ui/States';
 import { workbooks } from '@/shared/api/workbooks';
 import { useMediaQuery } from '@/shared/lib/useMediaQuery';
-import { Button } from '@/shared/ui/Button';
+import { Button, buttonClassName } from '@/shared/ui/Button';
 const PlanningWorkspaceEntry=lazy(()=>import('@/features/planning/PlanningWorkspaceEntry'));
 const DocumentAnalysis=lazy(()=>import('@/features/planning/DocumentAnalysis'));
 const WorkspaceSourceAttachment=lazy(()=>import('@/features/planning/WorkspaceSourceAttachment'));
@@ -98,8 +98,18 @@ export function PlanningPage() {
   if(uploadPage&&!mayEditWorkbooks)return <Navigate to="/planning" replace/>;
   if(!DEMO_MODE&&mayEditWorkbooks&&mayEditPlan&&!uploadPage&&!bookId&&!workspaceId&&
      (activeMode==='documents'||(activeMode==='workbooks'&&!mode))){
-    return <div className="space-y-4" key={scope}>
-      <PageHeader title="Планирование"/>
+    return <div className="space-y-5" key={scope}>
+      {activeMode!=='documents'&&(
+        <PageHeader
+          title="Планирование ТО"
+          description="Сменный график, нагрузка по дням, интерактивный исходник Excel и выпуск нарядов"
+          actions={
+            <Link to="/planning?mode=documents" className={buttonClassName('secondary')}>
+              Библиотека документов →
+            </Link>
+          }
+        />
+      )}
       <Suspense fallback={<LoadingState/>}>
         {activeMode==='documents'?<DocumentAnalysis timezone={profile?.timezone} school/>:<SavedTrainingPlans resume/>}
       </Suspense>

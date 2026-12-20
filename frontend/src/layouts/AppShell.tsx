@@ -23,6 +23,7 @@ import { Sidebar } from "./Sidebar";
 import { activeNavigationItem, isFocusedPhoneRoute, MORE_PATH, workspaceNavigation } from "./navigation";
 import { MobileBottomNavigation } from "./MobileBottomNavigation";
 import { WorkspaceMore } from "./WorkspaceMore";
+import { WorkspaceSite } from "./WorkspaceSite";
 import "./operations.css";
 import { ContentTheme } from "@/shared/ui/ContentTheme";
 import { preloadPage } from "@/app/pageModules";
@@ -50,6 +51,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
   useScrollBoundary(topbarRef);
   usePageEntry(contentRef, location.key, isAuthEntryNavigation(location.state, navigationType));
   const [menuOpen, setMenuOpen] = useWorkspaceState("sidebar.mobile-open", false, isBoolean);
+  const [sidebarCollapsed, setSidebarCollapsed] = useWorkspaceState("sidebar.desktop-collapsed", false, isBoolean);
   const previousPath = useRef(location.pathname);
   const [isMobile, setIsMobile] = useState(() => window.matchMedia?.("(max-width: 1099px)")?.matches ?? false);
   const [isPhone, setIsPhone] = useState(() => window.matchMedia?.(PHONE_MEDIA)?.matches ?? false);
@@ -102,6 +104,37 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
   const showBottom = tabsPossible && !focused;
   const warm = (path: string) => warmWorkspacePath(cache,path,profile.timezone,profile.role);
   const initials = profile.name.trim().split(/\s+/).slice(0,2).map(part => [...part][0]).join("").toLocaleUpperCase("ru-RU");
+  const todayLabel = new Intl.DateTimeFormat("ru-RU", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: profile.timezone || "Asia/Yekaterinburg",
+  }).format(new Date());
+  const formattedToday = todayLabel.charAt(0).toUpperCase() + todayLabel.slice(1);
+  const desktopSidebar = !isMobile && !field;
+  const sectionForPath = (to: string): string | null => {
+    const clean = to.split("?")[0];
+    if (clean === "/procurement") return "procurement";
+    if (clean === "/statistics") return "statistics";
+    if (clean === "/calendar") return "calendar";
+    if (clean === "/planning") return "planning";
+    if (clean === "/tasks") return "tasks";
+    if (clean === "/quality") return "quality";
+    if (clean === "/equipment") return "equipment";
+    if (clean === "/settings/equipment") return "service_settings";
+    if (clean === "/settings/workforce") return "workforce_settings";
+    if (clean === "/reports") return "reports";
+    if (clean === "/comparisons") return "comparisons";
+    if (clean.startsWith("/executor")) return "executor";
+    return null;
+  };
+  const allowNav = (to: string) => {
+    const sec = sectionForPath(to);
+    return !sec || canOpenSection(profile.role, sec);
+  };
+  const visiblePrimary = primary.filter(item => allowNav(item.to));
+  const secondaryNav = more.filter(item => item.to !== "/profile" && allowNav(item.to));
   const handleRoleChange = (role: Role) => {
     switchRole(role);
     navigate(homePathForRole(role));
@@ -110,7 +143,11 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
 
 
   return (
-    <div className="ops-shell e3-shell min-h-screen text-ink" data-field={field || undefined} data-bottom-navigation={showBottom || undefined}>
+    <div
+      className={`ops-shell e3-shell min-h-screen text-ink ${desktopSidebar ? "st-shell-desktop" : ""} ${desktopSidebar && sidebarCollapsed ? "st-shell-collapsed" : ""}`}
+      data-field={field || undefined}
+      data-bottom-navigation={showBottom || undefined}
+    >
       <a
         href={executor ? "#executor-content" : "#main-content"}
         className="sr-only z-[60] rounded-lg bg-ink px-4 py-2 text-sm font-semibold text-canvas focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
@@ -126,30 +163,144 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
         onClose={() => setMenuOpen(false)}
       />}
 
-      <div className="ops-stage" inert={mobileOpen} aria-hidden={mobileOpen || undefined}>
-        <header ref={topbarRef} className={engineeringHeader ? "e3-topbar scroll-boundary e3-topbar--engineering" : "e3-topbar scroll-boundary"}>
-          <div className="e3-topbar-inner">
-            {field && focused
-              ? <span className="e3-brand"><AccessBrand /></span>
-              : <Link to={home} className="e3-brand" aria-label="FixRate AI" onMouseEnter={()=>warm(home)}><AccessBrand /></Link>}
-            {!isMobile && <nav className="e3-navigation" aria-label="Основная навигация">
-              {primary.map(item => <Link key={item.to} to={item.to} aria-label={item.label} aria-current={activeTab===item?"page":undefined}
-                onClick={event=>{if(pathname===item.to&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey)event.preventDefault();}}
-                onMouseEnter={()=>warm(item.to)} onFocus={()=>warm(item.to)} onPointerDown={()=>warm(item.to)}><span>{item.label}</span></Link>)}
-              <Link to={MORE_PATH} aria-current={pathname===MORE_PATH?"page":undefined} data-current={!activeTab||undefined}>
-                <span>Ещё</span>
-              </Link>
-            </nav>}
+      {desktopSidebar && (
+        <aside className="st-sidebar" aria-label="Навигация по системе">
+          <div className="st-sidebar-head">
+            <Link to={home} className="st-sidebar-brand" aria-label="FixRate AI" onMouseEnter={() => warm(home)}>
+              <AccessBrand />
+            </Link>
+            <button
+              type="button"
+              className="st-collapse-btn"
+              onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+              aria-label={sidebarCollapsed ? "Развернуть меню" : "Свернуть меню"}
+              title={sidebarCollapsed ? "Развернуть меню" : "Свернуть меню"}
+            >
+              <Icon name="chevron" size={14} />
+            </button>
+          </div>
+
+          {!sidebarCollapsed && (
+            <div className="st-site-box">
+              <span className="st-site-label">Текущий объект</span>
+              <WorkspaceSite name={profile.siteName} selected={profile.siteId} />
+            </div>
+          )}
+
+          <nav className="st-nav scroll-boundary" aria-label="Основные разделы">
+            <div className="st-nav-group">
+              {visiblePrimary.map(item => {
+                const isDocumentsItem = item.to === "/planning?mode=documents";
+                const sp = new URLSearchParams(location.search);
+                const isPlanMatrix =
+                  pathname === "/planning" &&
+                  (sp.get("mode") !== "documents" ||
+                    sp.get("tab") === "plan" ||
+                    (!!sp.get("trainingVersion") && sp.get("tab") !== "review" && sp.get("tab") !== "excel"));
+                const isDocumentsRoute = pathname === "/planning" && !isPlanMatrix;
+                const isActive = isDocumentsItem
+                  ? isDocumentsRoute
+                  : item.to === "/planning"
+                  ? isPlanMatrix
+                  : activeTab === item;
+                return (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    title={sidebarCollapsed ? item.label : undefined}
+                    aria-current={isActive ? "page" : undefined}
+                    className={`st-nav-item ${isActive ? "is-active" : ""}`}
+                    onMouseEnter={() => warm(item.to)}
+                    onFocus={() => warm(item.to)}
+                    onPointerDown={() => warm(item.to)}
+                  >
+                    <span className="st-nav-icon"><Icon name={item.icon} size={18} /></span>
+                    {!sidebarCollapsed && <span className="st-nav-label">{item.label}</span>}
+                  </Link>
+                );
+              })}
+            </div>
+
+            {secondaryNav.length > 0 && (
+              <div className="st-nav-group st-nav-group--secondary">
+                {!sidebarCollapsed && <div className="st-nav-heading">Ресурсы и учёт</div>}
+                {secondaryNav.map(item => {
+                  const isActive = activeNavigationItem([item], pathname) === item;
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      title={sidebarCollapsed ? item.label : undefined}
+                      aria-current={isActive ? "page" : undefined}
+                      className={`st-nav-item ${isActive ? "is-active" : ""}`}
+                      onMouseEnter={() => warm(item.to)}
+                      onFocus={() => warm(item.to)}
+                      onPointerDown={() => warm(item.to)}
+                    >
+                      <span className="st-nav-icon"><Icon name={item.icon} size={18} /></span>
+                      {!sidebarCollapsed && <span className="st-nav-label">{item.label}</span>}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </nav>
+
+          <div className="st-sidebar-foot">
+            <NavLink
+              to="/profile"
+              className="st-user-card"
+              title={sidebarCollapsed ? `${profile.name} · ${ROLE_LABELS[profile.role]}` : undefined}
+              onMouseEnter={warmProfile}
+              onFocus={warmProfile}
+              onPointerDown={warmProfile}
+            >
+              <span className="st-user-avatar" aria-hidden="true">{initials}</span>
+              {!sidebarCollapsed && (
+                <span className="st-user-meta">
+                  <strong>{profile.name}</strong>
+                  <small>{ROLE_LABELS[profile.role]}</small>
+                </span>
+              )}
+            </NavLink>
+          </div>
+        </aside>
+      )}
+
+      <div className="ops-stage st-stage" inert={mobileOpen} aria-hidden={mobileOpen || undefined}>
+        <header ref={topbarRef} className={desktopSidebar ? "st-topbar scroll-boundary" : (engineeringHeader ? "e3-topbar scroll-boundary e3-topbar--engineering" : "e3-topbar scroll-boundary")}>
+          <div className={desktopSidebar ? "st-topbar-inner" : "e3-topbar-inner"}>
+            {desktopSidebar ? (
+              <div className="st-topbar-context">
+                <span className="st-context-pill">
+                  <span className="st-context-live-dot" aria-hidden="true" />
+                  <span className="st-context-site">{profile.siteName}</span>
+                </span>
+                <span className="st-context-date">{formattedToday}</span>
+              </div>
+            ) : (
+              field && focused
+                ? <span className="e3-brand"><AccessBrand /></span>
+                : <Link to={home} className="e3-brand" aria-label="FixRate AI" onMouseEnter={()=>warm(home)}><AccessBrand /></Link>
+            )}
             <div className="fr-topbar-actions">
-              <NavLink to="/assistant" className="e3-assistant-trigger" aria-label={assistantLabel} onMouseEnter={()=>warm("/assistant")} onFocus={()=>warm("/assistant")}>
-                <Icon name="assistant" size={22}/>
-                <span className="topbar-hint" aria-hidden="true">{assistantLabel}</span>
+              <NavLink
+                to="/assistant"
+                className={desktopSidebar ? "st-ai-pill" : "e3-assistant-trigger"}
+                aria-label={assistantLabel}
+                onMouseEnter={()=>warm("/assistant")}
+                onFocus={()=>warm("/assistant")}
+              >
+                <Icon name="assistant" size={desktopSidebar ? 16 : 22}/>
+                {desktopSidebar ? <span>Диалоги</span> : <span className="topbar-hint" aria-hidden="true">{assistantLabel}</span>}
               </NavLink>
               <MaintenanceInbox/>
-              <NavLink to="/profile" className="e3-profile-trigger" aria-label="Учётная запись" onMouseEnter={warmProfile} onFocus={warmProfile} onPointerDown={warmProfile}>
-                <span className="e3-profile-initials" aria-hidden="true">{initials}</span>
-                <span className="topbar-hint" aria-hidden="true">Учётная запись</span>
-              </NavLink>
+              {!desktopSidebar && (
+                <NavLink to="/profile" className="e3-profile-trigger" aria-label="Учётная запись" onMouseEnter={warmProfile} onFocus={warmProfile} onPointerDown={warmProfile}>
+                  <span className="e3-profile-initials" aria-hidden="true">{initials}</span>
+                  <span className="topbar-hint" aria-hidden="true">Учётная запись</span>
+                </NavLink>
+              )}
               {DEMO_MODE && (
                 <div className="fr-topbar-actions">
                   <span className="fr-demo-badge">DEMO</span>
@@ -184,7 +335,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
         >
           <ContentTheme>{pathname === MORE_PATH
             ? <WorkspaceMore profile={profile} initials={initials} warm={warm} items={more}/>
-            : <>{!(field && pathname === "/calendar") && <SectionNavigation/>}<Outlet /></>}</ContentTheme>
+            : <>{!(field && pathname === "/calendar") && !(desktopSidebar && pathname === "/equipment") && <SectionNavigation/>}<Outlet /></>}</ContentTheme>
         </main>
         {showBottom && <MobileBottomNavigation items={primary} pathname={pathname} warm={warm}/>}
       </div>

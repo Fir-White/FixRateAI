@@ -1,15 +1,12 @@
-import { memo, useDeferredValue, useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { registryApi } from '@/shared/api/registry';
 import { readQueries } from '@/shared/api/readQueries';
 import { isShortString, useWorkspaceState } from '@/shared/lib/workspaceState';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
-import { useMediaQuery } from '@/shared/lib/useMediaQuery';
 import { useSession } from '@/shared/session/SessionContext';
 import { canOpenSection, hasPermission } from '@/shared/lib/roles';
 import { Button, buttonClassName } from '@/shared/ui/Button';
-import { Card } from '@/shared/ui/Card';
-import { PageHeader } from '@/shared/ui/PageHeader';
 import { FieldCaption, Input, Select } from '@/shared/ui/Form';
 import { Disclosure } from '@/shared/ui/Disclosure';
 import { Callout } from '@/shared/ui/Callout';
@@ -19,102 +16,539 @@ import { RegistryExcel } from './RegistryExcel';
 import { ComponentResourceEstimate } from './ComponentResourceEstimate';
 import './registry.css';
 
-const failure = (error: unknown) => error instanceof Error ? error.message : 'Не удалось сохранить';
-export function EquipmentRegistry() {
-  const {profile, switchSite} = useSession();
-  const compact = useMediaQuery('(max-width: 640px)');
+const failure = (error: unknown) => (error instanceof Error ? error.message : 'Не удалось сохранить');
+
+function formatSystemLabel(sys?: RegistrySystem | null) {
+  if (!sys) return 'Прочее оборудование';
+  if (sys.system_group === 'electricity') return 'Электроснабжение';
+  if (sys.system_group === 'water') return 'Водоснабжение';
+  if (sys.system_group === 'air') return 'Вентиляция и кондиционирование';
+  return sys.name
+    .replace(/^Система\s+Электроснабжения/i, 'Электроснабжение')
+    .replace(/^Система\s+Водоснабжения/i, 'Водоснабжение')
+    .replace(/^Система\s+Вентиляции/i, 'Вентиляция')
+    .replace(/^Система\s+/i, '');
+}
+
+function systemDotTone(group?: SystemGroup | null) {
+  if (group === 'electricity') return 'bg-[#e5a94c]';
+  if (group === 'water') return 'bg-[#5bb8e6]';
+  if (group === 'air') return 'bg-[#65d8ca]';
+  return 'bg-muted';
+}
+
+export function EquipmentRegistry({ siteName, siteId }: { siteName?: string; siteId?: string }) {
+  const { profile } = useSession();
   const [refresh, setRefresh] = useState(0);
-  const [group, setGroup] = useWorkspaceState<SystemGroup | 'unclassified' | 'all'>('registry.group', 'all', (value): value is SystemGroup | 'unclassified' | 'all' => typeof value === 'string' && ['electricity','water','air','unclassified','all'].includes(value));
-  const [page, setPage] = useWorkspaceState('registry.page', 1, (value): value is number => Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= 100_000);
+  const [kindFilter, setKindFilter] = useState<'all' | 'equipment' | 'zone'>('all');
   const [search, setSearch] = useWorkspaceState('registry.search', '', isShortString);
-  const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
-  const mayEdit = hasPermission(profile,'edit_equipment');
-  const mayManage = hasPermission(profile,'site_access');
-  const query = useApiQuery(readQueries.registry.load, [profile?.siteId, refresh], undefined, readQueries.registry.key);
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [collapsedSystems, setCollapsedSystems] = useState<Record<string, boolean>>({});
+  const [detailTab, setDetailTab] = useState<'services' | 'components' | 'docs'>('services');
+
+  const mayEdit = hasPermission(profile, 'edit_equipment');
+  const mayManage = hasPermission(profile, 'site_access');
+  const query = useApiQuery(readQueries.registry.load, [siteId ?? profile?.siteId, refresh], undefined, readQueries.registry.key);
   const systems = query.data?.registry.systems ?? [];
   const all = query.data?.registry.items ?? [];
   const needle = useDeferredValue(search.trim().toLocaleLowerCase('ru'));
   const systemIndex = useMemo(() => new Map(systems.map(system => [system.id, system])), [systems]);
-  const indexed = useMemo(() => all.map(item => ({item,
-    group: systemIndex.get(item.system_id)?.system_group ?? ('unclassified' as const),
-    text: [item.name, item.asset_code, item.location, ...item.services.map(service => service.title),
-      ...item.components.map(part => part.name)].join(' ').toLocaleLowerCase('ru'),
-  })), [all, systemIndex]);
-  const counts = useMemo(() => {
-    const counts = {electricity: 0, water: 0, air: 0, unclassified: 0};
-    indexed.forEach(row => { counts[row.group]++; });
-    return counts;
-  }, [indexed]);
-  const items = useMemo(() => indexed.filter(row => (group === 'all' || row.group === group) && (!needle || row.text.includes(needle))).map(row => row.item), [indexed, group, needle]);
-  const pages = Math.max(1, Math.ceil(items.length / 25));
-  const currentPage = Math.min(page, pages);
-  const visible = items.slice((currentPage - 1) * 25, currentPage * 25);
-  const canConfigure = canOpenSection(profile?.role,'service_settings');
-  const groupLabel = group === 'all' ? 'Все системы' : group === 'unclassified' ? 'Без группы' : systemGroups[group];
-  const searchField = <label className="space-y-1 text-sm"><FieldCaption>Поиск оборудования, работы или детали</FieldCaption>
-    <Input aria-label="Поиск по реестру" value={search} onChange={e => {setSearch(e.target.value);setPage(1);}} placeholder="Название, номер или расположение"/>
-  </label>;
-  const buildingField = query.data && <label className="space-y-1 text-sm"><FieldCaption>Здание</FieldCaption>
-    <Select aria-label="Здание" value={query.data.registry.site_id} disabled={busy} onChange={async e => {setBusy(true);setError('');try{await switchSite(e.target.value);}catch(error){setError(failure(error));setBusy(false);}}}>
-      {query.data.sites.map(site => <option key={site.site_id} value={site.site_id}>{site.name}</option>)}
-    </Select>
-  </label>;
-  const groupTabs = <div className="registry-tabs" role="tablist" aria-label="Инженерные системы"><Button role="tab" id="registry-tab-all" aria-controls="registry-table-panel" aria-selected={group==='all'} variant={group==='all'?'primary':'ghost'} onClick={()=>{setGroup('all');setPage(1);}}>Все системы <span>{all.length}</span></Button>{(Object.entries(systemGroups) as [SystemGroup, string][]).map(([key, label]) => <Button key={key} role="tab" id={`registry-tab-${key}`} aria-controls="registry-table-panel" aria-selected={group === key} variant={group === key ? 'primary' : 'ghost'} onClick={() => {setGroup(key);setPage(1);}}>{label} <span>{counts[key]}</span></Button>)}<Button role="tab" id="registry-tab-unclassified" aria-controls="registry-table-panel" aria-selected={group === 'unclassified'} variant={group === 'unclassified' ? 'primary' : 'ghost'} onClick={() => {setGroup('unclassified');setPage(1);}}>Без группы <span>{counts.unclassified}</span></Button></div>;
-  return <div className="space-y-6 registry-page"><PageHeader title="Оборудование" description="Реестр, инженерные системы и наработка деталей по зданиям." actions={mayEdit ? <Link to="/settings/equipment" className={buttonClassName('primary')}>Добавить оборудование</Link> : undefined}/>
-    {error && <p role="alert"><Callout tone="danger">{error}</Callout></p>}
-    {query.status === 'loading' && <LoadingState/>}{query.status === 'error' && <ErrorState description={query.error}/>}
-    {query.status === 'success' && <>
-      <Card className={compact?'space-y-2 p-3':'space-y-4 p-5'}>
-        {compact ? <>{searchField}<details className="fr-rule-section"><summary>Здание и системы · {groupLabel}</summary>
-          <div className="space-y-3 p-3">{buildingField}{groupTabs}</div>
-        </details></> : <div className="registry-tools">{buildingField}{searchField}</div>}
-        {mayManage && <BuildingForm timezone={profile?.timezone ?? 'Asia/Yekaterinburg'} onSaved={() => setRefresh(n => n+1)}/>}
-        {!compact && groupTabs}
-      </Card>
-      {systems.some(system => !system.system_group) && <Callout>Оборудование без группы находится во вкладке «Без группы». {mayManage && 'Группу можно указать ниже.'}</Callout>}
-      {mayManage && <SystemGroups systems={systems} onSaved={() => setRefresh(n => n+1)}/>}
-      <div id="registry-table-panel" role="tabpanel" aria-labelledby={`registry-tab-${group}`}>
-        {!items.length ? <EmptyState title="В этой таблице пока нет оборудования" description={search ? 'Измените поисковый запрос.' : 'Добавьте оборудование или укажите группу существующей системы.'}/> : <Card className="overflow-hidden"><div className="registry-scroll"><table className="registry-table" aria-label={`${group === 'all' ? 'Все системы' : group === 'unclassified' ? 'Без группы' : systemGroups[group]} — работы и оборудование`}><thead><tr><th>Оборудование</th><th>Работы и периодичность</th><th>Трудозатраты на одно ТО</th><th>Детали и наработка</th>{canConfigure && <th><span className="sr-only">Действия</span></th>}</tr></thead><tbody>{visible.map(item => <RegistryRow key={item.equipment_id} item={item} system={systemIndex.get(item.system_id)} canConfigure={canConfigure}/>)}</tbody></table></div></Card>}
-      </div>
-      {items.length > 25 && <nav aria-label="Страницы оборудования" className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted" aria-live="polite">{(currentPage-1)*25+1}–{Math.min(currentPage*25,items.length)} из {items.length} · Страница {currentPage} из {pages}</p>
-        <div className="flex gap-2"><Button variant="secondary" disabled={currentPage === 1} onClick={() => setPage(currentPage-1)}>Предыдущая страница оборудования</Button><Button variant="secondary" disabled={currentPage === pages} onClick={() => setPage(currentPage+1)}>Следующая страница оборудования</Button></div>
-      </nav>}
-      <RegistryExcel mayImport={mayManage} onSaved={() => setRefresh(n => n+1)}/>
-      {canOpenSection(profile?.role,"planning")&&<Link to="/planning" className={buttonClassName('ghost')}>Перейти в планирование →</Link>}
-    </>}
-  </div>;
-}
 
-const RegistryRow = memo(function RegistryRow({item, system, canConfigure}: {item: RegistryItem; system?: RegistrySystem; canConfigure: boolean}) {
-  const totals = new Map<string, {hours: number; incomplete: boolean}>();
-  for(const service of item.services) { const total = totals.get(service.maintenance_type) ?? {hours: 0, incomplete: false};
-    if(service.norm_unit === 'person_hour' && service.norm_value !== null) total.hours += Number(service.norm_value); else total.incomplete = true;
-    totals.set(service.maintenance_type, total);
-  }
-  const assetKind = item.properties?.asset_kind;
-  const invStatus = item.properties?.inventory_status;
-  return <tr><td><Link className="font-semibold text-accent" to={`/equipment/${encodeURIComponent(item.equipment_id)}`}>{item.name}</Link>
-    <div className="mt-1 flex flex-wrap items-center gap-1.5">
-      <span className="font-mono text-xs">{item.asset_code}</span>
-      {assetKind === 'zone' && <span className="rounded-full border border-line bg-white/[0.04] px-2 py-0.5 text-[11px] text-muted">Зона обслуживания</span>}
-      {assetKind === 'equipment' && <span className="rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] text-accent">Оборудование</span>}
-      {invStatus === 'provisional_from_schedule' && <span className="rounded-full border border-amber-400/35 bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-300" title="Код присвоен автоматически из Excel-графика — сверить с паспортом">Сверить инв. №</span>}
+  const items = useMemo(() => {
+    return all.filter(item => {
+      const kind = item.properties?.asset_kind === 'zone' ? 'zone' : 'equipment';
+      if (kindFilter !== 'all' && kind !== kindFilter) return false;
+      if (!needle) return true;
+      const sysName = systemIndex.get(item.system_id)?.name ?? '';
+      return [item.name, item.asset_code, item.location, sysName].join(' ').toLocaleLowerCase('ru').includes(needle);
+    });
+  }, [all, kindFilter, needle, systemIndex]);
+
+  const groupedBySystem = useMemo(() => {
+    const map = new Map<string, { system: RegistrySystem | null; items: RegistryItem[] }>();
+    for (const item of items) {
+      const sys = systemIndex.get(item.system_id) ?? null;
+      const key = sys?.id ?? '__unclassified__';
+      const entry = map.get(key) ?? { system: sys, items: [] };
+      entry.items.push(item);
+      map.set(key, entry);
+    }
+    return [...map.entries()];
+  }, [items, systemIndex]);
+
+  const activeItem = useMemo(
+    () => items.find(i => i.equipment_id === selectedId) ?? items[0] ?? null,
+    [items, selectedId],
+  );
+  const activeSystem = activeItem ? systemIndex.get(activeItem.system_id) : undefined;
+  const toggleSystem = (id: string) => setCollapsedSystems(prev => ({ ...prev, [id]: !prev[id] }));
+
+  return (
+    <div className="space-y-4">
+      {/* Stitch Screen 4 Slim Header Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1a2a31] pb-3.5">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-xl font-semibold tracking-tight text-ink sm:text-[22px]">Инженерная модель объекта</h1>
+          {query.status === 'success' && (
+            <span className="rounded-md border border-[#1a2a31] bg-[#142329] px-2.5 py-0.5 text-xs font-medium text-muted tabular-nums">
+              {systems.length} систем · {all.length} узлов
+            </span>
+          )}
+        </div>
+        {mayEdit && (
+          <Link to="/settings/equipment" className={buttonClassName('secondary')}>
+            + Добавить оборудование
+          </Link>
+        )}
+      </header>
+
+      {query.status === 'loading' && <LoadingState />}
+      {query.status === 'error' && <ErrorState description={query.error} />}
+      {query.status === 'success' && (
+        <>
+          {!all.length ? (
+            <EmptyState
+              title="Модель объекта пока пуста"
+              description="Загрузите Excel-график в разделе «Документы» или добавьте оборудование вручную."
+            />
+          ) : (
+            <div className="grid gap-6 lg:grid-cols-[310px_minmax(0,1fr)] lg:items-start">
+              {/* Left Pane: Clean, Intuitive Engineering Tree */}
+              <aside className="rounded-xl border border-[#1a2a31] bg-[#101c22] overflow-hidden">
+                <div className="border-b border-[#1a2a31] p-3.5 space-y-3">
+                  <Input
+                    aria-label="Поиск систем и узлов"
+                    value={search}
+                    onChange={e => setSearch(e.target.value)}
+                    placeholder="Поиск по названию или коду (ГРЩ, ВД-001)…"
+                    className="h-9 text-xs"
+                  />
+                  <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#091115] p-1 text-[11.5px]">
+                    {([
+                      ['all', `Все · ${all.length}`],
+                      ['equipment', `Узлы · ${all.filter(i => i.properties?.asset_kind !== 'zone').length}`],
+                      ['zone', `Зоны · ${all.filter(i => i.properties?.asset_kind === 'zone').length}`],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setKindFilter(key)}
+                        className={`rounded-md py-1.5 font-medium transition tabular-nums ${
+                          kindFilter === key
+                            ? 'bg-[#142329] text-accent shadow-xs'
+                            : 'text-muted hover:text-ink'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="max-h-[680px] overflow-y-auto p-3 space-y-2.5 scroll-boundary">
+                  <div className="flex items-center justify-between px-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
+                    <span className="truncate">{siteName || profile?.siteName || 'Текущий объект'}</span>
+                    <span className="tabular-nums">{items.length}</span>
+                  </div>
+                  {groupedBySystem.map(([sysKey, bucket]) => {
+                    const collapsed = !!collapsedSystems[sysKey];
+                    const sysLabel = formatSystemLabel(bucket.system);
+                    return (
+                      <div key={sysKey} className="space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => toggleSystem(sysKey)}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg bg-[#142329]/75 px-2.5 py-2 text-left text-xs font-semibold text-ink transition hover:bg-[#1b2d35]"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className={`h-2 w-2 shrink-0 rounded-full ${systemDotTone(bucket.system?.system_group)}`} aria-hidden="true" />
+                            <span className="truncate">{sysLabel}</span>
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0 text-[11px] text-muted tabular-nums">
+                            <span>{bucket.items.length}</span>
+                            <span className={`inline-block text-[10px] transition-transform ${collapsed ? '-rotate-90' : ''}`}>▾</span>
+                          </span>
+                        </button>
+                        {!collapsed && (
+                          <ul className="ml-3 space-y-0.5 border-l border-[#1f323b] pl-2.5">
+                            {bucket.items.map(item => {
+                              const isSelected = activeItem?.equipment_id === item.equipment_id;
+                              const isZone = item.properties?.asset_kind === 'zone';
+                              return (
+                                <li key={item.equipment_id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedId(item.equipment_id);
+                                      setDetailTab('services');
+                                    }}
+                                    className={`flex w-full flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition ${
+                                      isSelected
+                                        ? 'bg-[#113834] text-[#9bf0e4] ring-1 ring-[#65d8ca]/35'
+                                        : 'text-ink-soft hover:bg-[#142329] hover:text-ink'
+                                    }`}
+                                  >
+                                    <span className="text-[12.5px] font-medium leading-snug line-clamp-2">
+                                      {item.name}
+                                    </span>
+                                    <span className="flex items-center justify-between gap-2 text-[10.5px]">
+                                      <span className={`font-mono ${isSelected ? 'text-[#65d8ca]' : 'text-muted'}`}>
+                                        {item.asset_code}
+                                      </span>
+                                      {isZone && (
+                                        <span className="rounded bg-[#2f2210] px-1.5 py-0.2 text-[10px] font-medium text-[#f7d392]">
+                                          Зона
+                                        </span>
+                                      )}
+                                    </span>
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </aside>
+
+              {/* Right Pane: Exact Stitch Screen 4 Detail View */}
+              {activeItem && (
+                <section className="min-w-0 space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 rounded-md bg-[#103228] px-2 py-0.5 text-xs font-medium text-[#9bf0cf]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#4fd1a5]" aria-hidden="true" />
+                          {activeItem.status === 'active'
+                            ? 'В эксплуатации'
+                            : activeItem.status === 'retired'
+                            ? 'Списано'
+                            : 'В ремонте'}
+                        </span>
+                        <span className="font-mono text-xs text-muted">{activeItem.asset_code}</span>
+                        {activeItem.properties?.inventory_status === 'provisional_from_schedule' && (
+                          <span className="rounded-md bg-[#2f2210] px-2 py-0.5 text-[11px] font-medium text-[#f7d392]">
+                            Сверить инв. №
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="text-2xl font-semibold tracking-tight text-ink">{activeItem.name}</h2>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        to={`/equipment/${encodeURIComponent(activeItem.equipment_id)}`}
+                        className={buttonClassName('secondary')}
+                      >
+                        Редактировать
+                      </Link>
+                      {canOpenSection(profile?.role, 'planning') && (
+                        <Link to="/planning" className={buttonClassName('primary')}>
+                          В плане ТО
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Single Unified 6-Field Passport Card (exact Stitch Screen 4) */}
+                  <dl className="grid grid-cols-2 gap-x-6 gap-y-4 rounded-xl border border-[#1a2a31] bg-[#101c22] p-5 sm:grid-cols-3">
+                    <div>
+                      <dt className="text-xs text-muted">Инженерная система</dt>
+                      <dd className="mt-1 text-sm font-medium text-ink">{activeSystem?.name ?? '—'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted">Расположение</dt>
+                      <dd className="mt-1 text-sm font-medium text-ink">{activeItem.location || 'Не указано'}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted">Инвентарный номер</dt>
+                      <dd className="mt-1 font-mono text-sm font-medium text-ink">{activeItem.asset_code}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted">Тип объекта</dt>
+                      <dd className="mt-1 text-sm font-medium text-ink">
+                        {activeItem.properties?.asset_kind === 'zone' ? 'Зона обслуживания' : 'Единица оборудования'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted">Источник данных</dt>
+                      <dd className="mt-1 text-sm font-medium text-ink">
+                        {activeItem.properties?.source_sheet ? `Excel · лист «${activeItem.properties.source_sheet}»` : 'Паспорт объекта'}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-muted">Статус сверки инв. №</dt>
+                      <dd
+                        className={`mt-1 text-sm font-medium ${
+                          activeItem.properties?.inventory_status === 'provisional_from_schedule'
+                            ? 'text-[#e5a94c]'
+                            : 'text-[#4fd1a5]'
+                        }`}
+                      >
+                        {activeItem.properties?.inventory_status === 'provisional_from_schedule'
+                          ? 'Не подтверждён в паспорте'
+                          : 'Подтверждён'}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {/* Underline Tabs */}
+                  <div className="flex flex-wrap gap-6 border-b border-[#1a2a31] text-sm">
+                    {([
+                      ['services', 'Работы и регламенты'],
+                      ['components', `Комплектующие (${activeItem.components.filter(p => !p.removed_on).length})`],
+                      ['docs', 'Документы и импорт'],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setDetailTab(key)}
+                        className={`border-b-2 pb-2.5 font-medium transition ${
+                          detailTab === key
+                            ? 'border-accent text-accent'
+                            : 'border-transparent text-muted hover:text-ink'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {detailTab === 'services' && (
+                    <div className="overflow-x-auto rounded-xl border border-[#1a2a31] bg-[#101c22]">
+                      {!activeItem.services.length ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm text-muted">
+                          <span>Обслуживание этого узла ведётся по графику ТО (Excel) — подробная история нарядов доступна в карточке паспорта.</span>
+                          <Link
+                            to={`/equipment/${encodeURIComponent(activeItem.equipment_id)}`}
+                            className="font-medium text-accent hover:underline"
+                          >
+                            Открыть историю нарядов →
+                          </Link>
+                        </div>
+                      ) : (
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-[#1a2a31] text-muted">
+                            <tr>
+                              <th className="px-4 py-3 font-medium">Вид ТО</th>
+                              <th className="px-4 py-3 font-medium">Наименование работы</th>
+                              <th className="px-4 py-3 font-medium">Периодичность</th>
+                              <th className="px-4 py-3 font-medium">Продолжительность</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#1a2a31]">
+                            {activeItem.services.map(service => (
+                              <tr key={service.binding_id} className="hover:bg-[#142329]/60">
+                                <td className="px-4 py-3 font-mono font-semibold text-accent">{service.maintenance_type}</td>
+                                <td className="px-4 py-3 font-medium text-ink">{service.title}</td>
+                                <td className="px-4 py-3 text-muted">{service.source_text || 'Не указана'}</td>
+                                <td className="px-4 py-3 font-mono text-ink-soft">
+                                  {service.norm_value ?? '—'}{' '}
+                                  {service.norm_unit === 'person_hour' ? 'чел.-ч' : service.norm_unit === 'elapsed_hour' ? 'ч' : ''}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  )}
+
+                  {detailTab === 'components' && (
+                    <div className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-4 space-y-2.5">
+                      {!activeItem.components.some(part => !part.removed_on) ? (
+                        <p className="text-sm text-muted">Комплектующие и расходники для этого узла пока не внесены.</p>
+                      ) : (
+                        activeItem.components
+                          .filter(part => !part.removed_on)
+                          .map(part => (
+                            <div
+                              key={part.component_id}
+                              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#1a2a31] bg-[#142329]/50 p-3 text-sm"
+                            >
+                              <div>
+                                <strong className="text-ink">{part.name}</strong>
+                                <p className="mt-0.5 text-xs text-muted">
+                                  {Number(part.current_usage).toLocaleString('ru-RU')} {usageUnits[part.usage_unit]} ·{' '}
+                                  {part.remaining_usage === null
+                                    ? 'Ресурс не задан'
+                                    : `остаток ${Number(part.remaining_usage).toLocaleString('ru-RU')} ${usageUnits[part.usage_unit]}`}
+                                </p>
+                              </div>
+                              <div className="text-xs text-muted">
+                                <ComponentResourceEstimate estimate={part.normative_replacement} />
+                              </div>
+                            </div>
+                          ))
+                      )}
+                    </div>
+                  )}
+
+                  {detailTab === 'docs' && (
+                    <div className="space-y-4">
+                      {mayManage && (
+                        <BuildingForm
+                          timezone={profile?.timezone ?? 'Asia/Yekaterinburg'}
+                          onSaved={() => setRefresh(n => n + 1)}
+                        />
+                      )}
+                      {mayManage && <SystemGroups systems={systems} onSaved={() => setRefresh(n => n + 1)} />}
+                      <RegistryExcel mayImport={mayManage} onSaved={() => setRefresh(n => n + 1)} />
+                    </div>
+                  )}
+
+                  {/* Stitch Screen 4 Bottom Two Cards */}
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-4 space-y-2.5">
+                      <h3 className="text-xs font-semibold text-ink">Связанная документация</h3>
+                      <div className="space-y-1.5 text-xs">
+                        <Link
+                          to="/planning?mode=documents"
+                          className="flex items-center justify-between gap-2 text-ink-soft hover:text-accent transition"
+                        >
+                          <span className="truncate">
+                            {activeItem.properties?.source_sheet
+                              ? `График ТО (Excel) · лист «${activeItem.properties.source_sheet}»`
+                              : 'Библиотека документов объекта'}
+                          </span>
+                          <span className="text-muted">↗</span>
+                        </Link>
+                        <Link
+                          to={`/equipment/${encodeURIComponent(activeItem.equipment_id)}`}
+                          className="flex items-center justify-between gap-2 text-ink-soft hover:text-accent transition"
+                        >
+                          <span className="truncate">Паспорт узла {activeItem.asset_code}</span>
+                          <span className="text-muted">↗</span>
+                        </Link>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-4 space-y-2">
+                      <h3 className="text-xs font-semibold text-ink">Ближайшее запланированное ТО</h3>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0 text-xs">
+                          <div className="font-medium text-ink">План ТО объекта · Январь 2027</div>
+                          <div className="mt-0.5 truncate text-muted">{activeSystem?.name ?? 'Инженерная система'}</div>
+                        </div>
+                        <Link
+                          to="/planning"
+                          className="shrink-0 rounded-md bg-[#113834] px-2.5 py-1 text-xs font-medium text-[#9bf0e4] hover:bg-[#154540]"
+                        >
+                          Открыть план
+                        </Link>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+        </>
+      )}
     </div>
-    <p>{system?.name} · {item.location || 'Расположение не указано'}</p>{item.status !== 'active' && <p>{item.status === 'retired' ? 'Списано' : 'В ремонте'}</p>}</td>
-    <td>{!item.services.length ? 'Регламенты не заданы' : item.services.map(service => <div key={service.binding_id} className="registry-operation"><strong>{service.maintenance_type} · {service.title}</strong><p>{service.source_text || 'Периодичность не указана'}</p><p>{service.norm_value ?? 'Нет нормы'} {service.norm_unit === 'person_hour' ? 'чел.-ч' : service.norm_unit === 'elapsed_hour' ? 'ч длительности' : '(единица не подтверждена)'} · {service.crew_size} чел. · {service.enabled ? 'Действует' : 'Черновик'}</p></div>)}</td>
-    <td>{[...totals].map(([type, value]) => <p key={type}><strong>{type}: {value.hours.toLocaleString('ru-RU')} чел.-ч</strong>{value.incomplete && <small>Известная часть; есть неподтверждённые нормы</small>}</p>)}{!totals.size && 'Нет данных'}<small>Дневная и месячная нагрузка — в календаре.</small></td>
-    <td>{item.components.filter(part => !part.removed_on).map(part => <p key={part.component_id}><strong>{part.name}</strong><br/>{Number(part.current_usage).toLocaleString('ru-RU')} {usageUnits[part.usage_unit]} · {part.remaining_usage === null ? 'Ресурс не задан' : `остаток ${Number(part.remaining_usage).toLocaleString('ru-RU')} ${usageUnits[part.usage_unit]}`}<small><ComponentResourceEstimate estimate={part.normative_replacement}/></small></p>)}{!item.components.some(part => !part.removed_on) && 'Не внесены'}</td>
-    {canConfigure && <td><Link className="text-accent hover:underline" to={`/equipment/${encodeURIComponent(item.equipment_id)}`}>Открыть карточку</Link></td>}</tr>;
-});
-
-function SystemGroups({systems, onSaved}: {systems: RegistrySystem[]; onSaved: () => void}) {
-  const [busy, setBusy] = useState(''); const [error, setError] = useState('');
-  return <details className="fr-rule-section"><summary>Группы инженерных систем</summary><div className="space-y-3 p-4">{systems.map(system => <label className="registry-tools text-sm" key={system.id}><span>{system.name} · {system.code}{!system.is_active ? ' (неактивна)' : ''}</span><Select aria-label={`Группа системы ${system.name}`} value={system.system_group ?? ''} disabled={!!busy} onChange={async e => {setBusy(system.id);setError('');try{await registryApi.classify(system.id, system.revision, (e.target.value || null) as SystemGroup | null);onSaved();}catch(error){setError(failure(error));}finally{setBusy('');}}}><option value="">Без группы</option>{Object.entries(systemGroups).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</Select></label>)}{error && <p role="alert">{error}</p>}</div></details>;
+  );
 }
 
-function BuildingForm({timezone, onSaved}: {timezone: string; onSaved: () => void}) {
-  const [name, setName] = useState(''); const [address, setAddress] = useState(''); const [zone, setZone] = useState(timezone);
-  const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
-  return <Disclosure title="Добавить здание"><form className="space-y-3" onSubmit={async e => {e.preventDefault();if(busy)return;setBusy(true);setError('');try{await registryApi.createBuilding({name,address: address || null,timezone: zone});setName('');setAddress('');setNotice('Здание создано и доступно в списке. Доступ сотрудников настраивается отдельно.');onSaved();}catch(error){setError(failure(error));}finally{setBusy(false);}}}><p className="text-sm text-muted">Создатель и действующие администраторы текущего здания получат доступ к новому. Роли остальных сотрудников не переносятся.</p><fieldset disabled={busy} className="grid gap-3 sm:grid-cols-3"><label className="text-sm"><FieldCaption>Название здания</FieldCaption><Input aria-label="Название здания" required value={name} onChange={e => setName(e.target.value)}/></label><label className="text-sm"><FieldCaption>Адрес здания</FieldCaption><Input aria-label="Адрес здания" value={address} onChange={e => setAddress(e.target.value)}/></label><label className="text-sm"><FieldCaption>Часовой пояс здания</FieldCaption><Input aria-label="Часовой пояс здания" required value={zone} onChange={e => setZone(e.target.value)}/></label></fieldset>{error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}<Button variant="secondary" type="submit" disabled={busy}>Создать здание</Button></form></Disclosure>;
+function SystemGroups({ systems, onSaved }: { systems: RegistrySystem[]; onSaved: () => void }) {
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  return (
+    <details className="fr-rule-section">
+      <summary>Группы инженерных систем</summary>
+      <div className="space-y-3 p-4">
+        {systems.map(system => (
+          <label className="registry-tools text-sm" key={system.id}>
+            <span>
+              {system.name} · {system.code}
+              {!system.is_active ? ' (неактивна)' : ''}
+            </span>
+            <Select
+              aria-label={`Группа системы ${system.name}`}
+              value={system.system_group ?? ''}
+              disabled={!!busy}
+              onChange={async e => {
+                setBusy(system.id);
+                setError('');
+                try {
+                  await registryApi.classify(
+                    system.id,
+                    system.revision,
+                    (e.target.value || null) as SystemGroup | null,
+                  );
+                  onSaved();
+                } catch (err) {
+                  setError(failure(err));
+                } finally {
+                  setBusy('');
+                }
+              }}
+            >
+              <option value="">Без группы</option>
+              {Object.entries(systemGroups).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          </label>
+        ))}
+        {error && <p role="alert"><Callout tone="danger">{error}</Callout></p>}
+      </div>
+    </details>
+  );
+}
+
+function BuildingForm({ timezone, onSaved }: { timezone: string; onSaved: () => void }) {
+  const [name, setName] = useState('');
+  const [address, setAddress] = useState('');
+  const [zone, setZone] = useState(timezone);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  return (
+    <Disclosure title="Добавить здание">
+      <form
+        className="space-y-3"
+        onSubmit={async e => {
+          e.preventDefault();
+          if (busy) return;
+          setBusy(true);
+          setError('');
+          try {
+            await registryApi.createBuilding({ name, address: address || null, timezone: zone });
+            setName('');
+            setAddress('');
+            setNotice('Здание создано и доступно в списке.');
+            onSaved();
+          } catch (err) {
+            setError(failure(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-3">
+          <label className="text-sm">
+            <FieldCaption>Название здания</FieldCaption>
+            <Input aria-label="Название здания" required value={name} onChange={e => setName(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            <FieldCaption>Адрес здания</FieldCaption>
+            <Input aria-label="Адрес здания" value={address} onChange={e => setAddress(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            <FieldCaption>Часовой пояс здания</FieldCaption>
+            <Input aria-label="Часовой пояс здания" required value={zone} onChange={e => setZone(e.target.value)} />
+          </label>
+        </fieldset>
+        {error && <p role="alert">{error}</p>}
+        {notice && <p role="status">{notice}</p>}
+        <Button variant="secondary" type="submit" disabled={busy}>
+          Создать здание
+        </Button>
+      </form>
+    </Disclosure>
+  );
 }

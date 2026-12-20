@@ -70,8 +70,21 @@ export function workspaceNavigation(role: Role,_training=false) {
     ],
   };
   if(role==='chief_engineer')return {
-    primary:[home,{...sections.planning,label:'Планирование'},sections.tasks,sections.quality,{...sections.equipment,label:'Объект',phoneLabel:'Объект'}],
-    more:[sections.calendar,sections.procurement,sections.workforce,sections.reports,sections.assistant,sections.profile],
+    primary:[
+      {...home,label:'Главная',phoneLabel:'Главная'},
+      {to:'/planning?mode=documents',label:'Документы',phoneLabel:'Документы',icon:'report' as const,group:'Работа'},
+      {...sections.equipment,label:'Объект',phoneLabel:'Объект',group:'Работа'},
+      {...sections.planning,label:'Планирование',phoneLabel:'План',group:'Работа'},
+      {...sections.tasks,label:'Работы',phoneLabel:'Работы',group:'Работа'},
+    ],
+    more:[
+      {...sections.workforce,label:'Сотрудники и смены',group:'Ресурсы и учёт'},
+      {...sections.quality,label:'Приёмка работ',group:'Ресурсы и учёт'},
+      {...sections.calendar,label:'Календарь ППР',group:'Ресурсы и учёт'},
+      {...sections.reports,label:'Аналитика и отчёты',group:'Ресурсы и учёт'},
+      {...sections.assistant,group:'Ресурсы и учёт'},
+      sections.profile,
+    ],
   };
   return {
     primary: [home, ...primary.map(key => sections[key])],
