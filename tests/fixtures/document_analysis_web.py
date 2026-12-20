@@ -21,7 +21,7 @@ def prepare(engine, root):
     for title,headers,values in (
         ("spec",["Артикул","Модификация","Единица","Инвентарный номер"],["F-01","M","шт",asset]),
         ("price",["Артикул","Модификация","Единица","Цена","Валюта"],["F-01","M","шт","240.50","RUB"]),
-        ("registry",["Код системы","Инвентарный номер","Название"],[code,asset,name]),
+        ("registry",["Код системы","Инвентарный номер","Название","Происхождение"],[code,asset,name,"synthetic_demo"]),
     ):
         book=Workbook()
         book.active.append(headers)
@@ -52,8 +52,8 @@ def install_mock():
         anchors=json.loads(body["messages"][1]["content"])
         kinds={"F-01":"item_code","M":"modification","шт":"unit","DEMO-PIPELINE":"equipment",
                "240.50":"price","RUB":"currency"}
-        claims=[dict(anchor=k,quote=v,kind=kinds[v]) for k,v in anchors.items() if v in kinds]
-        content=json.dumps(dict(claims=claims,relations=[]))
+        entities=[dict(id=k.split(":")[1],anchor=k,quote=v,kind=kinds[v],fields=[]) for k,v in anchors.items() if v in kinds]
+        content=json.dumps(dict(entities=entities,relations=[],rules=[],ambiguities=[]))
         return httpx.Response(200,json=dict(usage=dict(total_tokens=100),choices=[
             dict(finish_reason="stop",message=dict(content=content))]))
     document_worker.GigaChat=lambda settings:GigaChat(settings,transport=httpx.MockTransport(reply))
@@ -63,6 +63,8 @@ def install_mock():
     settings=document_worker.RuntimeSettings.from_environment().document_ai
     document_worker.RuntimeSettings=SimpleNamespace(from_environment=lambda:SimpleNamespace(
         document_ai=replace(settings,local_only=False)))
+    from app.integration import document_analyses
+    document_analyses.RuntimeSettings=document_worker.RuntimeSettings
 
 
 def verify_database(engine):
@@ -81,7 +83,7 @@ def verify_database(engine):
                     AND d.equipment_id=:asset) AS confirmations
             FROM workbook_analysis_runs r WHERE r.site_id=:site
         """),dict(site=demo_id("site"),asset=demo_id("planning-equipment"))).mappings().one()
-    expected=dict(runs=6,unique_sources=3,generations=6,links=1,audited=1,confirmations=2)
+    expected=dict(runs=6,unique_sources=3,generations=3,links=1,audited=1,confirmations=2)
     if dict(row)!=expected:
         raise AssertionError(f"DI PostgreSQL evidence mismatch: {dict(row)}")
     return dict(row)

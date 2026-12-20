@@ -93,7 +93,7 @@ def extra_tools(T,P,ALL,PLAN,EDIT,OPERATE):
       T('document_analysis_list','Показать состояние анализов документов объекта','GET',P+'/document-analyses',CHIEF),
       T('document_analysis_read','Показать состояние и результаты анализа документа','GET',P+'/document-analyses/{analysis_id}',CHIEF),
       T('document_source_calendar','Предварительный график по отметкам исходной книги: даты и нагрузка без назначения и выпуска','GET',P+'/document-analyses/{analysis_id}/source-calendar',CHIEF),
-      T('training_plan_read','Учебный план: версия, интервалы смен, условные исполнители и номера учебных нарядов','GET',P+'/document-analyses/{analysis_id}/training-plan',CHIEF),
+      T('training_plan_read','План с условными сменами: версия, интервалы и наряды. С capacity_minutes сравнить фонд ТО в минутах без изменения плана; численность не определяется','GET',P+'/document-analyses/{analysis_id}/training-plan',CHIEF),
       T('training_plan_change','Учебный план: calculate — расчёт, move — перенос в смену day на время time, unlock — снять закрепление, approve — согласовать, release — создать наряды без выдачи, assign — выдать учебным исполнителям с roster_key из training_plan_read, revise — новый черновик','POST',P+'/document-analyses/{analysis_id}/training-plan',CHIEF,'write'),
       T('training_plan_export','Скачать учебный график выбранной версии в Excel','GET',P+'/document-analyses/{analysis_id}/training-plan/export.xlsx',CHIEF),
       T('document_analysis_candidates','Показать число кандидатов анализа и ссылку на проверку','GET',P+'/document-analyses/{analysis_id}/candidates',CHIEF),

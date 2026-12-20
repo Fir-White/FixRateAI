@@ -14,7 +14,8 @@ from app.document_analysis.gigachat import analysis_digest, released_cells, rele
 from app.workbooks import workbook_filename
 from .management import _audit, _edit
 from .source_operations import backfill_school_registry, bind_registry, register_school_source
-from .workbooks import _checked, _persist_original, _require_populated_workbook, require_editor, read_version
+from .workbooks import _persist_original, require_editor, read_version
+from app.document_analysis.extract import extract
 
 
 BASE = "/api/v1/maintenance/document-analyses"
@@ -43,6 +44,7 @@ class ExistingAnalysis(BaseModel):
 
 class RetryAnalysis(CancelAnalysis):
     external_consent: bool = False
+    accept_duplicate_charge: bool = Field(default=False,strict=True)
 
 
 class ConfirmEvidence(BaseModel):
@@ -82,12 +84,14 @@ def _material_matches(session,site,analysis,rows):
     # an apparently resolved observation before the site evidence is complete.
     if session.scalar(text("""SELECT EXISTS(SELECT 1 FROM workbook_analysis_runs r
         WHERE r.site_id=:site AND (r.state IN ('queued','running') OR (
-            (r.state IN ('failed','cancelled') OR r.manifest->>'blocks_total'<>r.manifest->>'blocks_finished')
+            (r.state IN ('failed','cancelled') OR r.manifest->>'blocks_total'<>r.manifest->>'blocks_finished'
+             OR r.manifest->'issues' ? 'UNVERIFIED_EVIDENCE')
             AND NOT EXISTS (SELECT 1 FROM workbook_analysis_runs replacement
                 WHERE replacement.site_id=r.site_id AND replacement.book_id=r.book_id
                   AND replacement.version>=r.version AND replacement.created_at>r.created_at
                   AND replacement.state IN ('partial','completed')
                   AND replacement.manifest->>'blocks_total'=replacement.manifest->>'blocks_finished'
+                  AND NOT (replacement.manifest->'issues' ? 'UNVERIFIED_EVIDENCE')
                   AND (NOT r.external_consent OR replacement.manifest->>'provider'='gigachat'))
         )))"""),dict(site=site)):
         for material in materials:
@@ -245,7 +249,7 @@ def register_routes(app, views):
 
     @app.get(BASE)
     def listing(response: Response, offset: int = Query(0,ge=0,le=1000000),overview:bool=False,
-                training:bool=False,v=Depends(views)):
+                training:bool=False,group_books:bool=False,book_id:UUID|None=None,v=Depends(views)):
         require_editor(v)
         response.headers["Cache-Control"]="private, no-store"
         params = dict(site=v.principal.site_id,offset=offset)
@@ -285,13 +289,21 @@ def register_routes(app, views):
                     """),params).mappings().one())
             return dict(**landing,items=[{k:v for k,v in item.items() if k!="total"} for item in items],
                         total=items[0]["total"] if items else 0)
-        rows = v.session.execute(text("WITH page AS ("+_READ_RUN+""" WHERE r.site_id=:site
+        params["book"] = book_id
+        selection = """SELECT analysis_id FROM workbook_analysis_runs
+            WHERE site_id=:site AND (CAST(:book AS uuid) IS NULL OR book_id=:book)"""
+        if group_books:
+            selection = """SELECT DISTINCT ON (book_id) analysis_id FROM workbook_analysis_runs
+                WHERE site_id=:site AND (CAST(:book AS uuid) IS NULL OR book_id=:book)
+                ORDER BY book_id,version DESC,created_at DESC,analysis_id DESC"""
+        rows = v.session.execute(text("WITH selected AS ("+selection+"), page AS ("+_READ_RUN+""" WHERE r.site_id=:site
+            AND r.analysis_id IN (SELECT analysis_id FROM selected)
             ORDER BY r.created_at DESC,r.analysis_id LIMIT 25 OFFSET :offset)
             SELECT page.*,training.revision AS training_revision,training.state AS training_state FROM page
             LEFT JOIN LATERAL (SELECT t.revision,t.snapshot->>'state' AS state FROM training_plan_versions t
                 WHERE t.site_id=page.site_id AND t.analysis_id=page.analysis_id ORDER BY t.revision DESC LIMIT 1)
                 training ON true ORDER BY page.created_at DESC,page.analysis_id"""),params).mappings()
-        total = v.session.scalar(text("SELECT count(*) FROM workbook_analysis_runs WHERE site_id=:site"),params)
+        total = v.session.scalar(text("SELECT count(*) FROM ("+selection+") selected"),params)
         external_releases = released_checksums(v.principal.site_id)
         summary = {
             "external_available": bool(external_releases) and _external_ai_available(v.principal.site_id),
@@ -366,13 +378,14 @@ def register_routes(app, views):
         try:
             from .source_operations import load
             plan=load(v.session,params,row["source_sha256"])
-            has_versions = bool(v.session.scalar(
-                text("SELECT 1 FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id LIMIT 1"), params
-            ))
-            if plan is None or (not has_versions and (not plan.get("source") or not plan.get("training"))):
+            from .training_plans import _version
+            current_plan=_version(v,analysis_id)
+            has_versions=bool(current_plan)
+            if plan is None or (not has_versions and (not plan.get("source") or not plan.get("training") or not plan.get("fields"))):
                 computed = source_calendar(
                     bytes(original.content),
                     row["source_sha256"],
+                    site=v.principal.site_id,
                     training_site=True,
                     timezone=site_meta["timezone"],
                 )
@@ -380,6 +393,28 @@ def register_routes(app, views):
                     plan = computed
             if plan:
                 bind_registry(v.session,params,plan)
+                from .training_dispatch import roster
+                active=bool(site_meta["is_training"] and plan.get("training") and not
+                            (stopped or undone or original.replaced or plan.get("registry_issue")))
+                matching=current_plan and current_plan.get("source_sha256")==row["source_sha256"]
+                planned={j["row"] for j in current_plan["jobs"]} if matching else set()
+                state=current_plan["state"] if matching else "empty"
+                crew=bool(active and planned and roster(v))
+                for task in plan["tasks"]:
+                    if not task.get("readiness"):
+                        continue
+                    available=active and task["row"] in planned and bool(task.get("operation_id"))
+                    status="blocked"
+                    if available and state=="released":
+                        status="assigned" if current_plan.get("action")=="assign" else "available" if crew else "needs_roster"
+                    elif active:
+                        status="needs_release" if available else "needs_plan"
+                    task["readiness"].update(assignment=status,release=available and state=="approved",
+                                             released=available and state=="released")
+                meaning=row["manifest"].get("engineering",{})
+                if "categories" in meaning and not undone and plan.get("sha256")==row["source_sha256"]:
+                    from app.document_analysis.engineering import reconcile_schedule
+                    reconcile_schedule(plan,meaning)
                 plan.update(replaced=original.replaced,stopped=stopped or undone,book_version=row["version"])
             return dict(calendar=plan)
         except (ValueError,KeyError,OverflowError):
@@ -400,28 +435,58 @@ def register_routes(app, views):
         if not v.session.scalar(text("SELECT 1 FROM workbook_analysis_runs WHERE site_id=:site AND analysis_id=:id"),params):
             raise HTTPException(404,"Анализ не найден.")
         params["view"]=view
-        projection="""WITH projected AS (
-            SELECT b.node,b.block_id,CASE
+        projection="""WITH calendar_rows AS (
+            SELECT o.sheet,p->>'row' AS row_number,o.operation->>'title_cell' AS title_cell,
+                CASE WHEN (o.operation->'issues') ? 'unmarked' OR (o.operation->>'reason'='Нет отметок на месяц'
+                     AND o.operation->>'frequency' ~ '^[0-9]+/год$') THEN NULL
+                     ELSE o.operation->>'reason' END AS issue
+            FROM site_source_operations o
+            CROSS JOIN LATERAL jsonb_array_elements(o.operation->'parts') p
+            WHERE o.site_id=:site AND o.analysis_id=:id
+        ), projected AS (
+            SELECT b.node,b.block_id,
+                CASE WHEN cr.title_cell=b.node->'evidence'->>'address' THEN cr.issue END AS calendar_issue,
+                CASE
                 WHEN r.manifest ? 'undone' THEN 'withdrawn'
                 WHEN b.node ? 'foreign_site' OR b.node ? 'registry_conflict' OR c.asset_code IS NOT NULL THEN 'conflict'
                 WHEN f.action IS NOT NULL AND (e.revision<>f.revision OR e.status<>'active') THEN 'changed'
                 WHEN f.action IS NOT NULL THEN f.action
+                WHEN b.node ? 'system_effect' THEN CASE WHEN s.is_active AND
+                    s.revision::text=b.node->'system_effect'->>'revision'
+                    THEN b.node->'system_effect'->>'action' ELSE 'changed' END
                 WHEN d.decision_id IS NOT NULL THEN 'confirmed'
                 WHEN b.node ? 'awaiting_system' THEN 'waiting'
+                WHEN sc.analysis_id IS NOT NULL AND NOT (b.node ? 'reason') AND (
+                    (b.node->>'kind'='system' AND b.node->>'value'=sc.basis->>'system'
+                     AND b.node->'evidence'->>'sheet'=sc.basis->>'source')
+                    OR (cr.row_number IS NOT NULL AND
+                        (cr.issue IS NULL OR cr.title_cell<>b.node->'evidence'->>'address')
+                        AND ((b.node ? 'column_rule' AND b.node->>'kind' IN
+                             ('mark','duration','periodicity','norm','operation'))
+                             OR (b.node->>'kind' IN ('operation','point') AND
+                                 regexp_replace(cr.title_cell,'[0-9]+$','')=
+                                 regexp_replace(b.node->'evidence'->>'address','[0-9]+$',''))))
+                ) THEN 'calendar'
                 ELSE 'review' END AS effect
             FROM workbook_analysis_blocks b JOIN workbook_analysis_runs r USING(site_id,analysis_id)
             LEFT JOIN document_import_effects f USING(site_id,analysis_id,block_id)
             LEFT JOIN document_decisions d USING(site_id,analysis_id,block_id)
+            LEFT JOIN site_source_calendars sc ON sc.site_id=b.site_id AND sc.analysis_id=b.analysis_id
+                AND sc.basis->>'sha256'=r.source_sha256 AND jsonb_array_length(sc.basis->'days')>0
+            LEFT JOIN calendar_rows cr ON cr.sheet=b.node->'evidence'->>'sheet'
+                AND cr.row_number=substring(b.node->'evidence'->>'address','[0-9]+$')
             LEFT JOIN equipment e ON e.site_id=f.site_id AND e.equipment_id=f.equipment_id
+            LEFT JOIN engineering_systems s ON s.site_id=b.site_id AND s.system_id=(b.node->'system_effect'->>'system_id')::uuid
             LEFT JOIN document_registry_conflicts c ON c.site_id=b.site_id AND b.node->>'kind'='equipment'
                 AND c.asset_code=b.node->>'value'
             WHERE b.site_id=:site AND b.analysis_id=:id
         ), filtered AS (
             SELECT * FROM projected WHERE :view='all' OR
-                (:view='applied' AND effect IN ('create','fill_serial','support','confirmed')) OR
+                (:view='applied' AND effect IN ('create','fill_serial','support','confirmed','system_create','system_support')) OR
                 (:view='review' AND effect IN ('conflict','review','changed','waiting'))
         ) """
-        rows=v.session.scalars(text(projection+"""SELECT node||jsonb_build_object('effect',effect)
+        rows=v.session.scalars(text(projection+"""SELECT node||jsonb_build_object('effect',effect)||
+            CASE WHEN calendar_issue IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('calendar_issue',calendar_issue) END
             FROM filtered ORDER BY block_id LIMIT :limit OFFSET :offset"""),params).all()
         _material_matches(v.session,v.principal.site_id,analysis_id,rows)
         total=v.session.scalar(text(projection+"SELECT count(*) FROM filtered"),params)
@@ -487,7 +552,7 @@ def register_routes(app, views):
                     or node.get("id")!=block_id or expected!=block_id or
                     node.get("value")!=evidence["text"] or evidence["sha256"]!=row["source_sha256"]):
                 return dict(state="unknown",matches=[])
-            doc=extract(bytes(row["content"]),expected_sha256=row["source_sha256"])
+            doc=extract(bytes(row["content"]),expected_sha256=row["source_sha256"],site=v.principal.site_id)
             doc.evidence(evidence["sheet"],evidence["address"],evidence["text"],evidence["start"],evidence["end"])
             cell=doc.sheets[evidence["sheet"]].cells[evidence["address"]]
             if evidence["start"]!=0 or evidence["end"]!=len(cell.text):
@@ -651,6 +716,8 @@ def register_routes(app, views):
         intent = dict(analysis_id=str(analysis_id),expected_revision=command.expected_revision)
         if command.external_consent:
             intent["external_consent"]=True
+        if command.accept_duplicate_charge:
+            intent["accept_duplicate_charge"]=True
         with _edit(v,roles=("chief_engineer",),exact_roles=True,permission="edit_source_workbook"):
             site_row = v.session.execute(text("SELECT is_active, is_training FROM sites WHERE site_id=:site FOR SHARE"),{"site":site}).mappings().first()
             if not site_row or not site_row["is_active"]:
@@ -670,7 +737,18 @@ def register_routes(app, views):
                 raise HTTPException(404,"Анализ не найден.")
             if row["revision"] != command.expected_revision or row["state"] not in ("cancelled","failed","partial","completed"):
                 raise HTTPException(409,"Состояние анализа изменилось. Обновите страницу.")
-            if row["external_consent"]:
+            if command.accept_duplicate_charge:
+                if (not command.external_consent or not row["external_consent"] or row["requested_by"]!=actor
+                        or row["error_code"]!="EXTERNAL_OUTCOME_UNKNOWN" or row["state"]!="failed"
+                        or row["manifest"].get("billing_parent")):
+                    raise HTTPException(409,"Нужно отдельное согласие автора на один платный повтор.")
+                if v.session.scalar(text("""SELECT EXISTS(SELECT 1 FROM workbook_analysis_runs
+                    WHERE site_id=:site AND source_sha256=:sha AND
+                    (manifest ? 'billing_parent' OR state IN ('queued','running') OR
+                     (analysis_id<>:id AND error_code='EXTERNAL_OUTCOME_UNKNOWN')))"""),
+                    dict(site=site,sha=row["source_sha256"],id=analysis_id)):
+                    raise HTTPException(409,"Повтор уже использован или требуется сверка оплаты.")
+            elif row["external_consent"]:
                 _check_billing(v,row["source_sha256"])
             if row["external_consent"] and not command.external_consent:
                 raise HTTPException(422,"Повторная отправка в GigaChat требует отдельного подтверждения.")
@@ -687,6 +765,10 @@ def register_routes(app, views):
                     sha=row["source_sha256"],actor=actor,digest=row["input_digest"],consent=row["external_consent"])).mappings().first()
             if run is None:
                 raise HTTPException(409,"Анализ этой версии уже выполняется.")
+            if command.accept_duplicate_charge:
+                run=v.session.execute(text("""UPDATE workbook_analysis_runs SET manifest=manifest ||
+                    jsonb_build_object('billing_parent',CAST(:parent AS text)) WHERE analysis_id=:id AND site_id=:site
+                    RETURNING *"""),dict(id=run["analysis_id"],site=site,parent=str(analysis_id))).mappings().one()
             original=read_version(v,row["book_id"],row["version"],include_content=True,include_analysis=True)
             register_school_source(v,run["analysis_id"],original["content"],row["source_sha256"],_locked=True)
             if row["state"] in ("cancelled","failed") and row["requested_by"]==actor:
@@ -763,8 +845,15 @@ def register_batch(v, request_id: UUID, files: list[tuple[str, bytes]], *, exter
             if external_consent:
                 _check_billing(v,checksum)
             filename, content = originals[checksum]
-            name, sheets = _checked(filename, content)
-            _require_populated_workbook(sheets)
+            if len(content)>MAX_FILE:
+                raise HTTPException(413,"Размер книги превышает 5 МиБ.")
+            try:
+                name=workbook_filename(filename)
+                sheets=extract(content,expected_sha256=checksum,site=site).sheets
+            except ValueError as exc:
+                raise HTTPException(422,str(exc)) from None
+            if not any(c.text or c.formula is not None for s in sheets.values() for c in s.cells.values()):
+                raise HTTPException(422,"В книге Excel нет заполненных ячеек. Добавьте данные и выберите файл снова.")
             book, inserted = _persist_original(v, name, content, sheets, "other", analysis=True)
             if not inserted and not v.session.scalar(text("""
                 SELECT content=:data AND sha256=:sha FROM source_workbook_versions
@@ -774,6 +863,22 @@ def register_batch(v, request_id: UUID, files: list[tuple[str, bytes]], *, exter
             params = dict(site=site, actor=actor, book=book["book_id"], sha=checksum,
                           digest=analysis_digest(site,checksum,v.principal.role,external_consent),
                           consent=external_consent)
+            if not inserted and len(originals)==1 and not external_consent:
+                cached = v.session.execute(text("""
+                    SELECT r.analysis_id,r.state,r.revision,r.manifest,r.requested_by,r.input_digest
+                    FROM workbook_analysis_runs r
+                    WHERE r.site_id=:site AND r.book_id=:book AND r.version=1 AND r.source_sha256=:sha
+                      AND NOT EXISTS (SELECT 1 FROM source_workbook_versions w
+                          WHERE w.site_id=:site AND w.book_id=:book AND w.version>1)
+                    ORDER BY r.created_at DESC,r.analysis_id DESC LIMIT 1 FOR SHARE OF r
+                """),params).mappings().first()
+                if (cached and cached["requested_by"]==actor and cached["input_digest"]==params["digest"]
+                        and cached["state"] in ("partial","completed") and not cached["manifest"].get("undone")
+                        and cached["manifest"].get("blocks_finished")==cached["manifest"].get("blocks_total",-1)
+                        and cached["manifest"].get("calendar_schema")==1):
+                    registered[checksum]=dict(analysis_id=str(cached["analysis_id"]),book_id=str(book["book_id"]),
+                        version=1,source_sha256=checksum,state=cached["state"],revision=cached["revision"])
+                    continue
             v.session.execute(text("""UPDATE workbook_analysis_runs r
                 SET state='failed',error_code='ACCESS_REVOKED',claim_token=NULL,lease_until=NULL,
                     revision=revision+1,updated_at=now()

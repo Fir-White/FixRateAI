@@ -29,6 +29,44 @@ const employee=(n:number)=>`Сотрудник ${n}`;
 const field='min-w-0 rounded-lg border border-line bg-canvas-soft px-3 py-2 text-sm text-ink transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-line-strong focus:border-accent';
 const panel='min-w-0 rounded-2xl border border-line/70 bg-surface p-5';
 
+type Comparison={capacity:number;baseline:number;baseline_peak:number;minutes:number;excluded:number;
+  feasible:boolean;peak:number|null;reason?:string};
+
+function ShiftComparison({path,revision,capacity,reserve}:{path:string;revision:number;capacity:number;reserve:number}){
+  const [minutes,setMinutes]=useState(String(capacity));
+  const [result,setResult]=useState<Comparison>();
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  async function compare(){
+    if(busy)return;
+    setBusy(true);setError('');setResult(undefined);
+    try{
+      const data=await request<{comparison:Comparison}>(`${path}?revision=${revision}&capacity_minutes=${Number(minutes)}`);
+      setResult(data.comparison);
+    }catch(e){setError(e instanceof Error?e.message:'Не удалось сравнить условия смен.');}
+    finally{setBusy(false);}
+  }
+  return <details className={panel}>
+    <summary className="cursor-pointer font-semibold">Хватит ли сотрудников?</summary>
+    <p className="my-3 text-sm text-muted">Проверка фонда одной смены. Сохраняются окна, закрепления и резерв {hrs(reserve)}.
+      Расчёт не определяет минимальный штат и не учитывает работы без подтверждённых данных.</p>
+    <form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault();void compare();}}>
+      <label className="text-sm">Фонд ТО на смену, мин
+        <input type="number" className={`${field} mt-1 block w-36`} min={1} max={Math.floor(1440-reserve)}
+          required disabled={busy} value={minutes} onChange={e=>{setMinutes(e.target.value);setResult(undefined);setError('');}}/>
+      </label>
+      <Button type="submit" disabled={busy}>{busy?'Сравниваем…':'Сравнить без сохранения'}</Button>
+    </form>
+    {error&&<p role="alert">{error}</p>}
+    {result&&<div role="status" className="mt-3 space-y-1 text-sm">
+      <p>План: пик {hrs(result.baseline_peak)} при фонде {hrs(result.baseline)}.</p>
+      <p>Сценарий: фонд {hrs(result.capacity)}. {result.feasible&&result.peak!==null
+        ?`Все задания размещены. Пик ${hrs(result.peak)}.`:result.reason}</p>
+      <p>Объём заданий: {hrs(result.minutes)}. Вне расчёта: {result.excluded}. Версия плана сохранена без изменений.</p>
+    </div>}
+  </details>;
+}
+
 export function TrainingBoard({source,path,works,onScenarioChanged}:{source:Calendar;path:string;works?:React.ReactNode;onScenarioChanged?:()=>void}){
   const {profile}=useSession();
   const [params,setParams]=useSearchParams();
@@ -52,7 +90,9 @@ function Board({source,path,plan,reload,selected,select,onScenarioChanged,traini
   const [failure,fail]=useState('');
   const [scenarioYear,setScenarioYear]=useState(()=>String(source.scenario?.year??Number(source.month.slice(0,4))));
   const [shiftHours,setShiftHours]=useState(()=>source.scenario?.shift_hours??'22');
-  const [toSharePct,setToSharePct]=useState(()=>String(Math.round(Number(source.scenario?.to_share??0.6667)*100)));
+  const initialShare=Number(source.scenario?.to_share??2/3);
+  const initialPct=String(Number((initialShare*100).toFixed(4)));
+  const [toSharePct,setToSharePct]=useState(initialPct);
   const key=useRef({intent:'',id:''});
   function version(v:number){
     const next=new URLSearchParams(params);
@@ -117,6 +157,8 @@ function Board({source,path,plan,reload,selected,select,onScenarioChanged,traini
   const loads=plan.revision?plan.loads:source.days.map(d=>d.minutes);
   const jobs=plan.jobs.filter(j=>j.day===selected);
   const month=new Date(`${source.month}-01T12:00:00`);
+  const nextStart=new Date(Date.UTC(month.getFullYear(),month.getMonth()+1,1)).toISOString().slice(0,10);
+  const nextEnd=new Date(Date.UTC(month.getFullYear(),month.getMonth()+2,0)).toISOString().slice(0,10);
   const dateName=month.toLocaleDateString('ru-RU',{month:'long',year:'numeric'});
   const lead=(month.getDay()+6)%7;
   const tasks=new Map(source.tasks.map(t=>[t.row,t]));
@@ -157,14 +199,20 @@ function Board({source,path,plan,reload,selected,select,onScenarioChanged,traini
           <a className={buttonClassName('secondary')} href={`${path}/export.xlsx?revision=${plan.revision}`}>Скачать Excel</a>
         </>}
         {plan.action==='assign'&&<Link className={buttonClassName('primary')} to="/tasks">Назначенные работы →</Link>}
+        {plan.revision>0&&nextEnd<='2200-12-31'&&<Link className={buttonClassName('secondary')}
+          to={`/planning?mode=requirements&requirements_start=${nextStart}&requirements_end=${nextEnd}`}>
+          Подготовить следующий месяц
+        </Link>}
         {historical?<Button onClick={()=>version(0)}>К последней версии</Button>:!readOnly&&<>
           {draft&&<Button variant="secondary" disabled={busy||!!editor} onClick={()=>ask('calculate')}>Оптимизировать</Button>}
           {plan.state==='approved'&&<Button variant="secondary" disabled={busy} onClick={()=>ask('revise')}>Исправить</Button>}
-          <Button disabled={busy||!!editor} onClick={()=>next==='calculate'?void save('calculate'):ask(next)}>
-            {busy?'Сохраняем…':button[next]}</Button>
+          {(trainingSite||next==='calculate'||next==='revise')&&
+            <Button disabled={busy||!!editor} onClick={()=>next==='calculate'?void save('calculate'):ask(next)}>
+              {busy?'Сохраняем…':button[next]}</Button>}
         </>}
       </div>
     </header>
+    {!trainingSite&&!readOnly&&<p className="text-sm text-muted">Расчёт использует условные смены. Для выпуска нарядов нужны подтверждённые смены и исполнители объекта.</p>}
     {plan.replaced&&<p role="status" className="text-sm text-muted">Книга заменена. Сохранённый план доступен только для чтения.</p>}
     {plan.stopped&&<p role="status" className="text-sm text-muted">Анализ остановлен. Сохранённый план доступен только для чтения.</p>}
     {confirm&&!historical&&!readOnly&&<div className={`${panel} space-y-3`} role="group" aria-label="Подтверждение">
@@ -180,7 +228,7 @@ function Board({source,path,plan,reload,selected,select,onScenarioChanged,traini
     <div className="overflow-hidden rounded-2xl border border-line/70 bg-surface">
       <div className="grid grid-cols-2 divide-y divide-line/60 md:grid-cols-4 md:divide-x md:divide-y-0">
         {[[plan.order_count?'Нарядов ТО':'Выполнений',plan.order_count||source.count],
-          [plan.revision?'Занято по плану':'Норма по книге',`${num(total/60)} ч`],
+          [plan.revision?'Занято по плану':'Время по книге',`${num(total/60)} ч`],
           ['Пик смены',`${hrs(Math.max(...loads))} / ${hrs(source.capacity)}`],
           ['Резерв смены',hrs(source.reserve)]].map(([title,value])=>
           <div key={title} className="px-5 py-4">
@@ -193,22 +241,31 @@ function Board({source,path,plan,reload,selected,select,onScenarioChanged,traini
           <span className={overloadedDays.length?'font-medium text-rose-200':'text-ink-soft'}>
             <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${overloadedDays.length?'bg-rose-400':'bg-accent'}`} aria-hidden="true"/>
             <strong className={overloadedDays.length?'font-semibold text-rose-200':'font-semibold text-ink'}>
-              {overloadedDays.length?`Дефицит в ${overloadedDays.length} смен.`:'Персонала достаточно'}
+              {overloadedDays.length?`Дефицит в ${overloadedDays.length} смен.`:'Размещённые работы укладываются в фонд смен'}
             </strong>
             <span className="ml-1.5 text-muted tabular-nums">
               {overloadedDays.length
                 ?`нехватка ${hrs(totalDeficitMin)} (смены ${overloadedDays.slice(0,4).map(d=>d.shift).join(', ')})`
-                :`3 сотрудника · свободно ${num(freeFundHours)} ч`}
+                :`По расчёту свободно ${num(freeFundHours)} ч`}
             </span>
           </span>
           <span className="text-muted">
-            Материалы по книге: <strong className="font-medium text-ink-soft">0 позиций</strong>{' '}
+            Вне расчёта: {source.excluded.length}. Численность персонала требует проверки.
+          </span>
+          <span className="text-muted">
+            Потребность в материалах не рассчитана.{' '}
             <Link to="/procurement" className="ml-1 font-semibold text-accent hover:underline">Ведомость →</Link>
           </span>
         </div>
+        {plan.revision>0&&total-source.minutes>0.005&&<p className="w-full text-muted">
+          По книге: {num(source.minutes)} мин. Округление до целых минут вверх для каждого задания: +{num(total-source.minutes)} мин.
+        </p>}
+        {plan.jobs.length>source.count&&<p className="w-full text-muted">
+          Выполнений по отметкам: {source.count}. После разделения комплексов по точкам: {plan.jobs.length} заданий.
+        </p>}
         {source.scenario?.unconfirmed&&<details className="w-full sm:w-auto">
           <summary className="cursor-pointer font-semibold text-accent">
-            Параметры сценария ({source.scenario.year} г., {source.scenario.shift_hours} ч)
+            Параметры сценария ({source.scenario.year} г., {num(Number(source.scenario.shift_hours))} ч)
           </summary>
           <div className="mt-3 space-y-3 rounded-xl border border-line/70 bg-surface p-4 text-sm">
             <p className="text-xs text-muted">В исходном Excel нет листа параметров смен — значения используются как сценарное допущение.</p>
@@ -220,19 +277,21 @@ function Board({source,path,plan,reload,selected,select,onScenarioChanged,traini
                 <input className={`${field} mt-1 block w-28`} type="number" min={1} max={24} step={0.5} disabled={busy}
                   value={shiftHours} onChange={e=>setShiftHours(e.target.value)}/></label>
               <label className="text-xs text-ink-soft">Доля ТО, %
-                <input className={`${field} mt-1 block w-28`} type="number" min={10} max={100} step={1} disabled={busy}
+                <input className={`${field} mt-1 block w-28`} type="number" min={0.0001} max={100} step="any" disabled={busy}
                   value={toSharePct} onChange={e=>setToSharePct(e.target.value)}/></label>
               <Button size="sm" variant="secondary" disabled={busy} onClick={()=>void save('configure',{
                 scenario_year:Number(scenarioYear),
                 shift_hours:Number(shiftHours),
-                to_share:Math.min(1,Math.max(0.05,Number(toSharePct)/100)),
+                to_share:toSharePct===initialPct?initialShare:Number(toSharePct)/100,
               })}>Применить и пересчитать</Button>
             </div>}
           </div>
         </details>}
       </div>
     </div>
-    {!plan.revision&&<p className="text-xs text-muted">Исходные работы, окна и смены взяты из книги. Нажмите «Сформировать план ТО», чтобы распределить их по сменам и исполнителям внутри допустимых окон без превышения фонда.</p>}
+    {!historical&&!plan.replaced&&!plan.stopped&&plan.revision>0&&
+      <ShiftComparison path={path} revision={plan.revision} capacity={source.capacity} reserve={source.reserve}/>}
+    {!plan.revision&&<p className="text-xs text-muted">Проверьте работы, окна и условия смен. Нажмите «Сформировать план ТО», чтобы распределить задания внутри допустимых окон без превышения фонда.</p>}
     {!historical&&!plan.replaced&&!plan.stopped&&(
       <PlanRecommendations
         source={source}

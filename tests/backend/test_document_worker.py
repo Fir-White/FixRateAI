@@ -52,10 +52,11 @@ def test_shutdown_drains_inflight_processing(monkeypatch):
     from app.integration import document_worker
     started, resume, finished = Event(), Event(), Event()
     monkeypatch.setattr(document_worker, "claim", lambda engine: {"test":True})
-    def delayed(engine, job, models):
+    def delayed(engine, job, models, shutdown):
         assert models is mappings
         started.set()
         assert resume.wait(5)
+        assert shutdown.is_set()
         finished.set()
     monkeypatch.setattr(document_worker, "process", delayed)
 
@@ -216,13 +217,17 @@ def test_scoped_upload_runs_gigachat_and_persists_verified_edges(registration,mo
             return httpx.Response(200,json={"data":[{"id":"GigaChat-2-Max"}]})
         anchors=json.loads(json.loads(request.content)["messages"][1]["content"])
         calls.append(anchors)
-        progress=admin.chief.get(path).json()["manifest"]["progress"]
-        assert progress=={"finished":0,"total":1,"skipped":0,"reused":0,"mapped":0}
+        current=admin.chief.get(path).json()["manifest"]
+        progress=current["progress"]
+        assert progress["finished"]==0 and progress["total"]==1
+        assert (progress["done"],progress["steps"],progress["cells"],progress["checked"])==(1,5,2,0)
+        assert current["dispatch_pending"] and current["sent_at"]
+        assert request.extensions["timeout"]["read"] is None
+        assert request.extensions["timeout"]["connect"]>0
         assert anchors=={"1:A1":"TEST-PUMP","1:B1":"Фильтр"}
-        content=dict(claims=[dict(anchor="1:A1",quote="TEST-PUMP",kind="equipment"),
-                             dict(anchor="1:B1",quote="Фильтр",kind="component")],
-                     relations=[dict(source_anchor="1:B1",source_quote="Фильтр",target_anchor="1:A1",
-                                     target_quote="TEST-PUMP",kind="part_of")])
+        content=dict(entities=[dict(id="p",anchor="1:A1",quote="TEST-PUMP",kind="equipment",fields=[]),
+                               dict(id="f",anchor="1:B1",quote="Фильтр",kind="component",fields=[])],
+                     relations=[dict(source="f",target="p",kind="part_of")],rules=[],ambiguities=[])
         return httpx.Response(200,json=dict(usage=dict(total_tokens=100),choices=[
             dict(finish_reason="stop",message=dict(content=json.dumps(content)))]))
     monkeypatch.setattr(worker,"GigaChat",lambda settings:GigaChat(settings,transport=httpx.MockTransport(respond)))
@@ -237,6 +242,8 @@ def test_scoped_upload_runs_gigachat_and_persists_verified_edges(registration,mo
         assert "EXTERNAL_QUOTA" in manifest["issues"] and not manifest.get("external_requests")
         return
     assert len(calls)==1 and manifest["provider"]=="gigachat" and manifest["relation_count"]==1
+    assert manifest["progress"]["done"]==manifest["progress"]["steps"]==5
+    assert manifest["progress"]["checked"]==2
     notices=admin.chief.get("/api/v1/maintenance/notifications").json()
     assert any(n.get("navigateTo")=="/planning?mode=documents&analysis="+path.split("/")[-1] for n in notices)
     nodes={n["kind"]:n for n in admin.chief.get(path+"/candidates").json()["items"]}
@@ -245,6 +252,13 @@ def test_scoped_upload_runs_gigachat_and_persists_verified_edges(registration,mo
     retry=admin.chief.post(path+"/retry",json=dict(request_id=str(uuid4()),external_consent=True,
         expected_revision=admin.chief.get(path).json()["revision"]))
     assert retry.status_code==202
+    library = admin.chief.get(BASE+"?group_books=true").json()
+    assert library["total"] == 1
+    latest, = library["items"]
+    assert latest["analysis_id"] == retry.json()["analysis_id"]
+    history = admin.chief.get(BASE,params={"book_id":latest["book_id"]}).json()
+    assert history["total"] == 2
+    assert {item["analysis_id"] for item in history["items"]} == {latest["analysis_id"], path.split("/")[-1]}
     assert worker.process(engine,worker.claim(engine,site_id=ids["site"]))
     replay=admin.chief.get(BASE+"/"+retry.json()["analysis_id"]).json()["manifest"]
     assert len(calls)==1 and replay["reused_blocks"]==1 and replay["relation_count"]==1
@@ -257,7 +271,8 @@ def test_scoped_header_rules_rebuild_changed_rows_and_recheck_old_release(regist
     from io import BytesIO
     from openpyxl import Workbook
     from app.integration import document_worker as worker
-    from app.document_analysis.gigachat import GigaChat,Claim,Reply
+    from app.document_analysis.gigachat import GigaChat
+    from app.document_analysis.engineering import EngineeringDocument
     from tests.backend.test_document_analysis_api import BASE,MIME
     _,engine,admin,ids=registration
     monkeypatch.setenv("GIGACHAT_CREDENTIALS","synthetic-only")
@@ -266,10 +281,11 @@ def test_scoped_header_rules_rebuild_changed_rows_and_recheck_old_release(regist
     calls=[]
     def analyze(self,anchors,**kwargs):
         calls.append(anchors)
-        assert kwargs["columns"]
-        return Reply(total_tokens=5,claims=[Claim(anchor=k,quote=v,kind=kind)
-            for (k,v),kind in zip(anchors.items(),("operation","periodicity"))])
-    monkeypatch.setattr(GigaChat,"analyze",analyze)
+        assert anchors["1:A1"]=="Что проверить" and anchors["1:B1"]=="Как часто"
+        return EngineeringDocument(entities=[],relations=[],ambiguities=[],rules=[
+            dict(kind="operation",key="1:A1",last_row=41,fields=[dict(field="periodicity",anchor="1:B1")])
+        ]),"a"*64
+    monkeypatch.setattr(GigaChat,"interpret",analyze)
     policy={}
     for version in range(3):
         if version==2:
@@ -341,6 +357,21 @@ def test_dispatch_fence_and_unknown_billing(registration,monkeypatch,stop):
         assert admin.chief.post(path+"/retry",json=body()|dict(external_consent=True)).status_code==409
         assert admin.chief.post(BASE,data=dict(request_id=str(uuid4()),external_consent="true"),
                                 files={"file":("renamed.xlsx",data,MIME)}).status_code==409
+        failed=admin.chief.get(path).json()
+        recovery=dict(request_id=str(uuid4()),book_id=failed["book_id"],version=failed["version"],
+                      source_sha256=failed["source_sha256"],include_analysis=True,external_consent=False)
+        local=admin.chief.post(BASE+"/existing",json=recovery)
+        assert local.status_code==202 and admin.chief.post(BASE+"/existing",json=recovery).json()==local.json()
+        assert worker.process(engine,worker.claim(engine,site_id=ids["site"]))
+        assert admin.chief.get(BASE+"/"+local.json()["analysis_id"]).json()["manifest"]["provider"]=="local"
+        assert len(calls)==1 and admin.chief.post(path+"/retry",json=body()|dict(external_consent=True)).status_code==409
+        if stop is None:
+            request=body()|dict(external_consent=True,accept_duplicate_charge=True)
+            approved=admin.chief.post(path+"/retry",json=request)
+            assert approved.status_code==202 and approved.json()==admin.chief.post(path+"/retry",json=request).json()
+            assert worker.process(engine,worker.claim(engine,site_id=ids["site"]))
+            assert len(calls)==2
+            assert admin.chief.post(path+"/retry",json={**request,"request_id":str(uuid4())}).status_code==409
 
 
 def test_site_model_is_used_for_external_document_analysis(registration, monkeypatch):
@@ -378,7 +409,8 @@ def test_site_model_is_used_for_external_document_analysis(registration, monkeyp
         if request.url.path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": "GigaChat-2-Max"}, {"id": "GigaChat-2-Pro"}]})
         assert json.loads(request.content)["model"] == "GigaChat-2-Pro"
-        content = dict(claims=[dict(anchor="1:A1", quote="TEST-SITE-MODEL-PUMP", kind="equipment")], relations=[])
+        content = dict(entities=[dict(id="p",anchor="1:A1", quote="TEST-SITE-MODEL-PUMP", kind="equipment",fields=[])],
+                       relations=[],rules=[],ambiguities=[])
         return httpx.Response(200, json=dict(usage=dict(total_tokens=10), choices=[
             dict(finish_reason="stop", message=dict(content=json.dumps(content)))]))
 

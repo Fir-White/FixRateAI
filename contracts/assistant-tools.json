@@ -8502,6 +8502,8 @@
         ],
         "path": [],
         "query": [
+          "book_id",
+          "group_books",
           "offset",
           "overview",
           "training"
@@ -8616,7 +8618,7 @@
     },
     {
       "name": "training_plan_read",
-      "title": "Учебный план: версия, интервалы смен, условные исполнители и номера учебных нарядов",
+      "title": "План с условными сменами: версия, интервалы и наряды. С capacity_minutes сравнить фонд ТО в минутах без изменения плана; численность не определяется",
       "method": "GET",
       "path": "/api/v1/maintenance/document-analyses/{analysis_id}/training-plan",
       "roles": [
@@ -8646,6 +8648,7 @@
           "analysis_id"
         ],
         "query": [
+          "capacity_minutes",
           "revision"
         ]
       },
@@ -9059,6 +9062,7 @@
         ],
         "query": [],
         "body": [
+          "accept_duplicate_charge",
           "expected_revision",
           "external_consent",
           "request_id"

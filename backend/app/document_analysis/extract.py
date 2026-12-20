@@ -1,5 +1,7 @@
 """Bounded, local evidence over one immutable XLSX version. No formula evaluation."""
 from dataclasses import dataclass
+from collections import OrderedDict
+from threading import Lock
 from hashlib import sha256
 from io import BytesIO
 from posixpath import dirname, basename, normpath, join
@@ -115,9 +117,36 @@ def _geometry(root):
     return rows, cols, merges
 
 
-def extract(content: bytes, *, expected_sha256: str) -> Document:
+_parsed = OrderedDict()
+_lock = Lock()
+
+
+def extract(content: bytes, *, expected_sha256: str, site=None) -> Document:
     if sha256(content).hexdigest() != expected_sha256:
         raise ValueError("SHA-256 исходной версии не совпадает")
+    if site is None:
+        return _parse(content,expected_sha256)
+    key=(str(site),expected_sha256)
+    with _lock:
+        now=monotonic()
+        for expired in [k for k,(until,_,_) in _parsed.items() if until<=now]:
+            del _parsed[expired]
+        if key in _parsed:
+            _parsed.move_to_end(key)
+            return _parsed[key][2]
+    doc=_parse(content,expected_sha256)
+    weight=sum(len(s.cells)+len(s.rows)+len(s.columns)+len(s.merges)+
+               sum((len(c.text)+len(c.comment or '')+len(c.formula or ''))//64 for c in s.cells.values())
+               for s in doc.sheets.values())
+    with _lock:
+        if weight<=100000:
+            _parsed[key]=(monotonic()+300,weight,doc)
+            while len(_parsed)>16 or sum(v[1] for v in _parsed.values())>100000:
+                _parsed.popitem(last=False)
+    return doc
+
+
+def _parse(content,expected_sha256):
     deadline = monotonic() + 10
     meta = {}
     pages = validate_xlsx(content, provenance=True, comparison=meta, deadline=deadline, datetime_cells=True)

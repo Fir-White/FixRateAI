@@ -69,6 +69,29 @@ def shuffled_second_schedule() -> bytes:
     return buf.getvalue()
 
 
+def test_unknown_band_needs_a_decision_and_does_not_multiply():
+    from openpyxl import load_workbook
+    from app.document_analysis.source_calendar import source_calendar
+    book=load_workbook(BytesIO(shuffled_second_schedule()))
+    s=book.active
+    s["A4"]="По состоянию"
+    out=BytesIO()
+    book.save(out)
+    data=out.getvalue()
+    plan=source_calendar(data,sha256(data).hexdigest(),training_site=True,timezone="UTC")
+    row=next(op for op in plan["excluded"] if op["row"]==4)
+    assert row["windows"]==[[15,20]] and row["readiness"]["calendar"]=="ambiguous"
+    assert row["readiness"]["load"] and not row["readiness"]["planning"]
+    assert not any(j["row"]==4 for d in plan["days"] for j in d["jobs"])
+    for d in range(15,21):
+        s.cell(4,4+d,"одно окно")
+    out=BytesIO()
+    book.save(out)
+    data=out.getvalue()
+    plan=source_calendar(data,sha256(data).hexdigest(),training_site=True,timezone="UTC")
+    assert [j["window"] for d in plan["days"] for j in d["jobs"] if j["row"]==4]==[[15,20]]
+
+
 @pytest.mark.parametrize("managed", [True], indirect=True)
 def test_single_sheet_customer_and_shuffled_workbooks_end_to_end(registration, workbook_site, managed):
     from tests.backend.test_draft_plans import worker
@@ -97,15 +120,27 @@ def test_single_sheet_customer_and_shuffled_workbooks_end_to_end(registration, w
     with engine.connect() as conn:
         sys_names = set(conn.scalars(text("SELECT name FROM engineering_systems WHERE site_id=:site AND is_active"), ids))
         assert {"Система Электроснабжения", "Вентиляция и кондиционирование"} <= sys_names
-        assert conn.scalar(text("SELECT count(*) FROM operation_templates WHERE site_id=:site AND is_active"), ids) == 5
+        assert conn.scalar(text("SELECT count(*) FROM operation_templates WHERE site_id=:site AND is_active"), ids) == 8
         assert conn.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"), ids) == 0
 
     # Verify customer schedule complex grouping, provenance, and warnings
     p1 = BASE + "/" + items[0]["analysis_id"]
     run1 = admin.chief.get(p1).json()
     assert run1["manifest"]["mapped"] >= 32
-    assert run1["manifest"]["school_operations"] == 3
+    assert run1["manifest"]["school_operations"] == 5
     cal1 = admin.chief.get(p1 + "/source-calendar").json()["calendar"]
+    annual,missing=cal1["excluded"]
+    assert annual["section"].startswith("Вводное") and annual["section_cell"]=="B4"
+    assert annual["kind"]=="ТOр" and annual["normalized_kind"]=="TOP"
+    assert annual["readiness"]["period"]=="unmarked" and annual["readiness"]["recognized"]
+    assert not annual["readiness"]["complete"] and not annual["readiness"]["release"]
+    assert "frequency" in missing["issues"] and "calendar" in missing["issues"]
+    review=admin.chief.get(p1+"/candidates?view=review").json()
+    assert review["total"] < 10
+    assert any(n.get("calendar_issue")=="Не указаны периодичность и отметки на месяц" for n in review["items"])
+    all_values=admin.chief.get(p1+"/candidates?limit=100").json()
+    assert all_values["total"]==run1["manifest"]["candidate_count"]
+    assert any(n["kind"]=="mark" and n["effect"]=="calendar" for n in all_values["items"])
     assert cal1["month"] == "2027-01" and cal1["training"] is True
     assert cal1["scenario"]["unconfirmed"] is True
     # Complex 1.1+1.2 with ГРЩ А (0.33h) + ВРУ-1 (0.25h) = 0.58h = 34.8 min (NOT multiplied by 2 sub-checks!)

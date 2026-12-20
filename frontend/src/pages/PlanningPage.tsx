@@ -28,6 +28,7 @@ function currentMonth(timeZone:string){
 export function PlanningPage() {
   const {profile}=useSession(),[params,setParams]=useSearchParams();
   const uploadPage=!!useMatch('/planning/upload');
+  const documentsPage=!!useMatch('/documents');
   const navigate=useNavigate();
   const [opening,setOpening]=useState<string>();
   const [openError,setOpenError]=useState('');
@@ -38,7 +39,7 @@ export function PlanningPage() {
   const mayApprove=hasPermission(profile,'approve_exception');
   const mayReadWorkbooks=profile?.role==='chief_engineer'||profile?.role==='engineer';
   const mayEditWorkbooks=hasPermission(profile,'edit_source_workbook');
-  const mode=params.get('mode'),requestedMonth=params.get('order_month')??'';
+  const mode=documentsPage?'documents':params.get('mode'),requestedMonth=params.get('order_month')??'';
   const bookId=params.get('book')??'',version=Number(params.get('version')??1);
   const uploadDialog=useMediaQuery('(min-width: 640px)')&&uploadPage&&!bookId;
   const standaloneUpload=uploadPage&&!uploadDialog;
@@ -102,10 +103,12 @@ export function PlanningPage() {
   if(unifiedChief&&(unifiedDocuments||unifiedPlans)){
     return <div className="space-y-5" key={scope}>
       <Suspense fallback={<LoadingState/>}>
-        {unifiedDocuments?<DocumentAnalysis timezone={profile?.timezone}/>:<div className="space-y-5">
+        {unifiedDocuments?<>{params.has('trainingVersion')&&<Link className="text-sm text-accent underline" to="/planning?plans=all">Все планы объекта</Link>}
+          <DocumentAnalysis timezone={profile?.timezone}/></>:<div className="space-y-5">
           <PageHeader title="Планирование" description={profile?.siteName}/>
           <div className="flex flex-wrap gap-2">
-            <Link to="/planning?mode=documents" className={buttonClassName('primary')}>Документы и загрузка</Link>
+            <Link to="/documents" className={buttonClassName('primary')}>Документы и загрузка</Link>
+            <Link to="/planning?mode=requirements" className={buttonClassName('secondary')}>Рассчитать по регламентам</Link>
             <Link to="/equipment?section=works" className={buttonClassName('secondary')}>Работы объекта</Link>
           </div>
           <SavedTrainingPlans hub/>
@@ -120,7 +123,7 @@ export function PlanningPage() {
   if(activeMode==='home'&&mayReadProcurement)return <Navigate to={{pathname:'/procurement',search:params.toString()}} replace/>;
   return <div className="space-y-5" key={scope}>
     {standaloneUpload?(DEMO_MODE&&<PageHeader title="Загрузить график" actions={<Link className="text-sm text-accent underline" to={listPath}>К графикам</Link>}/>)
-      :editorOpen?<h1 className="sr-only">Редактирование графика</h1>:<PageHeader title="Планирование ТО"/>}
+      :editorOpen?<h1 className="sr-only">Редактирование графика</h1>:<PageHeader title={documentsPage?'Документы':'Планирование ТО'}/>}
     {!standaloneUpload&&<PlanningNavigation active={activeMode==='workbooks'?'graphs':'extra'}
       graphs={mayReadWorkbooks} procurement={mayReadProcurement} calendar={calendar}
        extra={<>

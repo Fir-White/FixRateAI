@@ -29,7 +29,7 @@ const blank = (day: string): ComponentInput => ({
   initial_usage: '0',
   resource_limit: null,
   resource_basis: null,
-  calendar_resource: { format_version: 1, count: 1, unit: 'year', anchor_on: day, month_end_rule: 'clip' },
+  calendar_resource: null,
 });
 function formatRemainingDays(days: number): string {
   const abs = Math.abs(days);

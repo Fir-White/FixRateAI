@@ -77,6 +77,7 @@ const routes = createRoutesFromElements(
           <Route path="/dispatcher" handle={{ roles: SECTION_ROLES.dispatcher }} element={<DispatcherPage />} />
           <Route path="/equipment" element={<EquipmentPage />} />
           <Route path="/planning" handle={{ roles: SECTION_ROLES.planning }} element={<PlanningPage />} />
+          <Route path="/documents" handle={{ roles: ["chief_engineer", "engineer"] }} element={<PlanningPage />} />
           <Route path="/procurement" handle={{ roles: SECTION_ROLES.procurement }} element={<ProcurementPage />} />
           <Route path="/planning/upload" handle={{ roles: ["chief_engineer"] }} element={<PlanningPage />} />
           <Route path="/equipment/:equipmentId" element={<EquipmentDetailPage />} />

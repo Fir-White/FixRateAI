@@ -40,7 +40,7 @@ def ensure_site_systems(connection, site_id):
 
 def initialize_site_systems(engine):
     with engine.connect() as connection:
-        sites = connection.scalars(text("SELECT site_id FROM sites WHERE is_active ORDER BY site_id")).all()
+        sites = connection.scalars(text("SELECT site_id FROM sites WHERE is_active AND NOT is_training ORDER BY site_id")).all()
     for site_id in sites:
         with engine.begin() as connection:
             ensure_site_systems(connection, site_id)

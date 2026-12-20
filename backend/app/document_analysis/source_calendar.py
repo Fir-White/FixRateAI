@@ -26,7 +26,7 @@ _MONTH_TITLES = {
     5: "Май", 6: "Июнь", 7: "Июль", 8: "Август",
     9: "Сентябрь", 10: "Октябрь", 11: "Ноябрь", 12: "Декабрь",
 }
-_HOMOGLYPHS = str.maketrans({"Т": "T", "О": "O", "т": "T", "о": "O"})
+_HOMOGLYPHS = str.maketrans({"Т": "T", "О": "O", "т": "T", "о": "O", "р":"P","Р":"P"})
 
 
 def normalize_maintenance_kind(value: str) -> str:
@@ -42,6 +42,40 @@ def _column(index):
         index,letter=divmod(index-1,26)
         name=chr(65+letter)+name
     return name
+
+
+def operation_readiness(op, marks, *, daily=False):
+    """Transfer source marks only. Normative due dates belong to the rule generator."""
+    windows=[]
+    previous=None
+    for day,mark in marks:
+        if (not daily and windows and windows[-1][1]==day-1 and mark==previous
+                and mark not in ("день","ночь","день ночь")):
+            windows[-1][1]=day
+        else:
+            windows.append([day,day])
+        previous=mark
+    reason=op.get("reason")
+    missing=[key for key in ("title","kind","frequency","minutes") if not op.get(key)]
+    issues=[]
+    if not op["title"]:
+        issues.append("unrecognized")
+    if not op["frequency"]:
+        issues.append("frequency")
+    annual=bool(re.fullmatch(r"(?:\d+\s*/\s*год|ежегодно)",op["frequency"] or "",re.I))
+    if not marks:
+        issues.append("unmarked" if annual and "month_marks" not in op and "marks" in op else "calendar")
+    if not op["minutes"] and marks:
+        issues.append("duration")
+    if reason in ("Неоднозначная отметка","Противоречивые отметки","Не указан вид ТО","Не хватает описания или периодичности"):
+        issues.append("conflict")
+    if reason=="Уточните смысл диапазона":
+        issues.append("calendar")
+    op.update(normalized_kind=normalize_maintenance_kind(op["kind"]),windows=windows,issues=issues,
+              missing=missing,readiness=dict(recognized=bool(op["title"]),complete=not missing,
+              calendar="ambiguous" if marks and ("conflict" in issues or "calendar" in issues) else "explicit" if marks else "missing",
+              period="marked" if marks else "unmarked" if "marks" in op else "unknown",load=bool(op["minutes"]),
+              planning=not reason,assignment="needs_roster" if not reason else "blocked",release=False))
 
 
 def _literal(sheet,key):
@@ -62,8 +96,8 @@ def _number(value):
     return Decimal(value.replace(",","."))
 
 
-def source_calendar(content, checksum, *, training_site=False, timezone=None, scenario=None):
-    doc=extract(content,expected_sha256=checksum)
+def source_calendar(content, checksum, *, training_site=False, timezone=None, scenario=None, site=None):
+    doc=extract(content,expected_sha256=checksum,site=site)
     return from_document(doc, training_site=training_site, timezone=timezone, scenario=scenario)
 
 
@@ -103,6 +137,7 @@ def _work_list(visible,checksum):
             excluded.append(dict(row=row,sheet=title,addresses=addresses,title=fields["title"],
                 kind=fields.get("kind"),frequency=fields.get("frequency"),minutes=minutes or None,
                 reason="Нет календарных окон" if minutes and fields["title"] else "Проверьте название и длительность"))
+            operation_readiness(excluded[-1],[])
             if len(excluded)>2000:
                 raise ValueError("Больше 2000 работ. Список не сокращён.")
     if excluded:
@@ -334,7 +369,7 @@ def _undated_works(sheet, cols, day_row, duration_col, in_minutes):
     """Keep explicit schedule rows when the sheet has no month in its header."""
     last_row = max((_coord(k)[1] for k, c in sheet.cells.items() if c.text), default=day_row)
     works = []
-    section = ""
+    section = _literal(sheet,f"{cols['B']}{day_row}") if "B" in cols and "C" in cols and not _literal(sheet,f"{cols['C']}{day_row}") else ""
     for row in range(day_row + 1, min(last_row, 2000) + 1):
         get = lambda role: _literal(sheet, f"{cols[role]}{row}") if role in cols else ""
         title, kind, frequency, volume = get("B"), get("C"), get("D"), get("E")
@@ -355,6 +390,7 @@ def _undated_works(sheet, cols, day_row, duration_col, in_minutes):
             minutes=minutes, reason=reason, parts=[], source=f"{duration_col}{row}",
             title_cell=f"{cols.get('B', 'B')}{row}", sheet=None,
         ))
+        operation_readiness(works[-1],[])
     return works
 
 
@@ -470,10 +506,24 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
         if not 1 <= (month or 0) <= 12 or days_in_band < 28:
             works = _undated_works(sheet, cols, day_row, duration_col, in_minutes)
             if works:
+                annual = days_in_band == 12 and header_year is not None and not header_month
                 reason = ("В шапке книги не найден месяц — работы показаны списком без календаря."
                           if days_in_band >= 28 else
                           f"В шапке книги указано только {days_in_band} дн. — календарь не сформирован.")
+                if annual:
+                    reason = (f"Возможный годовой график на {header_year} год. Подтвердите смысл значений "
+                              "в столбцах 1–12. Дневной календарь не сформирован.")
+                    for work in works:
+                        marks = []
+                        for index in range(1, 13):
+                            cell = f"{_column(offset+index)}{work['row']}"
+                            value = _literal(sheet, cell)
+                            if value:
+                                marks.append(dict(month=index, cell=cell, value=value))
+                        work.update(sheet=title, month_marks=marks,
+                                    reason="Требуется уточнить месяцы и сроки выполнения")
                 return dict(
+                    **({"candidate_year": header_year} if annual else {}),
                     month=None, source=title, parameters="Параметры не указаны",
                     sha256=checksum, system=_infer_system_name(sheet, title, layout, header_row),
                     capacity=None, reserve=None, roster=None, days=[], tasks=[], excluded=works,
@@ -537,7 +587,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
     tasks,excluded,windows=[],[],[]
     nonstandard_kinds={}
     row=day_row+1
-    section=""
+    section=_literal(sheet,f"{cols['B']}{day_row}") if hierarchical and day_row>header_row else ""
+    section_cell=f"{cols['B']}{day_row}" if section else None
 
     def read(col, index):
         mapped = cols.get(col)
@@ -555,14 +606,17 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
 
     while row<=last_row:
         name,kind,frequency=(read(col,row) for col in "BCD")
-        if not kind and hierarchical:
-            section=name or section
+        if (not kind and hierarchical and not frequency and not read("E",row)
+                and (not row_marks(row) or _day_band_length(sheet,row,offset)==days)):
+            if name:
+                section=name
+                section_cell=f"{cols['B']}{row}"
             row+=1
             continue
         end=row
         if row in groups:
             end,first,last=groups[row]
-            if end>last_row or any(read("C",r)!=kind or read("D",r)!=frequency for r in range(row,end+1)):
+            if end>last_row or any(normalize_maintenance_kind(read("C",r))!=normalize_maintenance_kind(kind) or read("D",r)!=frequency for r in range(row,end+1)):
                 raise ValueError("В составе комплекса разные виды ТО или периодичность.")
         elif hierarchical:
             base_marks = row_marks(row) if (not read("E", row) and kind and frequency) else ()
@@ -571,7 +625,7 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                 while (check_end < last_row
                        and read("A", check_end + 1)
                        and read("B", check_end + 1)
-                       and read("C", check_end + 1) == kind
+                       and normalize_maintenance_kind(read("C", check_end + 1)) == normalize_maintenance_kind(kind)
                        and read("D", check_end + 1) == frequency
                        and not read("E", check_end + 1)
                        and row_marks(check_end + 1) == base_marks):
@@ -580,13 +634,13 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                     and check_end < last_row
                     and not read("A", check_end + 1)
                     and read("B", check_end + 1)
-                    and read("C", check_end + 1) == kind
+                    and normalize_maintenance_kind(read("C", check_end + 1)) == normalize_maintenance_kind(kind)
                     and read("D", check_end + 1) in ("", frequency)
                     and read("E", check_end + 1)
                     and not row_marks(check_end + 1)):
                 end = check_end + 1
                 while (end < last_row and not read("A", end + 1)
-                       and read("B", end + 1) and read("C", end + 1) == kind):
+                       and read("B", end + 1) and normalize_maintenance_kind(read("C", end + 1)) == normalize_maintenance_kind(kind)):
                     end += 1
                 first, last = check_end + 1, end
                 review.append(
@@ -595,7 +649,7 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                 )
             else:
                 while (end < last_row and not read("A", end + 1)
-                       and read("B", end + 1) and read("C", end + 1) == kind):
+                       and read("B", end + 1) and normalize_maintenance_kind(read("C", end + 1)) == normalize_maintenance_kind(kind)):
                     end += 1
                 first, last = (row if read("E", row) or row == end else row + 1), end
         else:
@@ -606,20 +660,26 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
 
         labels=[dict(row=r,title=read("B",r),hours="" if in_minutes else read("E",r)) for r in range(row,end+1)]
         marks=[]
+        conflicting=False
         for d in range(1,days+1):
             col=_column(offset+d)
             marked={_literal(sheet,f"{col}{r}") for r in range(row,end+1)}-{""}
+            if kind and marked and all(normalize_maintenance_kind(v)==normalize_maintenance_kind(kind) for v in marked):
+                marked={kind}
             if len(marked)>1:
-                raise ValueError(f"Противоречивые отметки в строках {row}–{end}.")
+                conflicting=True
             if marked:
-                marks.append((d,marked.pop()))
+                marks.append((d,sorted(marked)[0]))
         reason=None
         if row in groups:
             missing=sorted(set(range(1,days+1))-{d for d,mark in marks if mark=="день ночь"})
             if missing:
                 review.append(f"Строка {row}: нет двух подтверждённых проходов за числа "
                               f"{', '.join(map(str,missing))}. Учтены только отметки книги.")
-        if not kind:
+        daily = bool(re.search(r"/\s*(?:день|ден|сут)|ежеднев|в сутки", frequency or "", re.IGNORECASE))
+        if conflicting:
+            reason="Противоречивые отметки"
+        elif not kind:
             reason="Не указан вид ТО"
         elif not marks and not frequency:
             reason="Не указаны периодичность и отметки на месяц"
@@ -627,13 +687,22 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
             reason="Нет отметок на месяц"
         elif not name or not frequency or any(not x["title"] for x in labels):
             reason="Не хватает описания или периодичности"
-        elif any(mark not in ("день ночь","ночь","день") and mark != kind
+        elif any(mark not in ("день ночь","ночь","день","одно окно") and mark != kind
                  and normalize_maintenance_kind(mark) != normalize_maintenance_kind(kind)
                  for _,mark in marks):
             reason="Неоднозначная отметка"
         try:
             duration=sum(_number(read("E",r))*(1 if in_minutes else 60) for r in range(first,last+1))
         except (ValueError,InvalidOperation):
+            duration=None
+        if any(mark=="одно окно" for _,mark in marks) and (daily or not frequency or
+                not all(mark=="одно окно" for _,mark in marks) or len(marks)!=marks[-1][0]-marks[0][0]+1):
+            reason="Противоречивые отметки"
+        if not reason and not daily and any(b[0]==a[0]+1 and b[1]==a[1] and a[1] not in ("день","ночь","день ночь","одно окно")
+                for a,b in zip(marks,marks[1:])) and not parameters and not re.fullmatch(
+                    r"(?:1\s*/\s*(?:мес(?:яц)?|кв(?:ар(?:тал)?)?|год|нед(?:елю)?)\.?|ежемесячно|ежеквартально)",frequency,re.I):
+            reason="Уточните смысл диапазона"
+        if not duration:
             duration=None
         if not duration and not reason:
             reason="Нет однозначной длительности"
@@ -649,7 +718,6 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                       minutes=duration,parts=labels,source=address,title_cell=f"{cols['B']}{row}",
                       marks=[dict(column=_column(offset+d),value=mark) for d,mark in marks])
             tasks.append(task)
-            daily = bool(re.search(r"/\s*(?:день|ден|сут)", frequency or "", re.IGNORECASE))
             for d,mark in marks:
                 if mark in ("день ночь","ночь","день"):
                     for period in mark.split():
@@ -660,6 +728,9 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
                     windows[-1]["window"][1]=d
                 else:
                     windows.append(dict(row=row,period="окно",window=[d,d],minutes=duration))
+        op=excluded[-1] if reason else tasks[-1]
+        op.update(section_cell=section_cell,marks=[dict(column=_column(offset+d),value=value) for d,value in marks])
+        operation_readiness(op,marks,daily=daily)
         row=end+1
 
     for raw_kind, kind_rows in nonstandard_kinds.items():
@@ -704,6 +775,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None):
     if other:
         excluded.extend(other["excluded"])
     result = dict(
+        fields=dict(duration=duration_col,frequency=cols.get("D"),kind=cols.get("C"),
+                    unit="minutes" if in_minutes else "hours",days=[_column(offset+d) for d in range(1,days+1)]),
         month=start.isoformat()[:7],
         source=title,
         parameters=parameter_title,

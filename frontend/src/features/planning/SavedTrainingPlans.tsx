@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Link,Navigate} from 'react-router-dom';
+import {Link,Navigate,useSearchParams} from 'react-router-dom';
 import {request} from '@/shared/api/request';
 import {useApiQuery} from '@/shared/lib/useApiQuery';
 import {Button,buttonClassName} from '@/shared/ui/Button';
@@ -10,6 +10,7 @@ const stages={draft:'Черновик',approved:'Согласован',released:
 
 export function SavedTrainingPlans({home=false,resume=false,hub=false}:{home?:boolean;resume?:boolean;hub?:boolean}){
   const [offset,setOffset]=useState(0);
+  const [params]=useSearchParams();
   const query=useApiQuery(()=>request<{items:Summary[];total:number;latest?:string;empty_site?:boolean}>(
     `/api/v1/maintenance/document-analyses?training=true&offset=${offset}`),
     [offset],undefined,`training:latest:${offset}`);
@@ -27,12 +28,16 @@ export function SavedTrainingPlans({home=false,resume=false,hub=false}:{home?:bo
     return <section className="space-y-3 rounded-2xl border border-accent/30 bg-accent/5 p-5">
       <h2 className="text-xl font-semibold">{id?'Документы загружены — график ещё не сформирован':'Подготовьте объект к обслуживанию'}</h2>
       <p>{id?'Откройте документ, проверьте найденные работы и замечания, затем сформируйте график на месяц.':'Загрузите одну или несколько книг Excel. Система покажет работы и подготовит график по известным сведениям.'}</p>
-      <Link className={buttonClassName(id?'primary':'secondary')} to={id?`/planning?mode=documents&analysis=${id}`:'/planning?mode=documents'}>
+      <Link className={buttonClassName(id?'primary':'secondary')} to={id?`/documents?analysis=${id}`:'/documents'}>
         {id?'Открыть документ и сформировать график':'Загрузить документы объекта'}</Link>
     </section>;
   }
   if(!query.data?.items?.length)return offset?<Button onClick={()=>setOffset(0)}>К последним планам</Button>:null;
   const {items,total}=query.data;
+  if(hub&&!offset&&total===1&&!params.toString()&&!items[0].stopped){
+    const plan=items[0];
+    return <Navigate replace to={`/planning?mode=documents&analysis=${plan.analysis_id}&trainingVersion=${plan.revision}&tab=plan`}/>;
+  }
   return <section aria-label="Планы ТО из Excel" className="min-w-0 space-y-3">
     {items.slice(0,home?1:10).map(plan=>{
       const month=new Date(`${plan.month}-01T12:00`).toLocaleDateString('ru-RU',{month:'long',year:'numeric'});
@@ -45,7 +50,7 @@ export function SavedTrainingPlans({home=false,resume=false,hub=false}:{home?:bo
         <Link className={buttonClassName('secondary')} to={`/planning?mode=documents&analysis=${plan.analysis_id}&trainingVersion=${plan.revision}`}>Открыть план ТО</Link>
       </article>;
     })}
-    {home&&total>1&&<Link className="text-sm text-accent underline" to="/planning">Все планы ТО ({total})</Link>}
+    {home&&total>1&&<Link className="text-sm text-accent underline" to="/planning?plans=all">Все планы ТО ({total})</Link>}
     {!home&&total>10&&<div className="flex items-center gap-2">
       <Button size="sm" variant="secondary" disabled={!offset} onClick={()=>setOffset(offset-10)}>Назад</Button>
       {offset+1}–{offset+items.length} из {total}

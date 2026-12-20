@@ -33,15 +33,7 @@ def roster(v,lock=False):
             AND NOT EXISTS (SELECT FROM site_memberships other WHERE other.user_id=m.user_id
                             AND other.site_id<>m.site_id AND other.is_active)"""),args).all()
         return {r.slot:r.user_id for r in rows} if len(valid)==3 else {}
-    tech_rows=v.session.scalars(text("""SELECT m.user_id FROM site_memberships m JOIN users u USING(user_id)
-        WHERE m.site_id=:site AND m.is_active AND u.is_active AND m.role='technician'
-        ORDER BY u.full_name, m.user_id"""),args).all()
-    if not tech_rows:
-        return {}
-    selected=list(tech_rows[:3])
-    if lock:
-        lock_workers(v,set(selected))
-    return {slot: selected[(slot - 1) % len(selected)] for slot in (1, 2, 3)}
+    return {}
 
 
 def _service_target_and_instructions(system_name: str, task: dict | None, selected_points: list[int] | None):
@@ -84,7 +76,7 @@ def dispatch(v,source,plan,expected):
     is_training=bool(db.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"),dict(site=site)))
     workers=roster(v,True)
     if not workers or expected!=fingerprint(workers):
-        raise HTTPException(409,"Для выдачи нужен хотя бы один активный техник на объекте. Обновите план.")
+        raise HTTPException(409,"Проверьте состав трёх учебных смен и обновите план.")
     if source["timezone"]!=v.principal.timezone or not source["system"]:
         raise HTTPException(409,"Сверьте систему и часовой пояс объекта.")
     jobs=plan["jobs"]
@@ -129,10 +121,15 @@ def dispatch(v,source,plan,expected):
         raise HTTPException(409,"Изменились учебные чек-листы.")
     orders=[]
     order_eq_links=[]
-    eq_rows=db.execute(text("""SELECT equipment_id,asset_code,name,location,properties->>'source_row' AS source_row
-        FROM equipment WHERE site_id=:site AND system_id=:system AND status<>'retired'"""),
-        dict(site=site,system=system)).mappings().all()
-    eq_by_row={int(r["source_row"]):r for r in eq_rows if r["source_row"] and str(r["source_row"]).isdigit()}
+    eq_rows=db.execute(text("""SELECT l.row_number,e.equipment_id,e.asset_code,e.name,e.location
+        FROM workbook_analysis_runs r
+        JOIN source_workbook_equipment l USING(site_id,book_id,version)
+        JOIN equipment e ON e.site_id=l.site_id AND e.equipment_id=l.equipment_id
+        WHERE r.site_id=:site AND r.analysis_id=:analysis AND r.source_sha256=:sha
+          AND l.sheet_name=:sheet AND e.system_id=:system AND e.status<>'retired'
+        FOR SHARE OF l,e"""),
+        dict(args,system=system,analysis=plan["analysis_id"],sheet=source["source"])).mappings().all()
+    eq_by_row={r["row_number"]:r for r in eq_rows}
     year_num, month_num = map(int, source["month"].split("-"))
     for j in jobs:
         op,check,prompt=templates[j["operation_id"]]
@@ -167,7 +164,7 @@ def dispatch(v,source,plan,expected):
         if not point_rows and task_meta:
             point_rows = [p["row"] for p in (task_meta.get("parts") or []) if p.get("hours") and p.get("row")]
         seen_eq=set()
-        for prow in point_rows:
+        for prow in [j["row"], *point_rows]:
             eq_row=eq_by_row.get(int(prow)) if prow is not None else None
             if eq_row and eq_row["equipment_id"] not in seen_eq:
                 seen_eq.add(eq_row["equipment_id"])

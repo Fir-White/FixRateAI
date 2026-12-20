@@ -59,7 +59,11 @@ test('attaches the exact open version and retries only the same preparation comm
   fakes.details.mockResolvedValue(chosen);
   fakes.workspaceRead.mockResolvedValue({workspace_id:'preparation',title:'Подготовка',revision:7,source_refs:[existing],
     source_count:1,readiness:{select_source:{allowed:true}}});
-  fakes.workspaceUpdate.mockRejectedValueOnce(new TypeError('Network unavailable')).mockResolvedValue({});
+  fakes.workspaceUpdate.mockRejectedValueOnce(new TypeError('Network unavailable')).mockImplementation(async(_id,command)=>{
+    fakes.workspaceRead.mockResolvedValue({workspace_id:'preparation',title:'Подготовка',revision:8,
+      source_refs:command.source_refs,source_count:2,readiness:{select_source:{allowed:true}}});
+    return {};
+  });
   const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>}],{
     initialEntries:['/planning?book=book&version=3&workspace=preparation']});
   render(<RouterProvider router={router}/>);
@@ -80,7 +84,7 @@ test('opens the existing lightweight workbook explicitly from the catalog',async
   fakes.schedules.mockResolvedValue({items:[{book_id:null,catalog_id:'draft',filename:book.filename,
     created_at:book.created_at,document_type:'maintenance_schedule',state:'unchecked'}],total:1,site:'Объект'});
   fakes.fromCatalog.mockResolvedValue(book);
-  const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>}],{initialEntries:['/planning']});
+  const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>}],{initialEntries:['/planning?mode=workbooks']});
   render(<RouterProvider router={router}/>);
   const file=await screen.findByRole('button',{name:/Два листа.xlsx/});
   fireEvent.pointerEnter(file);
@@ -89,14 +93,14 @@ test('opens the existing lightweight workbook explicitly from the catalog',async
   expect(await screen.findByRole('region',{name:'Редактор Excel'})).toBeVisible();
   expect(fakes.fromCatalog).toHaveBeenCalledWith('draft');
   expect(router.state.location.search).toMatch(/mode=workbooks.*book=book/);
-  expect(fakes.cells).toHaveBeenCalledWith('book',1,'',0);
+  expect(fakes.cells).toHaveBeenCalledWith('book',1,'',0,'',false);
 });
 
 test('lets the engineer change the default type and finish upload review without an edit',async()=>{
   fakes.schedules.mockResolvedValue({items:[],total:0,site:'Объект'});
   fakes.upload.mockRejectedValueOnce(new Error('Файл повреждён.')).mockResolvedValue(book);
   const router=createMemoryRouter([{path:'/planning',element:<PlanningPage/>},
-    {path:'/planning/upload',element:<PlanningPage/>}],{initialEntries:['/planning']});
+    {path:'/planning/upload',element:<PlanningPage/>}],{initialEntries:['/planning?mode=workbooks']});
   render(<RouterProvider router={router}/>);
   fireEvent.click(await screen.findByRole('link',{name:'Загрузить график'}));
   expect(router.state.location.pathname).toBe('/planning/upload');
@@ -299,7 +303,7 @@ test('shows a distinct publication status while retrying the saved workbook',asy
   expect(confirmation).toHaveTextContent('Версия 1');
   expect(fakes.saveCells).not.toHaveBeenCalled();
   fireEvent.click(within(confirmation).getByRole('button',{name:'Подтвердить применение'}));
-  expect(fakes.saveCells).toHaveBeenCalledWith('book',1,expect.objectContaining({publish_schedule:true,edits:[]}));
+  expect(fakes.saveCells).toHaveBeenCalledWith('book',1,expect.objectContaining({publish_schedule:true,edits:[]}),false);
   expect(screen.getByRole('button',{name:'Обновляем расписание…'})).toBeDisabled();
   expect(screen.queryByText('Сохраняем файл…')).not.toBeInTheDocument();
   await act(async()=>finish({workbook:schedule,registry_saved:0,last_row:0,schedule:{...failed,state:'updated',issues:[],issue_count:0}}));

@@ -229,12 +229,14 @@ def _site_info(db, site):
 def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
     db, site = v.session, v.principal.site_id
     params = dict(site=site, id=analysis)
-    if not plan or not plan.get("tasks") or not plan.get("system") or len(plan["system"]) > 256 or not plan.get("source"):
+    if not plan or not plan.get("system") or len(plan["system"]) > 256 or not plan.get("source"):
         return
+    recognized=[o for o in plan["tasks"]+plan["excluded"] if o.get("title") and o.get("kind")
+                and o.get("sheet",plan["source"])==plan["source"] and o.get("parts")]
     unlinked = db.scalar(text("""SELECT EXISTS(
         SELECT 1 FROM site_source_operations
         WHERE site_id=:site AND analysis_id=:id AND sheet=:sheet
-          AND NOT (operation ? 'reason') AND operation_template_id IS NULL
+          AND operation_template_id IS NULL
     )"""), dict(params, sheet=plan["source"]))
     if not unlinked:
         return
@@ -247,7 +249,7 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
     # A fresh object created without demo seeds has no maintenance kinds yet.
     # The source workbook carries the kind; create the referenced dictionary row
     # instead of silently dropping every operation of the uploaded schedule.
-    for task in plan["tasks"]:
+    for task in recognized:
         raw_kind = (task.get("kind") or "").strip()
         code = normalize_maintenance_kind(raw_kind)[:32]
         if not code:
@@ -263,15 +265,22 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
     }
     pending = {}
     rows = []
-    for task in plan["tasks"]:
+    # Retain the identity of templates imported before section inheritance was recorded.
+    aliases={r.identity:r.code for r in db.execute(text("""SELECT DISTINCT f.operation->>'template_identity' AS identity,o.code
+        FROM workbook_analysis_runs current_run JOIN workbook_analysis_runs prior USING(site_id,book_id)
+        JOIN site_source_operations f ON f.site_id=prior.site_id AND f.analysis_id=prior.analysis_id
+        JOIN operation_templates o ON o.site_id=f.site_id AND o.operation_template_id=f.operation_template_id
+        WHERE current_run.site_id=:site AND current_run.analysis_id=:id AND prior.version<=current_run.version
+        AND f.operation ? 'template_identity' AND NOT (prior.manifest ? 'undone')"""),params)}
+    for task in recognized:
         raw_kind = (task.get("kind") or "").strip()
         kind = normalize_maintenance_kind(raw_kind)
         type_id = types.get(kind) or types.get("DEMO-" + kind)
         if not kind or not type_id:
             continue
         # A reusable template describes the work, not a particular month or its marks.
-        identity = [kind, task["section"], task["title"], [p["title"] for p in task["parts"]]]
-        code = "EDU-" + sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+        identity = _template_identity(task)
+        code = aliases.get(identity,identity)
         pending[code] = dict(code=code, title=task["title"], kind=type_id)
         rows.append((task["row"], code))
     if not pending:
@@ -336,6 +345,11 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
         dict(site=site, id=analysis, summary=json.dumps(summary)))
 
 
+def _template_identity(task):
+    identity=[normalize_maintenance_kind(task["kind"]),task["section"],task["title"],[p["title"] for p in task["parts"]]]
+    return "EDU-"+sha256(json.dumps(identity,ensure_ascii=False).encode()).hexdigest()
+
+
 def register_school_source(v, analysis, content, checksum, *, _locked=False):
     """Part of the upload transaction (and idempotent backfill) for Excel shift schedules on any active site."""
     db, site = v.session, v.principal.site_id
@@ -344,6 +358,25 @@ def register_school_source(v, analysis, content, checksum, *, _locked=False):
     if not info:
         return
     plan = load(db, params, checksum)
+    if plan and plan.get("days") and not plan.get("fields") and not db.scalar(text(
+            "SELECT 1 FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id LIMIT 1"),params):
+        upgraded=source_calendar(bytes(content),checksum,site=site,training_site=True,timezone=info["timezone"])
+        def indexed(p):
+            return {(op.get("sheet") or p["source"],op["row"]):op for op in p["tasks"]+p["excluded"]}
+        old=indexed(plan)
+        new=indexed(upgraded) if upgraded else {}
+        if old.keys()==new.keys() and all(old[k]["title"]==op["title"] for k,op in new.items()):
+            changes=[]
+            for key,op in new.items():
+                if op.get("parts") and op.get("section") and not old[key].get("section"):
+                    op["template_identity"]=_template_identity(op)
+                changes.append(dict(params,sheet=key[0],row=key[1],data=json.dumps(op,default=str)))
+            db.execute(text("""UPDATE site_source_operations SET operation=CAST(:data AS jsonb)
+                WHERE site_id=:site AND analysis_id=:id AND sheet=:sheet AND source_row=:row"""),changes)
+            basis={k:v for k,v in upgraded.items() if k not in ("tasks","excluded")}
+            db.execute(text("""UPDATE site_source_calendars SET basis=CAST(:basis AS jsonb)
+                WHERE site_id=:site AND analysis_id=:id"""),dict(params,basis=json.dumps(basis,default=str)))
+            plan=upgraded
     if plan is not None and (not plan.get("source") or (plan.get("scenario") and not plan.get("training"))):
         has_versions = db.scalar(
             text("SELECT true FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id LIMIT 1"),
@@ -351,7 +384,7 @@ def register_school_source(v, analysis, content, checksum, *, _locked=False):
         )
         if not has_versions:
             try:
-                upgraded = source_calendar(bytes(content), checksum, training_site=True, timezone=info["timezone"])
+                upgraded = source_calendar(bytes(content), checksum, site=site, training_site=True, timezone=info["timezone"])
             except (ValueError, KeyError, OverflowError):
                 upgraded = None
             if upgraded and upgraded.get("source"):
@@ -360,7 +393,7 @@ def register_school_source(v, analysis, content, checksum, *, _locked=False):
                 plan = upgraded
     if plan is None:
         try:
-            plan = source_calendar(bytes(content), checksum, training_site=True, timezone=info["timezone"])
+            plan = source_calendar(bytes(content), checksum, site=site, training_site=True, timezone=info["timezone"])
         except (ValueError, KeyError, OverflowError):
             return  # Keep the document; the preview exposes invalid calendar parameters.
         if not plan:
@@ -402,7 +435,7 @@ def reconfigure_scenario(v, analysis_id, scenario: dict):
         plan = source_calendar(
             bytes(row["content"]),
             row["source_sha256"],
-            training_site=is_training or True,
+            site=site, training_site=True,
             timezone=tz,
             scenario=scenario,
         )
@@ -446,15 +479,31 @@ def bind_registry(db,params,plan,*,lock=False):
         AND lower(s.name)=lower(:name) ORDER BY f.source_row"""
     found={r.source_row:r for r in db.execute(text(query+(" FOR SHARE OF f,o,s" if lock else "")),
         dict(params,sheet=plan["source"],name=plan.get("system")))}
+    bindings={}
+    if not lock and found and plan.get("days"):
+        for op_id,binding in db.execute(text("""SELECT r.operation_template_id,b.binding_id
+            FROM maintenance_rules r JOIN rule_equipment b USING(site_id,maintenance_rule_id)
+            WHERE r.site_id=:site AND r.operation_template_id=ANY(CAST(:ids AS uuid[]))
+            AND r.publication_status='published' AND r.active_from<=:last AND (r.active_until IS NULL OR r.active_until>=:first)
+            AND b.valid_from<=:last AND (b.valid_to IS NULL OR b.valid_to>=:first)
+            AND r.schedule_parameters->>'catalog_publication_id' IS NULL ORDER BY b.binding_id"""),
+            dict(site=params["site"],ids=[r.operation_template_id for r in found.values()],
+                 first=date.fromisoformat(plan["days"][0]["date"]),last=date.fromisoformat(plan["days"][-1]["date"]))):
+            bindings.setdefault(op_id,[]).append(str(binding))
     missing=[]
-    for task in plan["tasks"]:
+    for task in plan["tasks"]+plan["excluded"]:
+        if task.get("sheet",plan["source"])!=plan["source"]:
+            continue
         record=found.get(task["row"])
         if not record:
-            missing.append(str(task["row"]))
+            if "reason" not in task:
+                missing.append(str(task["row"]))
             continue
         plan["system"]=record.name
         plan["system_id"]=str(record.system_id)
         task.update(operation_id=str(record.operation_template_id),title=record.title)
+        if "reason" in task:
+            task["binding_ids"]=bindings.get(record.operation_template_id,[])
     if missing:
         plan["registry_issue"]="Проверьте систему, вид ТО или изменения в реестре. Строки: "+", ".join(missing)
         if lock:

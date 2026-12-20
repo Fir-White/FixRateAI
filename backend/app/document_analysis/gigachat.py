@@ -3,9 +3,10 @@ import json
 import os
 import re
 from hashlib import sha256
-from contextlib import closing,nullcontext
+from contextlib import closing,nullcontext,contextmanager
+import socket
 import ssl
-from threading import BoundedSemaphore, Event, Lock
+from threading import BoundedSemaphore, Event, Lock, Thread
 from time import monotonic, time
 from typing import Literal
 from uuid import uuid4
@@ -187,6 +188,7 @@ class GigaChat:
         except OSError:
             raise ProviderError("invalid_ca_bundle") from None
         self._http = httpx.Client(timeout=settings.timeout, verify=context, transport=transport,
+                                  limits=httpx.Limits(max_keepalive_connections=0),
                                   follow_redirects=False, trust_env=False)
 
     def __enter__(self):
@@ -211,6 +213,31 @@ class GigaChat:
             self._guard(cancel)
             yield payload
 
+    @contextmanager
+    def _generation_wait(self,cancel,outgoing):
+        # A blocking response read must still wake up on explicit cancellation or lost access.
+        done=Event()
+        def trace(event,info):
+            if event!="connection.start_tls.complete":
+                return
+            sock=info["return_value"].get_extra_info("socket")
+            if sock is None:
+                return
+            def interrupt():
+                while not done.wait(.2):
+                    if cancel.is_set():
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        return
+            Thread(target=interrupt,daemon=True).start()
+        outgoing.update(timeout=httpx.Timeout(self.settings.timeout,read=None),extensions={"trace":trace})
+        try:
+            yield
+        finally:
+            done.set()
+
     def _request(self, method, url, cancel, *, headers, budget=None, estimated=0, **options):
         for attempt in range(self.settings.retries + 1):
             self._guard(cancel)
@@ -227,7 +254,8 @@ class GigaChat:
                 self._guard(cancel)
             delay = 0.5 * 2**attempt
             try:
-                with body,self._http.stream(method, url, headers=headers, **outgoing) as response:
+                wait=self._generation_wait(cancel,outgoing) if budget is not None else nullcontext()
+                with body,wait,self._http.stream(method, url, headers=headers, **outgoing) as response:
                     status = response.status_code
                     if status == 200:
                         data = bytearray()
@@ -346,12 +374,46 @@ periodicity — частота, duration — длительность, labor —
             {"role":"system","content":prompt},
             {"role":"user","content":json.dumps(dict(header=context,data=anchors) if context else anchors, ensure_ascii=False)}],
             response_format={"type":"json_schema","schema":schema})
-        fingerprint=sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+        fingerprint=self._fingerprint(payload)
         if self.checkpoint and not columns:
             saved=self.checkpoint(fingerprint)
             if saved is not None:
                 self.reused_blocks+=1
                 return Reply.model_validate(saved)
+        result=self._generate(payload,cancel,budget)
+        return self._parse_claims(result,anchors,dense,columns,fingerprint)
+
+    @staticmethod
+    def _fingerprint(payload):
+        return sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+    def interpret(self, anchors, *, allowed, cancel, budget, schedule=None):
+        from .engineering import EngineeringDocument, PROMPT as instructions, ScheduleMeaning, SCHEDULE_PROMPT
+        contract=EngineeringDocument
+        if schedule:
+            contract=ScheduleMeaning
+            instructions=SCHEDULE_PROMPT
+            anchors={"work_rows":schedule,"cells":anchors}
+        if allowed is not True or not anchors:
+            raise ProviderError("forbidden")
+        self._guard(cancel)
+        payload=dict(model=self.settings.model,messages=[
+            {"role":"system","content":instructions},
+            {"role":"user","content":json.dumps(anchors,ensure_ascii=False,separators=(",",":"))}],
+            response_format={"type":"json_schema","schema":contract.model_json_schema()})
+        key=self._fingerprint(payload)
+        saved=self.checkpoint(key) if self.checkpoint else None
+        try:
+            if saved is not None:
+                self.reused_blocks+=1
+                return contract.model_validate(saved),key
+            result=self._generate(payload,cancel,budget)
+            return contract.model_validate_json(result["choices"][0]["message"]["content"]),key
+        except (KeyError,IndexError,TypeError,ValueError,RecursionError):
+            raise ProviderError("invalid_response") from None
+
+    def _generate(self,payload,cancel,budget):
+        model=payload["model"]
         # Failed attempts retain their full reservation: billing may be unknown.
         budget = budget or DocumentBudget(self.settings)
         estimated = len(json.dumps(payload, ensure_ascii=False).encode())
@@ -379,7 +441,13 @@ periodicity — частота, duration — длительность, labor —
                 raise ProviderError("output_limit")
             if choice["finish_reason"] != "stop":
                 raise ValueError
-            content=choice["message"]["content"]
+            return result
+        except (KeyError,IndexError,TypeError,ValueError):
+            raise ProviderError("invalid_response") from None
+
+    def _parse_claims(self,result,anchors,dense,columns,fingerprint):
+        try:
+            content=result["choices"][0]["message"]["content"]
             parsed=CellMap.model_validate_json(content).resolve(anchors) if dense else Suggestions.model_validate_json(content)
             if any(r.source_anchor not in anchors or r.target_anchor not in anchors for r in parsed.relations):
                 raise ValueError

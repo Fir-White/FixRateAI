@@ -132,6 +132,16 @@ def test_startup_adds_missing_systems_without_changing_manual_records(installati
             assert snapshot == first
 
 
+def test_empty_training_catalog_survives_restart(installation):
+    from app.default_systems import initialize_site_systems
+    engine,_=installation
+    with engine.begin() as conn:
+        site=conn.scalar(text("INSERT INTO sites(name,is_training) VALUES ('Empty school',true) RETURNING site_id"))
+    initialize_site_systems(engine)
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM engineering_systems WHERE site_id=:site"),{"site":site})==0
+
+
 def test_parallel_default_initialization_is_idempotent_and_audited(installation):
     from app.default_systems import initialize_site_systems
     engine, _ = installation

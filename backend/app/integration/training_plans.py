@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from app.catalog_excel import write_workbook
-from app.scheduling.training_plan import optimize, validate
+from app.scheduling.training_plan import InfeasibleSchedule, optimize, validate
 from .management import _audit, _edit
 from .workbooks import require_editor
 from .training_dispatch import dispatch, roster, fingerprint
@@ -51,7 +51,7 @@ def _change(calendar, old, cmd, analysis_id):
     if (old["revision"] if old else 0) != cmd.expected_revision:
         raise HTTPException(409, "План уже изменён. Откройте последнюю версию.")
     allowed = {
-        "empty": {"calculate", "configure", "resync"},
+        "empty": {"calculate", "configure"},
         "draft": {"calculate", "configure", "move", "rebalance_move", "unlock", "approve"},
         "approved": {"release", "revise", "rebalance_move"},
         "released": {"revise", "assign", "rebalance_move"},
@@ -70,9 +70,8 @@ def _change(calendar, old, cmd, analysis_id):
     jobs = [dict(j) for j in old["jobs"]] if old else []
     change = None
     moved_job = None
-    if action in ("calculate", "configure", "resync"):
-        prior_jobs = [] if action in ("configure", "resync") else jobs
-        jobs, loads = optimize(calendar, prior_jobs)
+    if action in ("calculate", "configure"):
+        jobs, loads = optimize(calendar, jobs)
     else:
         if action in ("move", "rebalance_move", "unlock"):
             job = next((j for j in jobs if j["id"] == cmd.job_id), None)
@@ -84,25 +83,25 @@ def _change(calendar, old, cmd, analysis_id):
                 hour, minute = map(int, cmd.time.split(":"))
                 job.update(day=cmd.day, offset=((hour - 8) % 24) * 60 + minute)
                 moved_job = job
-        jobs, loads = validate(calendar, jobs, relax_window_for=cmd.job_id if action == "rebalance_move" else None)
+        jobs, loads = validate(calendar, jobs)
         if change:
             change["current"] = job["start"]
     revision = cmd.expected_revision + 1
     preserve_assigned = action == "rebalance_move" and bool(old and old.get("action") == "assign")
     preserve_released = action == "rebalance_move" and state == "released"
     for i, job in enumerate(jobs, 1):
-        if action not in ("assign", "resync", "rebalance_move"):
+        if action not in ("assign", "rebalance_move"):
             job.pop("order", None)
-        if action in ("release", "resync"):
+        if action == "release":
             job["order"] = f"НР-{calendar['month']}-{i:03}"
-    effective_action = "assign" if (action == "resync" or preserve_assigned) else action
+    effective_action = "assign" if preserve_assigned else action
     effective_state = (
         state if action == "rebalance_move"
-        else {"approve": "approved", "release": "released", "assign": "released", "resync": "released"}.get(action, "draft")
+        else {"approve": "approved", "release": "released", "assign": "released"}.get(action, "draft")
     )
     effective_order_count = (
         old.get("order_count", len(jobs)) if preserve_released
-        else (len(jobs) if action in ("release", "assign", "resync") else 0)
+        else (len(jobs) if action in ("release", "assign") else 0)
     )
     snapshot = dict(
         analysis_id=str(analysis_id),
@@ -130,9 +129,26 @@ def register_training(app, views, path, preview):
         return plan
 
     @app.get(path)
-    def read_training(analysis_id: UUID, response: Response, revision: int | None = Query(None, ge=1), v=Depends(views)):
+    def read_training(analysis_id: UUID, response: Response, revision: int | None = Query(None, ge=1),
+                      capacity_minutes: int | None = Query(None, ge=1, le=1440), v=Depends(views)):
         source = calendar(v, analysis_id, response, allow_undone_history=revision is not None)
         plan = _version(v, analysis_id, revision)
+        if capacity_minutes is not None:
+            if not plan or source["stopped"] or source["replaced"] or plan["revision"]!=_version(v,analysis_id)["revision"]:
+                raise HTTPException(409,"Для сравнения откройте последнюю действующую версию расчёта.")
+            if capacity_minutes+source["reserve"]>1440:
+                raise HTTPException(422,"Фонд ТО вместе с резервом превышает длительность смены.")
+            comparison=dict(capacity=capacity_minutes, baseline=source["capacity"], baseline_peak=max(plan["loads"]),
+                            minutes=sum(plan["loads"]),excluded=len(source["excluded"]),peak=None,feasible=False)
+            try:
+                jobs, loads = optimize(dict(source,capacity=capacity_minutes),plan["jobs"])
+            except InfeasibleSchedule as exc:
+                comparison["reason"]=exc.detail
+            else:
+                if {j["id"] for j in jobs}!={j["id"] for j in plan["jobs"]}:
+                    raise HTTPException(409,"Изменился состав заданий. Обновите расчёт.")
+                comparison.update(feasible=True,peak=max(loads),loads=loads)
+            return dict(revision=plan["revision"],comparison=comparison)
         history = v.session.execute(text("""SELECT revision,created_at,snapshot->>'action' AS action
             FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id
             ORDER BY revision DESC LIMIT 100"""), dict(site=v.principal.site_id, id=analysis_id)).mappings().all()
@@ -172,6 +188,14 @@ def register_training(app, views, path, preview):
                 if previous["intent"] != intent:
                     raise HTTPException(409, "Ключ повтора уже использован.")
                 return receipt(previous["snapshot"])
+            if command.action in {"approve", "release", "assign", "resync", "rebalance_move"}:
+                training = v.session.scalar(text(
+                    "SELECT is_training FROM sites WHERE site_id=:site AND is_active FOR SHARE"), params)
+                if not training and (command.action != "rebalance_move" or v.session.scalar(text("""
+                    SELECT EXISTS (SELECT 1 FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id
+                    AND snapshot->>'action'='assign')"""), params)):
+                    raise HTTPException(409, "План с условными сменами доступен только для предварительного расчёта. "
+                                             "Для выпуска нужны подтверждённые смены и исполнители объекта.")
             # Backfill missing 064->065 registry links on pre-065 drafts before locking and validating bindings.
             backfill_school_registry(v, analysis_id, _locked=True)
             source = calendar(v, analysis_id, response)
@@ -197,28 +221,15 @@ def register_training(app, views, path, preview):
                 reconfigure_scenario(v, analysis_id, current_cfg)
                 source = calendar(v, analysis_id, response)
             if command.action == "resync_preview":
-                prev_unstarted = v.session.scalar(text("""
-                    SELECT count(*) FROM work_orders
-                    WHERE site_id=:site
-                      AND status IN ('draft', 'assigned')
-                      AND (operation_snapshot ? 'training_source')
-                      AND coalesce(operation_snapshot->>'training_source', '') <> :sha
-                """), dict(site=params["site"], sha=source["sha256"])) or 0
-                in_progress_untouched = v.session.scalar(text("""
-                    SELECT count(*) FROM work_orders
-                    WHERE site_id=:site
-                      AND status NOT IN ('draft', 'assigned', 'cancelled')
-                      AND (operation_snapshot ? 'training_source')
-                      AND coalesce(operation_snapshot->>'training_source', '') <> :sha
-                """), dict(site=params["site"], sha=source["sha256"])) or 0
                 preview_jobs, _ = optimize(source, [])
                 return dict(
                     preview=True,
                     analysis_id=str(analysis_id),
                     month=source["month"],
-                    will_cancel=int(prev_unstarted),
-                    will_create=len(preview_jobs),
-                    in_progress_untouched=int(in_progress_untouched),
+                    will_cancel=0,
+                    will_create=0,
+                    draft_jobs=len(preview_jobs),
+                    excluded=len(source["excluded"]),
                     tasks_count=len(source.get("tasks") or []),
                 )
             bind_registry(v.session, params, source, lock=True)
@@ -277,42 +288,6 @@ def register_training(app, views, path, preview):
                               AND status IN ('assigned', 'active')
                         """), dict(site=params["site"], wo_id=task_id, uid=new_user, start_at=new_start, end_at=new_end))
                         _audit(v, "work_orders", task_id, "training_rebalance_move", dict(analysis_id=str(analysis_id), revision=result["revision"], day=moved["day"]))
-            elif command.action == "resync":
-                # Safely cancel unstarted previous Excel orders so the updated version replaces them cleanly.
-                prev_ids = v.session.scalars(text("""
-                    SELECT work_order_id FROM work_orders
-                    WHERE site_id=:site
-                      AND status IN ('draft', 'assigned')
-                      AND (operation_snapshot ? 'training_source')
-                      AND coalesce(operation_snapshot->>'training_source', '') <> :sha
-                """), dict(site=params["site"], sha=source["sha256"])).all()
-                if prev_ids:
-                    v.session.execute(text("""
-                        UPDATE work_assignments SET status='cancelled', released_at=now()
-                        WHERE site_id=:site AND work_order_id=ANY(CAST(:ids AS uuid[]))
-                          AND status IN ('assigned', 'active')
-                    """), dict(site=params["site"], ids=list(prev_ids)))
-                    v.session.execute(text("""
-                        UPDATE work_orders SET status='cancelled', revision=revision+1
-                        WHERE site_id=:site AND work_order_id=ANY(CAST(:ids AS uuid[]))
-                    """), dict(site=params["site"], ids=list(prev_ids)))
-                roster_fp = fingerprint(roster(v))
-                if roster_fp:
-                    try:
-                        with v.session.begin_nested():
-                            dispatch(v, source, result, roster_fp)
-                    except HTTPException:
-                        result["state"] = "draft"
-                        result["action"] = "calculate"
-                        result["order_count"] = 0
-                        for j in result["jobs"]:
-                            j.pop("order", None)
-                else:
-                    result["state"] = "draft"
-                    result["action"] = "calculate"
-                    result["order_count"] = 0
-                    for j in result["jobs"]:
-                        j.pop("order", None)
             v.session.execute(text("""INSERT INTO training_plan_versions
                 (site_id,analysis_id,revision,actor_id,request_id,intent,snapshot)
                 VALUES (:site,:id,:rev,:actor,:key,CAST(:intent AS jsonb),CAST(:snapshot AS jsonb))"""),

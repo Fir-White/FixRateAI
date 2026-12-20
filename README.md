@@ -4,6 +4,8 @@
 
 # FixRate AI
 
+[Инженерный разбор графиков и уточнения · 20.12.2026](docs/releases/2026-12-20-engineering.md)
+
 [FixRate AI 2.0: учебный объект от Excel до приёмки](docs/releases/2026-12-15-document-intelligence.md) · [Что реализовано и что остаётся](docs/product/PRODUCT_SPECIFICATION.md). Рабочая ветка, не производственный релиз.
 
 **Плановое техническое обслуживание — от регламента до принятого отчёта.**

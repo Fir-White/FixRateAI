@@ -27,6 +27,7 @@ export const pageLoaders = {
 const byPath: Record<string, () => Promise<unknown>> = {
   "/assistant": pageLoaders.AssistantPage,
   "/planning": pageLoaders.PlanningPage,
+  "/documents": pageLoaders.PlanningPage,
   "/procurement": pageLoaders.ProcurementPage,
   "/equipment": pageLoaders.EquipmentPage,
   "/calendar": pageLoaders.CalendarPage,

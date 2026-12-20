@@ -122,6 +122,19 @@ def _regions(cells,max_cells,max_bytes):
         yield current,context
 
 
+def permitted_relation(kind,types):
+    permitted={
+        "belongs_to":{("equipment","system"),("point","route")},
+        "installed_in":{("component","equipment")},
+        "priced_at":{("resource","price"),("component","price"),("operation","price")},
+        "located_at":{("equipment","location"),("point","location"),("system","location")},
+        "part_of":{("component","equipment"),("equipment","system"),("point","route"),("operation","norm")},
+        "requires":{(a,b) for a in ("operation","norm","route") for b in ("resource","labor","duration","component")},
+        "serviced_by":{(a,b) for a in ("equipment","system","component") for b in ("operation","norm","route")},
+    }
+    return kind=="references" or types in permitted.get(kind,())
+
+
 def analyze_document(document, provider, *, budget, allowed=False, cancel=None, max_cells=200, max_bytes=24000,
                      deadline=None, release=None, progress=None):
     if allowed is not True:
@@ -276,16 +289,7 @@ def analyze_document(document, provider, *, budget, allowed=False, cancel=None, 
                     continue
                 raise ValueError("Связь не подтверждена двумя уникальными свидетельствами")
             types=(nodes[left[0]]["kind"],nodes[right[0]]["kind"])
-            permitted={
-                "belongs_to":{("equipment","system"),("point","route")},
-                "installed_in":{("component","equipment")},
-                "priced_at":{("resource","price"),("component","price"),("operation","price")},
-                "located_at":{("equipment","location"),("point","location"),("system","location")},
-                "part_of":{("component","equipment"),("equipment","system"),("point","route"),("operation","norm")},
-                "requires":{(a,b) for a in ("operation","norm","route") for b in ("resource","labor","duration","component")},
-                "serviced_by":{(a,b) for a in ("equipment","system","component") for b in ("operation","norm","route")},
-            }
-            if relation.kind in permitted and types not in permitted[relation.kind]:
+            if not permitted_relation(relation.kind,types):
                 issues.append("RELATION_TYPE_CONFLICT")
                 continue
             payload=dict(source_id=left[0],target_id=right[0],kind=relation.kind,status="review")

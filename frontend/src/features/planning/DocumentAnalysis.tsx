@@ -9,6 +9,7 @@ import {hasPermission} from '@/shared/lib/roles';
 import {TrainingBoard} from './TrainingBoard';
 import {AnalysisExcelEditor} from './AnalysisExcelEditor';
 import type {Calendar} from './SourceCalendar';
+import {OperationReview,PendingWindows} from './OperationReview';
 
 const base='/api/v1/maintenance/document-analyses';
 const DocumentMonth=lazy(()=>import('./DocumentMonth'));
@@ -16,19 +17,31 @@ type Page<T>={items:T[];total:number};
 type Run={analysis_id:string;book_id?:string;filename:string;version:number;state:string;revision:number;error_code?:string;batch_pending?:boolean;
   training_revision?:number;training_state?:string;created_at?:string;updated_at?:string;external_consent?:boolean;
   source_sha256:string;manifest:{provider?:string;candidate_count?:number;relation_count?:number;linked_rows?:number;
+    engineering?:{rules:number;entities:number;ambiguities:number;rows:number;context_cells:number;rejected?:number;rejected_links?:number;local_facts?:number;
+      categories?:Record<string,string>;points?:Record<string,number[]>};
     created_systems?:number;created_equipment?:number;updated_equipment?:number;unchanged_equipment?:number;
     school_operations?:number;school_created_operations?:number;school_excluded?:number;school_system_created?:number;
     source_tasks?:number;registry_review?:number;registry_conflicts?:number;registry_waiting?:number;undone?:boolean;
     cancelled_orders?:number;retired_equipment?:number;preserved_equipment?:number;restored_equipment?:number;retired_systems?:number;
-    progress?:{finished:number;total:number;skipped:number;reused:number;mapped:number};mapped?:number;reused_blocks?:number;
+    dispatch_pending?:boolean;sent_at?:string;
+    progress?:{finished:number;total:number;skipped:number;reused:number;mapped:number;
+      done?:number;steps?:number;stage?:string;cells?:number;checked?:number};mapped?:number;reused_blocks?:number;
     blocks_finished?:number;blocks_total?:number;external_requests?:number;issues?:(string|{code:string})[]}};
 type Candidate={id:string;kind:string;value:string;evidence:{sheet:string;address:string};
   effect?:string;
+  attributes?:Record<string,{sheet:string;address:string;text:string}>;
+  registry?:{equipment_id:string};
+  reason?:string;calendar_issue?:string;
   verified_row?:{fields:Record<string,{sheet:string;address:string;text:string}>};
   measurement?:{amount:string;unit:string}|null;
   material?:{modification:string;unit:string;asset_code?:string;state:string;price?:string;currency?:string;price_analysis_id?:string};
   relations?:{id:string;kind:string;target_id:string}[]};
 type Match={state:string;preview_sha256?:string;previous_analysis_id?:string;matches:{equipment_id:string;name:string;revision:number}[]};
+const fieldLabels:Record<string,string>={name:'Название',system_code:'Код системы',system_name:'Система',
+  asset_code:'Инвентарный номер',serial_number:'Серийный номер',quantity:'Количество'};
+const reasons:Record<string,string>={identity:'Уточните объект обслуживания',conflict:'Противоречие в источнике',
+  unit:'Уточните единицу измерения',missing:'Не хватает данных',scope:'Уточните область действия',
+  meaning:'Уточните значение',relation:'Проверьте связь'};
 type CalendarResponse={calendar:Calendar|null;notice?:string};
 const states:Record<string,string>={queued:'В очереди',running:'Обрабатывается',partial:'Нужна проверка',
   completed:'Готово',failed:'Не удалось обработать',cancelled:'Остановлено'};
@@ -38,7 +51,7 @@ const stateTone:Record<string,string>={queued:'bg-white/[0.06] text-ink-soft',ru
 const errorLabels:Record<string,string>={
   INVALID_SOURCE:'Не удалось прочитать файл как книгу Excel. Проверьте формат .xlsx и загрузите файл снова.',
   ANALYSIS_LIMIT:'Документ слишком большой для полного анализа. Файл сохранён, доступна известная часть.',
-  EXTERNAL_OUTCOME_UNKNOWN:'Неизвестно, списана ли оплата внешнего запроса. Повторный анализ отключён до сверки с провайдером.',
+  EXTERNAL_OUTCOME_UNKNOWN:'Ответ GigaChat не получен. Пока списание не проверено, повторная отправка заблокирована. Файл сохранён.',
   EXTERNAL_QUOTA:'Внешний ИИ ограничил запросы. Выполнен локальный разбор без передачи данных.',
   EXTERNAL_UNAVAILABLE:'Внешний ИИ недоступен. Выполнен локальный разбор без передачи данных.',
   EXTERNAL_DISABLED:'Внешняя обработка отключена. Выполнен локальный разбор.',
@@ -56,6 +69,8 @@ const links:Record<string,string>={belongs_to:'относится к',installed_
 const pending=(run:Run)=>!!run.batch_pending||['queued','running'].includes(run.state);
 const units:Record<string,string>={person_minute:'чел.-мин',minute:'мин',day:'сут.',week:'нед.',month:'мес.',year:'г.'};
 const effects:Record<string,string>={create:'Оборудование добавлено',fill_serial:'Серийный номер дополнен',
+  calendar:'Распознано в составе графика. Отдельное подтверждение ячейки не требуется.',
+  system_create:'Система добавлена',system_support:'Система уже есть в реестре',
   support:'Подтверждено источником без изменения полей',changed:'Запись изменилась после импорта',
   conflict:'Противоречие в источниках',waiting:'Ожидается система',confirmed:'Связь подтверждена инженером'};
 const message=(e:unknown)=>e instanceof Error?e.message:'Нет ответа от сервера';
@@ -103,6 +118,22 @@ function EvidenceMatch({path}:{path:string}) {
   </div>;
 }
 
+function BookHistory({book,current}:{book:string;current:string}){
+  const [offset,setOffset]=useState(0);
+  const history=useApiQuery(()=>request<Page<Run>>(`${base}?book_id=${encodeURIComponent(book)}&offset=${offset}`),
+    [book,offset],page=>page.items.some(pending));
+  if(!history.data)return <p role="status">{history.error||'Загружаем историю книги…'}</p>;
+  return <section className="space-y-2 rounded-2xl border border-line p-4 text-sm">
+    <h3 className="font-semibold">Версии и проверки книги</h3>
+    {history.data.items.map(run=><Link className="block text-accent underline" key={run.analysis_id}
+      aria-current={current===run.analysis_id?'page':undefined} to={`/documents?analysis=${run.analysis_id}&tab=history`}>
+      Версия {run.version} · {run.created_at&&new Date(run.created_at).toLocaleString('ru-RU')} · {run.manifest.undone?'Импорт отменён':states[run.state]}
+      {current===run.analysis_id?' · открыта':''}
+    </Link>)}
+    <Pager offset={offset} total={history.data.total} size={25} onChange={setOffset}/>
+  </section>;
+}
+
 function Pager({offset,total,size,onChange}:{offset:number;total:number;size:number;onChange:(n:number)=>void}){
   if(total<=size)return null;
   return <div className="flex flex-wrap items-center gap-2">
@@ -112,7 +143,7 @@ function Pager({offset,total,size,onChange}:{offset:number;total:number;size:num
   </div>;
 }
 
-function Candidates({id,waiting}:{id:string;waiting:boolean}){
+function Candidates({id,waiting,onOpenRow}:{id:string;waiting:boolean;onOpenRow:(row:number,sheet?:string)=>void}){
   const [offset,setOffset]=useState(0);
   const [view,setView]=useState('review');
   const path=`${base}/${encodeURIComponent(id)}/candidates`;
@@ -132,7 +163,16 @@ function Candidates({id,waiting}:{id:string;waiting:boolean}){
     {items.map(n=><article key={n.id} className="space-y-2 rounded-xl border border-line p-3 [overflow-wrap:anywhere]">
       <p className="text-sm text-muted">{kinds[n.kind]??n.kind} · {n.evidence.sheet}!{n.evidence.address}</p>
       <strong className="break-words">{n.value}</strong>
+      {n.calendar_issue&&<div className="space-y-2 text-sm">
+        <p>{n.calendar_issue}. Работа сохранена вне графика.</p>
+        <button type="button" className="text-accent underline" onClick={()=>onOpenRow(Number(n.evidence.address.match(/\d+$/)?.[0]),n.evidence.sheet)}>Открыть строку в таблице</button>
+      </div>}
       {n.effect&&effects[n.effect]&&<p>{effects[n.effect]}</p>}
+      {n.reason&&<p>{reasons[n.reason]}</p>}
+      {Object.entries(n.attributes??{}).map(([field,ref])=>
+        <p key={field} className="break-words">{fieldLabels[field]??kinds[field]??field}: {ref.text} · {ref.sheet}!{ref.address}</p>)}
+      {n.registry?.equipment_id&&['create','support','fill_serial'].includes(n.effect??'')&&
+        <Link className="text-accent underline" to={`/equipment/${n.registry.equipment_id}`}>Открыть оборудование</Link>}
       {n.verified_row&&<details>
         <summary className="cursor-pointer">Исходные ячейки строки</summary>
         {Object.values(n.verified_row.fields).map(f=><p key={f.address}>{f.sheet}!{f.address} · {f.text}</p>)}
@@ -198,14 +238,17 @@ function RetryAnalysis({run,onChanged}:{run:Run;onChanged:()=>void}){
   const [busy,setBusy]=useState(false);
   const [error,fail]=useState('');
   const key=useRef('');
-  if(run.error_code==='EXTERNAL_OUTCOME_UNKNOWN')return <Callout tone="warning">Неизвестно, списана ли оплата. Повтор анализа заблокирован до сверки с провайдером.</Callout>;
+  const localOnly=run.error_code==='EXTERNAL_OUTCOME_UNKNOWN';
   async function retry(){
     if(busy)return;
     setBusy(true);fail('');
     key.current ||= crypto.randomUUID();
     try{
-      const result=await request<Run>(`${base}/${run.analysis_id}/retry`,{method:'POST',body:JSON.stringify({
-        expected_revision:run.revision,request_id:key.current,external_consent:consent})});
+      const body=localOnly?{request_id:key.current,book_id:run.book_id,version:run.version,
+        source_sha256:run.source_sha256,include_analysis:true,external_consent:false}:
+        {expected_revision:run.revision,request_id:key.current,external_consent:consent};
+      const result=await request<Run>(localOnly?`${base}/existing`:`${base}/${run.analysis_id}/retry`,
+        {method:'POST',body:JSON.stringify(body)});
       setParams(previous=>{
         const next=new URLSearchParams(previous);
         next.set('mode','documents');
@@ -216,6 +259,11 @@ function RetryAnalysis({run,onChanged}:{run:Run;onChanged:()=>void}){
       onChanged();
     }catch(e){fail(message(e));setBusy(false);}
   }
+  if(localOnly)return run.book_id&&run.source_sha256?<div className="space-y-2 text-sm">
+    <p>Можно заново разобрать версию {run.version} без отправки в GigaChat и без оплаты. Предыдущие результаты останутся в истории.</p>
+    <Button disabled={busy} onClick={()=>void retry()}>{busy?'Запускаем разбор…':'Разобрать локально'}</Button>
+    {error&&<p role="alert">{error}</p>}
+  </div>:null;
   return <details className="rounded-xl border border-line p-3 text-sm">
     <summary className="cursor-pointer font-semibold">Повторить анализ</summary>
     <p className="my-2">Создастся новый анализ. Сохранённые версии плана останутся прежними.</p>
@@ -226,14 +274,33 @@ function RetryAnalysis({run,onChanged}:{run:Run;onChanged:()=>void}){
   </details>;
 }
 
-function BackgroundStatus({run}:{run:Run}){
+function progressValue(run:Run){
   const p=run.manifest.progress;
-  const active=run.state==='running'||run.state==='queued';
-  if(!active)return null;
+  const max=p?.steps||p?.total||1;
+  const value=p?.done??p?.finished??0;
+  return {max,value,percent:Math.floor(100*value/max)};
+}
+
+function BackgroundStatus({run}:{run:Run}){
+  const {progress:p,dispatch_pending:waiting,sent_at:sent}=run.manifest;
+  if(!['queued','running'].includes(run.state))return null;
+  const {max,value,percent}=progressValue(run);
+  const seconds=sent?Math.max(0,Math.floor((Date.parse(run.updated_at??sent)-Date.parse(sent))/1000)):0;
+  const stages:Record<string,string>={request:'Готовим запрос',verify:'Проверяем ответ',match:'Сопоставляем данные',save:'Сохраняем результат'};
+  const label=run.state==='queued'?'В очереди':waiting?'Ждём ответ GigaChat':
+    stages[p?.stage??'']??(p?.total?'Проверяем данные':'Читаем книгу');
   return <div className="space-y-2 rounded-xl border border-line bg-accent/5 p-4 text-sm">
-    <strong role="status">{run.state==='queued'?'Файл сохранён, ожидает обработки':p?.total?`Обработано блоков: ${p.finished} из ${p.total}`:'Проверяем структуру книги'}</strong>
-    {!!p?.total&&<progress className="block h-2 w-full overflow-hidden rounded-full appearance-none bg-white/10 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" aria-label="Обработано блоков" value={p.finished} max={p.total}/>}
-    <p className="text-muted">Обработка продолжается на сервере. Можно закрыть страницу — результат останется в документах и уведомлениях.</p>
+    <div className="flex items-center justify-between gap-2">
+      <strong role="status">{label}</strong>
+      <strong className="text-lg tabular-nums text-accent">{percent}%</strong>
+    </div>
+    <progress className="block h-2 w-full overflow-hidden rounded-full appearance-none bg-white/10 [&::-webkit-progress-bar]:bg-transparent [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" aria-label="Выполнено этапов анализа" value={value} max={max}/>
+    <div className="flex flex-wrap justify-between gap-2 text-muted tabular-nums">
+      {p?.steps&&<span>Этапов завершено: {value} из {max}</span>}
+      {waiting&&sent&&<span>Ожидание: {Math.floor(seconds/60)}:{String(seconds%60).padStart(2,'0')}</span>}
+    </div>
+    {!!p?.cells&&<p className="text-muted">Проверено ячеек: {p.checked??0} из {p.cells} · Частей: {p.finished} из {p.total}</p>}
+    {waiting&&<p className="text-muted">Процент обновится после ответа. Можно закрыть страницу.</p>}
   </div>;
 }
 
@@ -242,7 +309,12 @@ function formatMinutes(minutes:number|null|undefined){
   return minutes<60?`${Math.round(minutes)} мин`:`${(minutes/60).toLocaleString('ru-RU',{maximumFractionDigits:2})} ч`;
 }
 
-function WorksTab({calendar,notice,onSwitchTab,onOpenRow}:{calendar:Calendar|null;notice?:string;onSwitchTab:(tab:string)=>void;onOpenRow:(row:number,sheet?:string)=>void}){
+const categoryNames:Record<string,string>={round:'Обход',inspection:'Осмотр и контроль',measurement:'Измерение',
+  testing:'Проверка действия',service:'Обслуживание',repair:'Устранение неисправностей',records:'Документация',other:'Прочее'};
+const assignmentNames:Record<string,string>={blocked:'Назначение недоступно',needs_plan:'Нужен расчёт плана',
+  needs_release:'Назначение после выпуска',needs_roster:'Нужна смена',available:'Можно назначить исполнителя',assigned:'Исполнитель назначен'};
+
+function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow}:{calendar:Calendar|null;source?:Run;meaning?:Run['manifest']['engineering'];notice?:string;onSwitchTab:(tab:string)=>void;onOpenRow:(row:number,sheet?:string)=>void}){
   const [showAllTasks,setShowAllTasks]=useState(false);
   const [showAllExcluded,setShowAllExcluded]=useState(false);
   if(!calendar)return <div className="space-y-3 rounded-xl border border-line p-4">
@@ -252,11 +324,28 @@ function WorksTab({calendar,notice,onSwitchTab,onOpenRow}:{calendar:Calendar|nul
     <Button variant="secondary" onClick={()=>onSwitchTab('excel')}>Открыть исходную таблицу</Button>
   </div>;
   const tasks=calendar.tasks??[];
+  function composition(work:Calendar['tasks'][number]){
+    if(!meaning?.categories)return null;
+    const category=categoryNames[work.category??meaning.categories[work.row]];
+    const points=work.point_rows??meaning.points?.[work.row];
+    return <div className="text-sm text-muted">
+      <p>{category?`${work.category_source==='title'?'По названию':'GigaChat'} · ${category}`:'Вид работы требует уточнения'}</p>
+      {work.parts?.length>1&&<details>
+        <summary className="cursor-pointer text-accent">{points?`Точки обслуживания: ${points.length}${work.point_source==='source'?' · по строкам Excel':''}`:'Уточнить состав работы'}</summary>
+        <ol>{work.parts.slice(1).map(part=><li key={part.row}>
+          <button type="button" className="py-1 text-left hover:underline" onClick={()=>onOpenRow(part.row,calendar?.source)}>
+            {part.row} · {points?(points.includes(part.row)?'Точка':'Действие'):'Строка'} · {part.title}
+          </button>
+        </li>)}</ol>
+      </details>}
+    </div>;
+  }
   const excluded=calendar.excluded??[];
   const hasCalendar=!!calendar.source&&!!calendar.days?.length&&tasks.length>0;
   const total=calendar.count??tasks.length;
   const visibleTasks=showAllTasks?tasks:tasks.slice(0,50);
-  const visibleExcluded=showAllExcluded?excluded:excluded.slice(0,20);
+  const other=excluded.filter(o=>!calendar.fields||!o.issues||o.sheet&&o.sheet!==calendar.source);
+  const visibleExcluded=showAllExcluded?other:other.slice(0,20);
   return <div role="region" aria-label="Работы из документа" className="space-y-5">
     <section className="space-y-3 rounded-2xl border border-line p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -279,8 +368,9 @@ function WorksTab({calendar,notice,onSwitchTab,onOpenRow}:{calendar:Calendar|nul
       </div>}
     </section>
 
+    {calendar.fields&&<OperationReview plan={calendar} source={source?.book_id?{book_id:source.book_id,version:source.version}:undefined} open={onOpenRow}/>}
     {tasks.length>0&&<section className="space-y-2">
-      <h3 className="font-semibold">В графике · {tasks.length}</h3>
+      <h3 className="font-semibold">Готово к планированию · {tasks.length}</h3>
       <div className="divide-y divide-line rounded-2xl border border-line">
         {visibleTasks.map(task=>{
           const sheet=calendar.source??'';
@@ -290,7 +380,9 @@ function WorksTab({calendar,notice,onSwitchTab,onOpenRow}:{calendar:Calendar|nul
               <span className="rounded-md bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent">В графике</span>
             </div>
             {task.section&&<p className="text-xs text-muted">{task.section}</p>}
+            {composition(task)}
             <p className="text-sm text-ink-soft">{task.kind||'Вид ТО не указан'} · {task.frequency||'Периодичность не указана'} · {formatMinutes(task.minutes)}</p>
+            {task.readiness&&<p className="text-xs text-muted">{assignmentNames[task.readiness.assignment]} · {task.readiness.released?'Наряд выпущен':task.readiness.release?'Готово к выпуску':'Выпуск недоступен'}</p>}
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
               <span>Источник: {sheet||'книга'} · строка {task.row}{task.source?` · ${task.source}`:''}</span>
               <button type="button" className="font-medium text-accent underline" onClick={()=>onOpenRow(task.row,sheet)}>Открыть строку в таблице</button>
@@ -301,44 +393,57 @@ function WorksTab({calendar,notice,onSwitchTab,onOpenRow}:{calendar:Calendar|nul
       {tasks.length>50&&!showAllTasks&&<Button variant="secondary" onClick={()=>setShowAllTasks(true)}>Показать все работы · осталось {tasks.length-50}</Button>}
     </section>}
 
-    {excluded.length>0&&<section className="space-y-2">
-      <h3 className="font-semibold">{hasCalendar?'Вне графика и требуют проверки':'Требуют проверки или не включены в календарь'} · {excluded.length}</h3>
-      <p className="text-sm text-muted">Строки не удалены: сохранены причина и исходная позиция.</p>
+    {other.length>0&&<section className="space-y-2">
+      <h3 className="font-semibold">Требуется уточнить календарную привязку · {other.length}</h3>
       <div className="divide-y divide-line rounded-2xl border border-line">
         {visibleExcluded.map((row,index)=><article key={`${row.sheet??calendar.source}:${row.row}:${index}`} className="space-y-1 p-4 [overflow-wrap:anywhere]">
           <strong className="text-sm">{row.title||'Название не определено'}</strong>
+          {meaning?.categories&&<p className="text-sm text-muted">{categoryNames[row.category??meaning.categories[row.row]]||'Вид работы требует уточнения'}</p>}
           {row.section&&<p className="text-xs text-muted">{row.section}</p>}
           <p className="text-sm text-ink-soft">{[row.kind||'Вид ТО не указан',row.frequency||'Периодичность не указана',row.minutes?formatMinutes(row.minutes):'Длительность не указана'].join(' · ')}</p>
           {row.reason&&<p className="text-sm text-amber-200">{row.reason}</p>}
+          <button type="button" className="text-sm text-accent underline" onClick={()=>onOpenRow(row.row,row.sheet??calendar.source)}>Открыть строку {row.row} в таблице</button>
+          {!!row.month_marks?.length&&<details className="text-sm text-muted">
+            <summary className="cursor-pointer">Значения по предполагаемым месяцам · {row.month_marks.length}</summary>
+            <ul>{row.month_marks.map(mark=><li key={mark.cell}>
+              {new Date(2000,mark.month-1,1).toLocaleString('ru-RU',{month:'long'})}: {mark.value} ({mark.cell})
+            </li>)}</ul>
+          </details>}
           <p className="text-xs text-muted">Источник: {row.sheet??calendar.source??'книга'} · строка {row.row}</p>
         </article>)}
       </div>
-      {excluded.length>20&&!showAllExcluded&&<Button variant="secondary" onClick={()=>setShowAllExcluded(true)}>Показать все · осталось {excluded.length-20}</Button>}
+      {other.length>visibleExcluded.length&&<Button variant="secondary" onClick={()=>setShowAllExcluded(true)}>Показать все · осталось {other.length-visibleExcluded.length}</Button>}
     </section>}
   </div>;
 }
 
-function PlanTab({calendar,id}:{calendar:Calendar|null;id:string}){
+function PlanTab({calendar,id,onScenarioChanged}:{calendar:Calendar|null;id:string;onScenarioChanged:()=>void}){
   const usable=!!calendar&&!!calendar.source&&!!calendar.days?.length&&(calendar.tasks?.length??0)>0;
   if(!usable)return <div className="space-y-3 rounded-xl border border-line p-4">
+    {calendar&&<PendingWindows plan={calendar}/>}
     <h3 className="font-semibold">График по документу</h3>
     <p className="text-sm text-muted">{calendar?.review?.[0]||'В этом документе не найден календарь по дням и сменам. Сначала проверьте список работ и замечания к разбору.'}</p>
     <p className="text-sm text-muted">Чтобы построить график, нужны работы с видом ТО, периодичностью, длительностью, явными днями месяца и сменами. Файл можно дополнить или исправить в исходной таблице.</p>
   </div>;
-  return <TrainingBoard source={calendar} path={`${base}/${encodeURIComponent(id)}/training-plan`}/>;
+  return <><PendingWindows plan={calendar}/><TrainingBoard source={calendar} path={`${base}/${encodeURIComponent(id)}/training-plan`} onScenarioChanged={onScenarioChanged}/></>;
 }
 
 function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onChanged:()=>void}){
   const {profile}=useSession();
   const [params,setParams]=useSearchParams();
-  const runQuery=useApiQuery(()=>request<Run>(`${base}/${encodeURIComponent(id)}`),[id],run=>pending(run));
+  const [opened,remember]=useState({plan:false,excel:false});
+  const runQuery=useApiQuery(()=>request<Run>(`${base}/${encodeURIComponent(id)}`),[id],run=>pending(run),
+    undefined,{pollMs:1000,retainOnUnavailable:true});
   const run=runQuery.data;
   const calendarQuery=useApiQuery<CalendarResponse>(()=>{
     if(!run)return Promise.resolve({calendar:null});
     if(run.error_code==='ACCESS_REVOKED'||run.error_code==='INVALID_SOURCE'||run.manifest.undone)return Promise.resolve({calendar:null});
     return request<{calendar:Calendar|null}>(`${base}/${encodeURIComponent(id)}/source-calendar`)
       .catch(error=>({calendar:null,notice:message(error)}));
-  },[id,run?.state,run?.revision,run?.manifest?.undone,run?.error_code]);
+  },[id,run?.state,run?.revision,run?.manifest?.undone,run?.error_code,params.get('trainingVersion')]);
+  const [lastCalendar,rememberCalendar]=useState<CalendarResponse>();
+  useEffect(()=>{if(calendarQuery.data)rememberCalendar(calendarQuery.data);},[calendarQuery.data]);
+  const result=calendarQuery.data??(calendarQuery.status==='loading'&&run&&!run.error_code&&!run.manifest.undone?lastCalendar:undefined);
   const mayEditWorkbook=hasPermission(profile,'edit_source_workbook');
   const excelSheet=params.get('sheet')??'';
   const excelRow=Number(params.get('excelRow'))||null;
@@ -373,9 +478,10 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
       'excelTargetMin','excelCurrentMin','excelTitle','excelFromPct','excelAfterPct'])p.delete(key);
   };
   const switchTab=(next:string)=>{
+    if(activeTab==='plan'||activeTab==='excel')remember(previous=>({...previous,[activeTab]:true}));
     setParams(prev=>{
       const p=new URLSearchParams(prev);
-      if(next==='works')p.delete('tab');else p.set('tab',next);
+      if(next==='works'&&!p.has('trainingVersion'))p.delete('tab');else p.set('tab',next);
       if(next!=='excel')clearExcelParams(p);
       return p;
     });
@@ -418,12 +524,25 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
         {run.training_revision?' · ':''}{run.created_at?new Date(run.created_at).toLocaleString('ru-RU'):''}
       </p>
     </header>
-    {error&&<Callout tone="danger">{error}</Callout>}
+    {error&&<Callout tone={run.error_code==='EXTERNAL_OUTCOME_UNKNOWN'?'warning':'danger'}>{error}</Callout>}
     {m.undone&&<Callout tone="warning">Импорт отменён. Исходная книга и история сохранены.</Callout>}
     {run.state==='cancelled'&&!m.undone&&<Callout>Анализ остановлен. Сохранённые ранее версии плана остаются доступными.</Callout>}
     <BackgroundStatus run={run}/>
+    {['queued','running'].includes(run.state)&&<ImportActions run={run} key={run.revision} onChanged={onChanged}/>}
+    {m.progress?.stage==='complete'&&!m.undone&&<p className="text-sm text-muted">Анализ завершён · 100% этапов выполнено</p>}
+    {m.engineering&&!m.undone&&<div className="space-y-1 text-sm text-muted">
+      <p>Извлечено напрямую: {m.engineering.entities}. Строк по правилам: {m.engineering.rows} · правил: {m.engineering.rules}. Неоднозначностей: {m.engineering.ambiguities}.</p>
+      <p>Разрешённых ячеек в контексте: {m.engineering.context_cells}. Предложено связей: {m.relation_count??0}.</p>
+      {!!m.engineering.local_facts&&<p>Дополнительно подтверждено по столбцам Excel: {m.engineering.local_facts}.</p>}
+      {!!m.engineering.rejected&&<Callout tone="warning">Отклонено предложений: {m.engineering.rejected}. Автоматическое применение результатов ИИ остановлено. Сверьте данные с исходной таблицей.</Callout>}
+      {!!m.engineering.rejected_links&&<p>Связей без подтверждения в строке работы: {m.engineering.rejected_links}. Они исключены из результата.</p>}
+    </div>}
+    {!m.undone&&!!(m.created_equipment||m.updated_equipment||m.unchanged_equipment)&&<p className="text-sm">
+      Оборудование: добавлено — {m.created_equipment??0}, дополнено — {m.updated_equipment??0}, без изменений — {m.unchanged_equipment??0}.{' '}
+      <Link className="text-accent underline" to="/equipment">Открыть реестр</Link>
+    </p>}
     {!pending(run)&&!m.undone&&((m.blocks_total??0)>(m.blocks_finished??0))&&
-      <Callout tone="warning">Проверен не весь документ: обработано блоков {m.blocks_finished??0} из {m.blocks_total??0}. Ниже показаны только фактические результаты; дополните или проверьте исходную таблицу.</Callout>}
+      <Callout tone="warning">Часть документа требует проверки. Сверьте найденные данные с исходной таблицей.</Callout>}
     {!pending(run)&&!m.undone&&((m.registry_conflicts??0)+(m.registry_review??0)+(m.registry_waiting??0))>0&&
       <Callout tone="warning">Найдено расхождений: {conflicts}. Требуют проверки: {reviewCount}. Ожидают данных: {m.registry_waiting??0}.</Callout>}
     {!m.undone&&!pending(run)&&(run.state==='failed'||run.state==='cancelled'||m.blocks_total!==m.blocks_finished)&&
@@ -436,20 +555,22 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
         </button>)}
     </div>
 
-    {activeTab==='works'&&(pending(run)&&!calendarQuery.data
+    <div hidden={activeTab!=='works'} inert={activeTab!=='works'}>{pending(run)&&!result
       ? <p role="status">Читаем локальный результат…</p>
-      : <WorksTab calendar={calendarQuery.data?.calendar??null} notice={calendarQuery.data?.notice} onSwitchTab={switchTab} onOpenRow={openExcelRow}/>)}
+      : <WorksTab calendar={result?.calendar??null} source={mayEditWorkbook&&!pending(run)&&!m.undone?run:undefined} meaning={m.engineering} notice={result?.notice} onSwitchTab={switchTab} onOpenRow={openExcelRow}/>}</div>
 
-    {activeTab==='plan'&&(pending(run)&&!calendarQuery.data
+    {(activeTab==='plan'||opened.plan)&&<div hidden={activeTab!=='plan'} inert={activeTab!=='plan'}>{pending(run)&&!result
       ? <p role="status">Читаем график…</p>
-      : <PlanTab calendar={calendarQuery.data?.calendar??null} id={id}/>)}
+      : <PlanTab calendar={result?.calendar??null} id={id} onScenarioChanged={onChanged}/>}</div>}
 
     {activeTab==='review'&&<div className="space-y-3">
-      <Callout>Здесь собраны значения, связи и противоречия, которые система не приняла автоматически. Подтверждённые сведения уже учтены в объекте и графике.</Callout>
-      <Candidates id={id} waiting={pending(run)}/>
+      <Callout>Здесь собраны нерешённые вопросы. Исходные ячейки графика доступны в фильтре «Все распознанные значения».</Callout>
+      {calendarQuery.data?.calendar?.review?.filter(note=>note.includes('требует подтверждения')||note.includes('интервалы отличаются')).map(note=>
+        <p key={note} className="text-sm text-amber-200">{note}</p>)}
+      <Candidates id={id} waiting={pending(run)} onOpenRow={openExcelRow}/>
     </div>}
 
-    {activeTab==='excel'&&(run.book_id?
+    {(activeTab==='excel'||opened.excel)&&<div hidden={activeTab!=='excel'} inert={activeTab!=='excel'}>{run.book_id?
       <AnalysisExcelEditor bookId={run.book_id} version={run.version} initialSheet={excelSheet} focusRow={excelRow}
         focusHint={excelHint} autoFix={excelAutoFix} onDismissHint={dismissExcelHint} mayEdit={mayEditWorkbook}
         onOpenPlan={()=>switchTab('plan')}
@@ -457,23 +578,24 @@ function AnalysisResult({id,timezone,onChanged}:{id:string;timezone?:string;onCh
           setParams(prev=>{
             const p=new URLSearchParams(prev);
             p.set('mode','documents');p.set('analysis',nextAnalysisId);
-            if(openPlan){p.delete('tab');clearExcelParams(p);}else{p.set('tab','excel');if(sheet)p.set('sheet',sheet);}
+            if(openPlan){p.set('tab','plan');clearExcelParams(p);}else{p.set('tab','excel');if(sheet)p.set('sheet',sheet);}
             p.delete('trainingVersion');
             return p;
           });
           onChanged();
         }}/> :
-      <p>Исходная книга недоступна для этого документа.</p>)}
+      <p>Исходная книга недоступна для этого документа.</p>}</div>}
 
     {activeTab==='history'&&<div className="space-y-4">
+      {run.book_id&&<BookHistory key={run.book_id} book={run.book_id} current={run.analysis_id}/>}
       <section className="space-y-2 rounded-2xl border border-line p-4 text-sm">
         <h3 className="font-semibold">Состояние документа</h3>
         <p>Обработано блоков: {m.blocks_finished??0} из {m.blocks_total??0}. {m.provider==='gigachat'?'Внешняя проверка GigaChat':'Локальный разбор'}.</p>
         {m.provider&&<p>Найдено значений: {m.candidate_count??0}. Предложено связей: {m.relation_count??0}. Автоматически привязано строк: {m.linked_rows??0}.</p>}
         {!!(m.school_operations||m.school_created_operations||m.school_system_created||m.created_systems||m.created_equipment||m.updated_equipment)&&
-          <p>В модель объекта: систем создано — {m.school_system_created??m.created_systems??0}, шаблонов работ привязано — {m.school_operations??0} (новых — {m.school_created_operations??0}), вне графика — {m.school_excluded??0}.</p>}
+          <p>В модель объекта: систем создано — {(m.school_system_created??0)+(m.created_systems??0)}, шаблонов работ привязано — {m.school_operations??0} (новых — {m.school_created_operations??0}), вне графика — {m.school_excluded??0}.</p>}
         {run.error_code&&<p className="text-muted">Код ошибки: {run.error_code}</p>}
-        <ImportActions run={run} key={run.revision} onChanged={onChanged}/>
+        {!pending(run)&&<ImportActions run={run} key={run.revision} onChanged={onChanged}/>}
       </section>
       {timezone&&!pending(run)&&!m.undone&&<details className="rounded-xl border border-line p-3">
         <summary className="cursor-pointer font-semibold">Дополнительно: расчёт по утверждённым регламентам</summary>
@@ -499,7 +621,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
   const mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
   useEffect(()=>{setUploadOpen(!selected);},[selected]);
-  const runs=useApiQuery(()=>request<Page<Run>&{external_available:boolean;external_release_sha256:string[]}>(`${base}?offset=${offset}`),
+  const runs=useApiQuery(()=>request<Page<Run>&{external_available:boolean;external_release_sha256:string[]}>(`${base}?group_books=true&offset=${offset}`),
     [profile?.siteId,offset,refresh,selected!==''?0:1],page=>page.items.some(pending));
   const releases=runs.data?.external_release_sha256??[];
   const checked=fingerprints?.files===files?fingerprints.values:undefined;
@@ -603,7 +725,8 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
       {runs.data?.items.map(item=><article key={item.analysis_id} className="min-w-0 rounded-xl border border-line p-3">
         <button type="button" onClick={()=>selectAnalysis(item.analysis_id)} className="block w-full min-w-0 break-words text-left text-sm hover:text-accent">
           <span className="font-semibold">{item.filename}</span>
-          <span className="mt-1 block text-xs text-muted">{states[item.state]??item.state}
+          <span className="mt-1 block text-xs text-muted">Версия {item.version} · {item.manifest.undone?'Импорт отменён':states[item.state]}
+            {['running','queued'].includes(item.state)&&` · ${progressValue(item).percent}%`}
             {item.training_revision?` · План v${item.training_revision}: ${sessionStates[item.training_state??'draft']??sessionStates.draft}`:''}
             {item.created_at?` · ${new Date(item.created_at).toLocaleString('ru-RU')}`:''}</span>
         </button>

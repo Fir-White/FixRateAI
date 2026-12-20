@@ -7,6 +7,10 @@ from hashlib import sha256
 from fastapi import HTTPException
 
 
+class InfeasibleSchedule(HTTPException):
+    """The solver proved infeasibility for the supplied shifts and fixed segments."""
+
+
 def segments(calendar):
     result=[]
     for day in calendar["days"]:
@@ -27,6 +31,8 @@ def optimize(calendar,prior=()):
     from ortools.sat.python import cp_model
     jobs=segments(calendar)
     pinned={j["id"]:j for j in prior if j["locked"]}
+    if pinned.keys()-{j["id"] for j in jobs}:
+        raise HTTPException(409,"Новый состав изменяет закреплённые работы. Сначала проверьте закрепления.")
     model=cp_model.CpModel()
     slots=[[] for _ in calendar["days"]]
     loads=[[] for _ in slots]
@@ -68,14 +74,15 @@ def optimize(calendar,prior=()):
     solver.parameters.max_time_in_seconds=5
     status=solver.solve(model)
     if status not in (cp_model.FEASIBLE,cp_model.OPTIMAL):
-        raise HTTPException(409,"Нет размещения в пределах фонда и закреплений." if status==cp_model.INFEASIBLE
-                            else "За отведённое время расчёт не нашёл вариант. Версия не изменена.")
+        if status==cp_model.INFEASIBLE:
+            raise InfeasibleSchedule(409,"Нет размещения в пределах фонда и закреплений.")
+        raise HTTPException(409,"За отведённое время расчёт не нашёл вариант. Версия не изменена.")
     for j,(start,flags) in zip(jobs,choices):
         j.update(day=next(day for day,f in flags.items() if solver.value(f)),offset=solver.value(start))
     return validate(calendar,jobs)
 
 
-def validate(calendar,jobs,*,relax_window_for=None):
+def validate(calendar,jobs):
     tasks={t["row"]:t for t in calendar["tasks"]}
     loads=[0]*len(calendar["days"])
     ends=[0]*len(loads)
@@ -89,12 +96,6 @@ def validate(calendar,jobs,*,relax_window_for=None):
         start=j["offset"]
         end=start+j["duration"]
         lo,hi=bounds(j)
-        if relax_window_for and j["id"]==relax_window_for:
-            w0,w1=j["window"][0],j["window"][-1]
-            if day<w0:
-                j["window"]=[day,w1]
-            elif day>w1:
-                j["window"]=[w0,day]
         if not j["window"][0]<=day<=j["window"][1] or not lo<=start<end<=hi:
             raise HTTPException(409,"Перенос выходит за окно работы или границы прохода.")
         if start<ends[day-1]:

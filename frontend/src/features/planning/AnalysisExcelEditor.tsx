@@ -96,9 +96,8 @@ type ResyncPreview = {
   version: number;
   sheet: string;
   month: string;
-  willCancel: number;
-  willCreate: number;
-  inProgressUntouched: number;
+  draftJobs: number;
+  excluded: number;
   tasksCount: number;
 };
 
@@ -331,24 +330,15 @@ export function AnalysisExcelEditor({
         await request(`${analysesBase}/${encodeURIComponent(nextRun.analysis_id)}/training-plan`, {
           method: 'POST',
           body: JSON.stringify({
-            action: 'resync',
+            action: 'calculate',
             expected_revision: 0,
             request_id: crypto.randomUUID(),
           }),
         });
-      } catch {
-        try {
-          await request(`${analysesBase}/${encodeURIComponent(nextRun.analysis_id)}/training-plan`, {
-            method: 'POST',
-            body: JSON.stringify({
-              action: 'calculate',
-              expected_revision: 0,
-              request_id: crypto.randomUUID(),
-            }),
-          });
-        } catch {
-          // Analysis may still be finalizing; still switch to the newly saved analysis version.
-        }
+      } catch (error) {
+        setProposal(null);
+        setSyncError(`Версия ${savedBook.version} сохранена. Проверьте черновик в документах. ${error instanceof Error?error.message:''}`);
+        return;
       }
       setProposal(null);
       onSynced(nextRun.analysis_id, savedBook.version, proposal.sheet, true);
@@ -379,9 +369,8 @@ export function AnalysisExcelEditor({
       try {
         const diff = await request<{
           month: string;
-          will_cancel: number;
-          will_create: number;
-          in_progress_untouched: number;
+          draft_jobs: number;
+          excluded: number;
           tasks_count: number;
         }>(`${analysesBase}/${encodeURIComponent(nextRun.analysis_id)}/training-plan`, {
           method: 'POST',
@@ -396,14 +385,13 @@ export function AnalysisExcelEditor({
           version: savedBook.version,
           sheet,
           month: diff.month,
-          willCancel: diff.will_cancel,
-          willCreate: diff.will_create,
-          inProgressUntouched: diff.in_progress_untouched,
+          draftJobs: diff.draft_jobs,
+          excluded: diff.excluded,
           tasksCount: diff.tasks_count,
         });
       } catch {
         setSyncNotice(
-          `Изменения сохранены (версия v${savedBook.version}). Карточки оборудования и график обновлены.`,
+          `Версия ${savedBook.version} сохранена. Проверьте результат обработки. Наряды не изменялись.`,
         );
         onSynced(nextRun.analysis_id, savedBook.version, sheet);
       }
@@ -418,31 +406,25 @@ export function AnalysisExcelEditor({
     }
   }
 
-  async function confirmSync(mode: 'resync' | 'calculate') {
+  async function confirmSync() {
     if (!pendingDiff || applying) return;
     setApplying(true);
     setSyncError('');
     try {
-      const res = await request<{ order_count?: number }>(
+      await request(
         `${analysesBase}/${encodeURIComponent(pendingDiff.analysisId)}/training-plan`,
         {
           method: 'POST',
           body: JSON.stringify({
-            action: mode,
+            action: 'calculate',
             expected_revision: 0,
             request_id: crypto.randomUUID(),
           }),
         },
       );
-      const count = res.order_count ?? 0;
       const done = pendingDiff;
       setPendingDiff(null);
-      setSyncNotice(
-        mode === 'resync' && count > 0
-          ? `Версия v${done.version} применена. Карточки оборудования обновлены, выпущено ${count} нарядов (начатые работы не затронуты).`
-          : `Версия v${done.version} сохранена как черновик плана. Действующие наряды не изменялись.`,
-      );
-      onSynced(done.analysisId, done.version, done.sheet);
+      onSynced(done.analysisId, done.version, done.sheet, true);
     } catch (err) {
       setSyncError(err instanceof Error ? err.message : 'Не удалось применить изменения к плану.');
     } finally {
@@ -467,7 +449,7 @@ export function AnalysisExcelEditor({
             Исходная таблица Excel · {book.filename} (v{book.version})
           </p>
           <p className="text-xs text-muted">
-            Редактируйте ячейки двойным кликом или Enter. После сохранения система покажет сводку изменений (diff) перед обновлением выданных нарядов.
+            Редактируйте ячейки двойным кликом или Enter. Сохранение создаёт версию книги и не меняет выданные наряды.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -644,40 +626,40 @@ export function AnalysisExcelEditor({
 
       <Modal
         open={pendingDiff !== null}
-        title="Подтверждение обновления плана и нарядов (MVP-06)"
+        title="Подготовить черновик плана?"
         description={
           pendingDiff
-            ? `Книга сохранена как версия v${pendingDiff.version}, карточки оборудования обновлены. Выберите, как применить изменения к нарядам.`
+            ? `Книга сохранена. Версия ${pendingDiff.version} · период ${pendingDiff.month}.`
             : undefined
         }
         onClose={() => {
-          if (!applying) void confirmSync('calculate');
+          if (!applying && pendingDiff) onSynced(pendingDiff.analysisId,pendingDiff.version,pendingDiff.sheet);
         }}
       >
         {pendingDiff && (
           <div className="space-y-4 text-sm">
             <dl className="grid grid-cols-3 gap-3">
               <div className="rounded-xl border border-line/70 bg-canvas-soft p-3">
-                <dt className="text-xs text-muted">Будет обновлено (отмена старых)</dt>
+                <dt className="text-xs text-muted">Комплексов</dt>
                 <dd className="mt-1 text-xl font-semibold text-amber-300 tabular-nums">
-                  {pendingDiff.willCancel}
+                  {pendingDiff.tasksCount}
                 </dd>
               </div>
               <div className="rounded-xl border border-line/70 bg-canvas-soft p-3">
-                <dt className="text-xs text-muted">Новых нарядов по плану</dt>
+                <dt className="text-xs text-muted">Заданий в расчёте</dt>
                 <dd className="mt-1 text-xl font-semibold text-accent tabular-nums">
-                  {pendingDiff.willCreate}
+                  {pendingDiff.draftJobs}
                 </dd>
               </div>
               <div className="rounded-xl border border-line/70 bg-canvas-soft p-3">
-                <dt className="text-xs text-muted">В работе / сдано (защищены)</dt>
+                <dt className="text-xs text-muted">Вне графика</dt>
                 <dd className="mt-1 text-xl font-semibold text-ink tabular-nums">
-                  {pendingDiff.inProgressUntouched}
+                  {pendingDiff.excluded}
                 </dd>
               </div>
             </dl>
             <p className="text-xs text-muted">
-              Начатые, сданные и принятые работы никогда не перезаписываются автоматически. Вы можете сразу обновить неначатые наряды или сохранить новый план как черновик.
+              Выданные наряды сохранятся. Для выпуска новых заданий потребуется отдельное согласование.
             </p>
             {syncError && <Callout tone="danger">{syncError}</Callout>}
             <div className="flex flex-wrap justify-end gap-2 pt-2">
@@ -685,17 +667,17 @@ export function AnalysisExcelEditor({
                 type="button"
                 variant="secondary"
                 disabled={applying}
-                onClick={() => void confirmSync('calculate')}
+                onClick={() => onSynced(pendingDiff.analysisId,pendingDiff.version,pendingDiff.sheet)}
               >
-                Оставить черновиком
+                Только сохранить книгу
               </Button>
               <Button
                 type="button"
                 variant="primary"
                 disabled={applying}
-                onClick={() => void confirmSync('resync')}
+                onClick={() => void confirmSync()}
               >
-                {applying ? 'Применяем…' : 'Подтвердить и обновить наряды'}
+                {applying ? 'Рассчитываем…' : 'Создать черновик'}
               </Button>
             </div>
           </div>

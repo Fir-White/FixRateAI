@@ -19,6 +19,7 @@ beforeAll(async () => { await Promise.all(Object.values(pageLoaders).map(load =>
 const roles: Role[] = ["director", "chief_engineer", "admin", "dispatcher", "engineer", "executor"];
 const access: Record<string, Role[]> = {
   assistant: roles, more: roles,
+  documents:["chief_engineer","engineer"],
   director:["director"], "chief-engineer":["chief_engineer"], engineer:["engineer"], admin:["admin"],
   planning:["director","chief_engineer","admin","dispatcher","engineer"],
   procurement:["director","chief_engineer"], statistics:["director"],
@@ -30,6 +31,7 @@ const access: Record<string, Role[]> = {
 const routes = [
   ["/assistant", "ИИ-помощник"],
   ["/planning", "Планирование ТО"],
+  ["/documents", "Документы"],
   ["/procurement", "Закупки"],
   ["/statistics", "Статистика объекта"],
   ["/profile", "Мой профиль"],
@@ -90,8 +92,8 @@ describe("role access and links on every screen", () => {
 
 const businessMenus: [Role, string[]][] = [
   ["director", ["/director","/procurement","/tasks","/calendar"]],
-  ["chief_engineer", ["/chief-engineer","/planning","/equipment"]],
-  ["engineer", ["/engineer","/tasks","/quality","/calendar"]],
+  ["chief_engineer", ["/chief-engineer","/documents","/equipment","/planning","/tasks"]],
+  ["engineer", ["/engineer","/documents","/equipment","/planning","/tasks"]],
   ["dispatcher", ["/dispatcher","/tasks","/calendar"]],
   ["admin", ["/admin","/equipment","/settings/workforce"]],
   ["executor", ["/executor","/executor/tasks","/calendar"]],

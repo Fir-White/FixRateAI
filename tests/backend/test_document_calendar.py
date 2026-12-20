@@ -112,11 +112,16 @@ def test_school_site_full_cycle(registration,workbook_site,managed,alternate):
     path=BASE+"/"+item["analysis_id"]
     with engine.connect() as c:
         before=set(c.scalars(text("SELECT operation_template_id FROM operation_templates WHERE site_id=:site"),ids))
-        assert len(before)==2
+        assert len(before)==3
         assert c.scalar(text("SELECT count(DISTINCT system_id) FROM operation_templates WHERE site_id=:site"),ids)==1
         assert not c.scalar(text("SELECT count(*) FROM work_orders WHERE site_id=:site"),ids)
     preview=admin.chief.get(path+"/source-calendar").json()["calendar"]
-    assert {t["operation_id"] for t in preview["tasks"]}==set(map(str,before))
+    assert {t["operation_id"] for t in preview["tasks"]+preview["excluded"]}==set(map(str,before))
+    schedulable={t["operation_id"] for t in preview["tasks"]}
+    assert len(schedulable)==2 and not preview["excluded"][0]["readiness"]["load"]
+    if alternate:
+        assert preview["excluded"][0]["windows"]==[[1,1]]
+        assert preview["fields"]["duration"]=="B" and preview["fields"]["unit"]=="minutes"
     assert process(engine,claim(engine,site_id=ids["site"]),workbook_site[1].state.models)
     with engine.connect() as c:
         assert c.scalar(text("SELECT count(*) FROM site_source_operations WHERE site_id=:site"),ids)==3
@@ -134,7 +139,7 @@ def test_school_site_full_cycle(registration,workbook_site,managed,alternate):
         r=admin.chief.post(api,json=cmd)
         assert r.status_code==200,r.text
         jobs=admin.chief.get(api).json()["jobs"]
-        assert {j["operation_id"] for j in jobs}==set(map(str,before))
+        assert {j["operation_id"] for j in jobs}==schedulable
     assert admin.chief.post(api,json=cmd).json()==r.json()
     assert admin.chief.post(api,json=dict(cmd,request_id=str(uuid4()))).status_code==409
     assert admin.chief.post(api,json=dict(action="revise",expected_revision=4,request_id=str(uuid4()))).status_code==409
@@ -149,8 +154,8 @@ def test_school_site_full_cycle(registration,workbook_site,managed,alternate):
     assert admin.chief.post(api,json=cmd).json()==r.json()
     with engine.connect() as c:
         assert c.scalar(text("SELECT count(*) FROM work_orders WHERE site_id=:site"),ids)==3
-        assert set(c.scalars(text("SELECT operation_snapshot->>'operation_template_id' FROM work_orders WHERE site_id=:site"),ids))==set(map(str,before))
-        assert c.scalar(text("SELECT count(*) FROM operation_templates WHERE site_id=:site"),ids)==2
+        assert set(c.scalars(text("SELECT operation_snapshot->>'operation_template_id' FROM work_orders WHERE site_id=:site"),ids))==schedulable
+        assert c.scalar(text("SELECT count(*) FROM operation_templates WHERE site_id=:site"),ids)==3
         assert not c.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"),ids)
         task=str(c.scalar(text("SELECT work_order_id FROM work_orders WHERE site_id=:site ORDER BY planned_start_at LIMIT 1"),ids))
     url=PREFIX+"/tasks/"+task
@@ -180,7 +185,8 @@ def test_school_site_full_cycle(registration,workbook_site,managed,alternate):
 
 
 @pytest.mark.parametrize("stop",[False,True])
-def test_calendar_without_assets_respects_source_windows_and_undo(registration,workbook_site,stop):
+@pytest.mark.parametrize("managed",[True],indirect=True)
+def test_calendar_without_assets_respects_source_windows_and_undo(registration,workbook_site,stop,managed):
     register,engine,admin,ids=registration
     book=calendar_book()
     s=book.active
@@ -202,6 +208,9 @@ def test_calendar_without_assets_respects_source_windows_and_undo(registration,w
     before=active_counts(engine)
     def command(action,rev,**options):
         return dict(action=action,expected_revision=rev,request_id=str(uuid4()),**options)
+    if not stop:
+        assert admin.chief.post(api,json=command("resync",0)).status_code==409
+        assert admin.chief.get(api).json()["revision"]==0
     create=command("calculate",0)
     r=admin.chief.post(api,json=create)
     assert r.status_code==200
@@ -218,8 +227,15 @@ def test_calendar_without_assets_respects_source_windows_and_undo(registration,w
     assert admin.chief.post(api,json=create).json()==r.json()
     result=admin.chief.get(api).json()
     assert result["revision"]==1 and len(result["jobs"])==3
+    comparison=admin.chief.get(api,params={"revision":1,"capacity_minutes":60}).json()["comparison"]
+    assert comparison["feasible"] and comparison["peak"]==60
+    assert comparison["minutes"]==100 and comparison["excluded"]==1
+    tighter=admin.chief.get(api,params={"revision":1,"capacity_minutes":59}).json()["comparison"]
+    assert tighter["feasible"] is False and tighter["peak"] is None
+    assert admin.chief.get(api).json()==result
     job=next(j for j in result["jobs"] if j["period"]=="день")
     assert admin.chief.post(api,json=command("move",1,job_id=job["id"],day=2,time="09:00")).status_code==409
+    assert admin.chief.post(api,json=command("rebalance_move",1,job_id=job["id"],day=3,time="09:00")).status_code==409
     assert admin.chief.post(api,json=command("move",1,job_id=job["id"],day=1,time="10:45")).status_code==200
     edited=next(j for j in admin.chief.get(api).json()["jobs"] if j["id"]==job["id"])
     assert edited["locked"] and edited["start"]=="2027-01-01T10:45" and edited["end"]=="2027-01-01T11:05"

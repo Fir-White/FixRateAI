@@ -69,18 +69,18 @@ export function workspaceNavigation(role: Role,_training=false) {
       {...sections.profile,group:'Сервис'},
     ],
   };
-  if(role==='chief_engineer')return {
+  if(role==='chief_engineer'||role==='engineer')return {
     primary:[
-      home,
-      {...sections.planning,label:'Планирование'},
+      {...home,label:'Главная',phoneLabel:'Главная'},
+      {...sections.scheduleFiles,to:'/documents',label:'Документы',phoneLabel:'Файлы'},
       {...sections.equipment,label:'Объект',phoneLabel:'Объект'},
+      {...sections.planning,label:'Планирование'},
+      {...sections.tasks,label:'Работы',activePaths:['/quality']},
     ],
     more:[
-      sections.tasks,
       sections.quality,
-      sections.procurement,
+      ...(role==='chief_engineer'?[sections.procurement,sections.workforce]:[]),
       sections.calendar,
-      sections.workforce,
       sections.reports,
       sections.assistant,
       sections.profile,

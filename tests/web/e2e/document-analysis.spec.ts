@@ -130,17 +130,20 @@ for(const width of [1440,390])test(`document intelligence synthetic package ${wi
   await page.getByLabel('Пароль',{exact:true}).fill(process.env.FIXRATE_TEST_PASSWORD!);
   await page.getByRole('button',{name:'Войти',exact:true}).click();
   await expect(page).not.toHaveURL(/\/login$/);
-  await page.goto('/planning?mode=documents');
+  await page.goto('/documents');
   async function submit(paths:string[]){
-    await page.getByLabel('Выбрать файлы XLSX').setInputFiles(paths);
-    await page.getByRole('checkbox',{name:/Разрешаю передать/}).check();
+    if(new URL(page.url()).searchParams.has('analysis'))await page.getByRole('button',{name:/Загрузить документы/}).first().click();
+    await page.getByLabel('Выбрать файлы Excel').setInputFiles(paths);
+    await page.getByText('Как обработать документ').click();
+    await page.getByRole('radio',{name:/С помощью GigaChat/}).check();
     const upload=page.waitForResponse(r=>r.url().endsWith('/document-analyses')&&r.request().method()==='POST');
-    await page.getByRole('button',{name:'Начать анализ'}).click();
+    await page.getByRole('button',{name:/Загрузить и проверить/}).click();
     const response=await upload;
     expect(response.status()).toBe(202);
     const {items}=await response.json();
     expect(items).toHaveLength(paths.length);
     await expect(page).toHaveURL(new RegExp(items[0].analysis_id));
+    await page.getByRole('tab',{name:'Проверка'}).click();
     return items;
   }
   const paths=JSON.parse(process.env.FIXRATE_DI_TEST_FILES!);
@@ -150,9 +153,11 @@ for(const width of [1440,390])test(`document intelligence synthetic package ${wi
     await expect(page.getByText(/Ожидается подтверждение реестра/)).toBeVisible();
     items.push(...await submit(paths.slice(1)));
     await expect(page.getByRole('heading',{name:/price.xlsx/})).toBeVisible();
-    await page.locator(`a[href*="${items[0].analysis_id}"]`).click();
+    await expect(page.getByText(/Наблюдаемая цена: 240.50 RUB/)).toBeVisible({timeout:20000});
+    await page.goto(`/documents?analysis=${items[0].analysis_id}&tab=review`);
+    await page.getByRole('tab',{name:'Проверка'}).click();
   }
-  await expect(page.getByText(/GigaChat · обработано блоков/)).toBeVisible({timeout:20000});
+  await expect(page.getByText(/Извлечено напрямую: 4/)).toBeVisible({timeout:20000});
   await expect(page.getByText(/Сопоставлено с реестром/)).toBeVisible({timeout:20000});
   await expect(page.getByText(/Наблюдаемая цена: 240.50 RUB/)).toBeVisible();
   await page.getByRole('link',{name:'Источник цены'}).click();
@@ -162,12 +167,38 @@ for(const width of [1440,390])test(`document intelligence synthetic package ${wi
   await expect(page.getByText(/Сопоставлено с реестром/)).toBeVisible();
   await page.getByText(/Сопоставлено с реестром/).scrollIntoViewIfNeeded();
   await page.screenshot({path:join(process.env.FIXRATE_E2E_OUTPUT!,`di-material-${width}.png`)});
-  await page.locator(`a[href*="${items[2].analysis_id}"]`).click();
-  await expect(page.getByText(new RegExp(`Автоматически привязано строк к оборудованию: ${width===1440?1:0}`))).toBeVisible();
+  await page.goto(`/documents?analysis=${items[2].analysis_id}`);
+  await page.getByRole('tab',{name:'Проверка'}).click();
+  await page.getByLabel('Показать',{exact:false}).first().selectOption('all');
   await page.getByRole('button',{name:'Сверить с реестром'}).click();
   await page.getByLabel('Основание связи').fill('Синтетический код проверен');
   await page.getByRole('button',{name:'Подтвердить связь'}).click();
   await expect(page.getByText('Связь подтверждена')).toBeVisible();
+  // Reproduce the unknown charge projection without sending another provider request.
+  const failed=items[0].analysis_id;
+  let phase=1;
+  await page.route(`**/document-analyses/${failed}`,async route=>{
+    const response=await route.fetch();
+    const run=await response.json();
+    if(phase===0)return route.fulfill({response,json:{...run,state:'failed',error_code:'EXTERNAL_OUTCOME_UNKNOWN',manifest:{}}});
+    await route.fulfill({response,json:{...run,state:'running',updated_at:'2026-12-20T10:02:07Z',manifest:{
+      dispatch_pending:phase===1,sent_at:'2026-12-20T10:00:00Z',
+      progress:{done:phase,steps:5,cells:1167,checked:phase===1?0:1167,finished:phase===1?0:1,total:1,stage:'match'}}}});
+  });
+  await page.goto(`/documents?analysis=${failed}`);
+  await expect(page.getByText('20%',{exact:true})).toBeVisible();
+  await expect(page.getByText('Ожидание: 2:07')).toBeVisible();
+  await expect(page.getByRole('button',{name:'Остановить анализ'})).toBeVisible();
+  await page.screenshot({path:join(process.env.FIXRATE_E2E_OUTPUT!,`di-progress-${width}.png`)});
+  phase=3;
+  await expect(page.getByText('60%',{exact:true})).toBeVisible();
+  phase=0;
+  const local=page.getByRole('button',{name:'Разобрать локально'});
+  await expect(local).toBeVisible();
+  await expect(page.getByText(/списан/i)).toHaveCount(1);
+  await expect(page.getByRole('button',{name:'Начать повторный анализ'})).toHaveCount(0);
+  await local.scrollIntoViewIfNeeded();
+  await page.screenshot({path:join(process.env.FIXRATE_E2E_OUTPUT!,`di-recovery-${width}.png`)});
 });
 
 for(const width of [1440,390])test(`document analysis package ${width}px`,async({page})=>{

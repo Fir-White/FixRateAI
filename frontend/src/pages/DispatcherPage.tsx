@@ -73,6 +73,7 @@ export function DispatcherPage() {
   if (workforce.data?.staff) signals.push({label:"Активные сотрудники",value:workforce.data.staff.filter(person=>person.is_active).length,to:"/settings/workforce"});
   if(role==='chief_engineer')return <div className="fr-overview space-y-6">
     <WorkdayHeading title="Рабочий день" description={profile?.siteName} label="Показатели рабочего дня" signals={tasks.length?signals.filter(signal=>signal.value>0):[]}/>
+    <WorkdayAssistant/>
     {!DEMO_MODE&&<SavedTrainingPlans home/>}
     <div className="flex flex-wrap gap-2">
       {canTasks&&<Link to="/tasks" className={buttonClassName('secondary')}>Наряды и назначения</Link>}
@@ -86,7 +87,6 @@ export function DispatcherPage() {
         onRetry={()=>setTaskAttempt(attempt=>attempt+1)}/>
     </>:<p className="text-sm text-muted">Назначенных заданий пока нет. После выпуска и выдачи графика работы появятся у исполнителей.</p>)}
     <DailyActions/>
-    <WorkdayAssistant/>
   </div>;
   return <div className="fr-overview space-y-6">
     <WorkdayHeading title={title} description={profile?.siteName} label="Показатели рабочего дня" signals={signals}/>

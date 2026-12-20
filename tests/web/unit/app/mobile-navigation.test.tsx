@@ -27,8 +27,8 @@ const moduleLoad = { timeout: 8000 };
 describe("phone workspace navigation", () => {
   it.each([
     ["executor", "/executor", ["/executor", "/executor/tasks", "/calendar"], ["/equipment", "/executor/reports", "/my-shifts", "/assistant", "/profile"]],
-    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/planning", "/equipment"], ["/tasks", "/quality", "/procurement", "/calendar", "/settings/workforce", "/reports", "/assistant", "/profile"]],
-    ["engineer", "/engineer", ["/engineer", "/tasks", "/quality", "/calendar"], ["/planning", "/equipment", "/reports", "/assistant", "/profile"]],
+    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/quality", "/procurement", "/calendar", "/settings/workforce", "/reports", "/assistant", "/profile"]],
+    ["engineer", "/engineer", ["/engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/quality", "/calendar", "/reports", "/assistant", "/profile"]],
     ["director", "/director", ["/director", "/procurement", "/tasks", "/calendar"], ["/equipment", "/statistics", "/comparisons", "/assistant", "/profile"]],
     ["dispatcher", "/dispatcher", ["/dispatcher", "/tasks", "/calendar"], ["/equipment", "/settings/workforce", "/assistant", "/profile"]],
     ["admin", "/admin", ["/admin", "/equipment", "/settings/workforce"], ["/settings/equipment", "/planning", "/assistant", "/profile"]],
@@ -51,6 +51,8 @@ describe("phone workspace navigation", () => {
     ["executor", "/my-shifts", "Календарь"],
     ["dispatcher", "/calendar", "Календарь"],
     ["chief_engineer", "/planning/upload", "План"],
+    ["chief_engineer", "/documents", "Файлы"],
+    ["engineer", "/documents", "Файлы"],
     ["admin", "/equipment/b1000000-0000-4000-8000-000000000004", "Реестр"],
   ] as const)("selects one shortcut for %s on %s", async (role, path, label) => {
     workspace(role, path);

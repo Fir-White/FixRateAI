@@ -147,6 +147,38 @@ def test_import_permutations(registration,workbook_site,order):
     assert not any(admin.chief.get(path).json()["manifest"].get("registry_waiting") for path in paths)
 
 
+@pytest.mark.parametrize("order",["SA","AS"])
+def test_system_catalog_and_assets_join_across_files(registration,workbook_site,order):
+    register,engine,admin,ids=registration
+    paths={}
+    for key in order:
+        book=Workbook()
+        if key=="S":
+            book.active.append(["Код системы","Наименование системы"])
+            book.active.append(["TEST-SYS","Test air"])
+            book.active.append(["TEST-UNUSED","Unreferenced"])
+        else:
+            book.active.append(["Код системы","Инвентарный номер","Название","Расположение"])
+            book.active.append(["TEST-SYS","DRV-05","Drive","Level 2"])
+        stream=BytesIO()
+        book.save(stream)
+        item,=register(uuid4(),[(key+".xlsx",stream.getvalue())])
+        paths[key]=BASE+"/"+item["analysis_id"]
+        assert process(engine,claim(engine,site_id=ids["site"]),workbook_site[1].state.models)
+    with engine.connect() as db:
+        assert db.execute(text("""SELECT s.code,e.location FROM equipment e JOIN engineering_systems s
+            USING(site_id,system_id) WHERE e.site_id=:site AND e.asset_code='DRV-05'"""),ids).all()==[("TEST-SYS","Level 2")]
+        assert db.scalar(text("SELECT count(*) FROM source_workbook_equipment WHERE site_id=:site"),ids)==1
+    run=admin.chief.get(paths["S"]).json()
+    assert run["manifest"]["created_systems"]==2
+    assert admin.chief.get(paths["S"]+"/candidates?view=applied").json()["total"]==2
+    undo=admin.chief.post(paths["S"]+"/undo",json=dict(request_id=str(uuid4()),expected_revision=run["revision"]))
+    assert undo.status_code==200 and undo.json()["manifest"]["retired_systems"]==1
+    with engine.connect() as db:
+        assert db.execute(text("""SELECT code,is_active FROM engineering_systems WHERE site_id=:site
+            AND code IN ('TEST-SYS','TEST-UNUSED') ORDER BY code"""),ids).all()==[("TEST-SYS",True),("TEST-UNUSED",False)]
+
+
 def test_revoke_serial_fill_preserves_original_asset(registration,workbook_site):
     register,engine,admin,ids=registration
     paths=[]

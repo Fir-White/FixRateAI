@@ -20,7 +20,12 @@ from .projections import Views
 from .workbook_grid import FIELDS, REQUIRED
 
 
-def verified_rows(document, title, sheet, site):
+_ALIASES={"Инв. №":"Инвентарный номер","Инвентарный №":"Инвентарный номер",
+          "Наименование оборудования":"Название","Наименование системы":"Система",
+          "Шифр системы":"Код системы","Заводской номер":"Серийный номер"}
+
+
+def verified_rows(document, title, sheet, site, proposals=None, disputed=()):
     if sheet.state!="visible":
         return
     fields={}
@@ -30,7 +35,7 @@ def verified_rows(document, title, sheet, site):
             continue
         col,row=CELL.fullmatch(address).groups()
         rows[int(row)][col]=cell
-    allowed=REQUIRED|{"Система","Серийный номер","ID здания","Происхождение"}
+    allowed=REQUIRED|{"Система","Серийный номер","ID здания","Происхождение","Расположение"}
     # Sweep merged intervals without expanding a full-column merge into a million rows.
     spans=sorted((int(CELL.fullmatch(ref.split(":")[0])[2]),int(CELL.fullmatch(ref.split(":")[-1])[2]))
                  for ref in sheet.merges)
@@ -45,24 +50,30 @@ def verified_rows(document, title, sheet, site):
         if row<=merged_until or sheet.rows.get(row,{}).get("hidden"):
             fields={}
             continue
-        labels={cell.text for cell in cells.values()}
+        labels={_ALIASES.get(cell.text,cell.text) for cell in cells.values()}
         if labels & allowed:
             fields={}
-            if (REQUIRED<=labels<=allowed and len(labels)==len(cells)
+            catalog=(row==1 and {"Код системы","Система"}<=labels<={"Код системы","Система","ID здания"}
+                     and not sheet.merges and all(c.text in {"Код системы","Система","Наименование системы","ID здания"}
+                                                  for c in cells.values()))
+            if ((catalog or REQUIRED<=labels<=allowed) and len(labels)==len(cells)
                     and all(cell.formula is None and cell.source_type in ("inlineStr","s","str")
                             for cell in cells.values())
                     and not any(hidden and lo<=column_index(col)<=hi
                                 for lo,hi,hidden,_ in sheet.columns for col in cells)):
-                fields={FIELDS[cell.text]:col for col,cell in cells.items()}
+                fields={FIELDS[_ALIASES.get(cell.text,cell.text)]:col for col,cell in cells.items()}
+                needs_mapping=any(cell.text in _ALIASES for cell in cells.values())
                 header_row=str(row)
             continue
         if not fields or cells.keys()-set(fields.values()):
             fields={}
             continue
+        if (title,str(row)) in disputed or (title,header_row) in disputed:
+            continue
         evidence={}
         try:
             for field,col in fields.items():
-                if col not in cells and field in ("serial_number","system_name"):
+                if col not in cells and field in ("serial_number","system_name","location") and not catalog:
                     continue
                 cell=cells[col]
                 if (cell.source_type not in ("inlineStr","s","str") or not cell.text.strip()
@@ -80,16 +91,76 @@ def verified_rows(document, title, sheet, site):
             continue
         if "data_origin" in evidence and evidence["data_origin"]["text"]!="synthetic_demo":
             continue
+        if catalog:
+            key=evidence["system_code"]
+            node,=build_ir(document,{"key":(title,key["address"])},
+                           [Claim(anchor="key",quote=key["text"],kind="system")])
+            node["verified_system"]=dict(fields=evidence,row=row,policy="system-literal-v1")
+            node["attributes"]={"system_name":evidence["system_name"]}
+            yield node
+            continue
         key=evidence["asset_code"]
         node,=build_ir(document,{"key":(title,key["address"])},
                        [Claim(anchor="key",quote=key["text"],kind="equipment")])
+        if needs_mapping:
+            candidate=(proposals or {}).get(node["id"],{})
+            attrs=candidate.get("attributes",{})
+            if (set(attrs)!=set(evidence)-{"asset_code"} or any(
+                    attrs[k]["sheet"]!=title or attrs[k]["address"]!=evidence[k]["address"] for k in attrs)):
+                continue
+            rule=candidate.get("rule")
+            if rule and (rule["key"].split(":")[1]!=key["header"] or any(
+                    f["field"] not in fields or f["anchor"].split(":")[1]!=fields[f["field"]]+header_row
+                    for f in rule["fields"])):
+                continue
         node["verified_row"]=dict(fields=evidence,row=row,columns=fields,policy="registry-literal-v1")
         yield node
 
 
+def _apply_system_catalog(v,records,names,connected,stats):
+    unlocked=set()
+    if not permits(v.principal.role,"create_system"):
+        return unlocked
+    current={r.code:r for r in v.session.execute(text("""SELECT code,name,system_id AS id,revision,is_active
+        FROM engineering_systems WHERE site_id=:site AND code=ANY(:codes) FOR SHARE"""),
+        dict(site=v.principal.site_id,codes=list(names)))}
+    for record in records:
+        node=record["node"]
+        aid=record["analysis_id"]
+        code=node["value"]
+        if (aid not in connected or record["requested_by"]!=v.principal.user_id or
+                not record["analysis_only"] or "system_effect" in node):
+            continue
+        system=current.get(code)
+        name=node["verified_system"]["fields"]["system_name"]["text"]
+        if len(names[code])!=1 or (system and (not system.is_active or system.name!=name)):
+            stats[aid]["registry_conflicts"]+=1
+            continue
+        action="system_support"
+        if system is None:
+            try:
+                command=SystemCreate(code=code,name=name)
+            except ValidationError:
+                stats[aid]["registry_review"]+=1
+                continue
+            from types import SimpleNamespace
+            system=SimpleNamespace(**save_system(v,command),is_active=True)
+            current[code]=system
+            stats[aid]["created_systems"]+=1
+            action="system_create"
+        unlocked.add(code)
+        effect=dict(action=action,system_id=str(system.id),revision=system.revision)
+        v.session.execute(text("""UPDATE workbook_analysis_blocks SET node=node||jsonb_build_object(
+            'system_effect',CAST(:effect AS jsonb)) WHERE site_id=:site AND analysis_id=:id AND block_id=:block"""),
+            dict(site=v.principal.site_id,id=aid,block=record["block_id"],effect=json.dumps(effect)))
+        _audit(v,"workbook_analysis_runs",aid,"document_"+action,dict(block_id=record["block_id"],**effect))
+    return unlocked
+
+
 def apply_verified(conn,models,job,connected):
+    resumed=[]
     if not connected or not permits("chief_engineer","edit_equipment"):
-        return
+        return resumed
     # Consider all live evidence, but never apply a different author's pending command.
     records=conn.execute(text("""
         SELECT b.analysis_id,b.block_id,b.node,r.requested_by,r.manifest,w.analysis_only,
@@ -97,7 +168,10 @@ def apply_verified(conn,models,job,connected):
         FROM workbook_analysis_blocks b JOIN workbook_analysis_runs r USING(site_id,analysis_id)
         JOIN source_workbooks w USING(site_id,book_id)
         LEFT JOIN document_import_effects f USING(site_id,analysis_id,block_id)
-        WHERE b.site_id=:site_id AND b.node ? 'verified_row' AND r.state IN ('partial','completed')
+        WHERE b.site_id=:site_id AND (b.node ? 'verified_row' OR b.node ? 'verified_system')
+          AND r.state IN ('partial','completed')
+          AND r.manifest->'issues'='["SEMANTIC_REVIEW_REQUIRED"]'::jsonb
+          AND r.manifest->>'blocks_finished'=r.manifest->>'blocks_total'
           AND b.node->'evidence'->>'sha256'=r.source_sha256 AND NOT (r.manifest ? 'undone')
           AND NOT EXISTS (SELECT 1 FROM source_workbook_versions newer WHERE newer.site_id=r.site_id
               AND newer.book_id=r.book_id AND newer.version>r.version)
@@ -105,13 +179,18 @@ def apply_verified(conn,models,job,connected):
     """),job).mappings().all()
     groups=defaultdict(list)
     names=defaultdict(set)
+    catalogs=[]
     for record in records:
+        if "verified_system" in record["node"]:
+            catalogs.append(record)
+            names[record["node"]["value"]].add(record["node"]["verified_system"]["fields"]["system_name"]["text"])
+            continue
         values={k:f["text"] for k,f in record["node"]["verified_row"]["fields"].items()}
         groups[values["asset_code"]].append((record,values))
         if "system_name" in values:
             names[values["system_code"]].add(values["system_name"])
-    if not groups:
-        return
+    if not groups and not catalogs:
+        return resumed
     actor=Principal(job["requested_by"],job["site_id"],"chief_engineer","","","","UTC")
     stats=defaultdict(Counter)
     unlocked={values["system_code"] for group in groups.values() for r,values in group
@@ -122,6 +201,8 @@ def apply_verified(conn,models,job,connected):
         return (not establishes,code)
     with Session(bind=conn,join_transaction_mode="create_savepoint") as session,session.begin():
         v=Views(session,models,actor)
+        if catalogs:
+            unlocked.update(_apply_system_catalog(v,catalogs,names,connected,stats))
         for code,entries in sorted(groups.items(),key=priority):
             pending=[(r,d) for r,d in entries if not r["applied"] and r["requested_by"]==actor.user_id
                      and r["analysis_only"] and (r["analysis_id"] in connected or
@@ -131,8 +212,9 @@ def apply_verified(conn,models,job,connected):
             identities={(d["system_code"],d["name"]) for _,d in entries}
             origins={d.get("data_origin","customer") for _,d in entries}
             serials={d["serial_number"] for _,d in entries if "serial_number" in d}
+            places={d["location"] for _,d in entries if "location" in d}
             system_code=pending[0][1]["system_code"]
-            if len(identities)!=1 or len(origins)>1 or len(serials)>1 or len(names[system_code])>1:
+            if len(identities)!=1 or len(origins)>1 or len(serials)>1 or len(places)>1 or len(names[system_code])>1:
                 for r,_ in pending:
                     stats[r["analysis_id"]]["registry_conflicts"]+=1
                 continue
@@ -146,6 +228,9 @@ def apply_verified(conn,models,job,connected):
                     changes={"registry_review":1}
                 counts=stats[record["analysis_id"]]
                 if record["node"].get("awaiting_system"):
+                    if record["analysis_id"] not in connected and any(changes.get(k) for k in
+                            ("created_equipment","updated_equipment","unchanged_equipment")):
+                        resumed.append(f'{record["analysis_id"]}:{record["block_id"]}')
                     if not counts:
                         counts.update({k:record["manifest"].get(k,0) for k in (
                             "registry_waiting","created_equipment","updated_equipment","unchanged_equipment",
@@ -156,13 +241,14 @@ def apply_verified(conn,models,job,connected):
         conn.execute(text("""UPDATE workbook_analysis_runs SET manifest=manifest||CAST(:counts AS jsonb),
             revision=revision+1,updated_at=now() WHERE site_id=:site AND analysis_id=:id"""),
             dict(site=actor.site_id,id=identity,counts=json.dumps(counts)))
+    return resumed
 
 
 def _apply_one(v,record,values):
     params=dict(site=v.principal.site_id,code=values["asset_code"],system=values["system_code"],
                 id=record["analysis_id"],block=record["block_id"])
     db=v.session
-    asset=db.execute(text("""SELECT equipment_id,system_id,name,serial_number,status,revision,properties
+    asset=db.execute(text("""SELECT equipment_id,system_id,name,serial_number,location,status,revision,properties
         FROM equipment WHERE site_id=:site AND asset_code=:code FOR UPDATE"""),params).mappings().first()
     system=db.execute(text("""SELECT system_id AS id,name,is_active,revision FROM engineering_systems
         WHERE site_id=:site AND code=:system FOR UPDATE"""),params).mappings().first()
@@ -171,7 +257,8 @@ def _apply_one(v,record,values):
         return {"registry_review":1}
     if ((system and (not system["is_active"] or values.get("system_name",system["name"])!=system["name"]))
             or (asset and (not system or asset["system_id"]!=system["id"] or asset["status"]!="active"
-                or asset["name"]!=values["name"] or (serial and asset["serial_number"] not in (None,serial))))):
+                or asset["name"]!=values["name"] or values.get("location",asset["location"])!=asset["location"]
+                or (serial and asset["serial_number"] not in (None,serial))))):
         return {"registry_conflicts":1}
     stats=Counter()
     if not system:
@@ -184,7 +271,8 @@ def _apply_one(v,record,values):
     action="support"
     if not asset:
         asset=save_equipment(v,EquipmentCreate(system_id=system["id"],asset_code=params["code"],
-            name=values["name"],serial_number=serial,data_origin=values.get("data_origin","customer")),_locked=True)
+            name=values["name"],serial_number=serial,location=values.get("location"),
+            data_origin=values.get("data_origin","customer")),_locked=True)
         stats["created_equipment"]=1
         action="create"
     elif serial and asset["serial_number"] is None:
@@ -288,11 +376,19 @@ def undo_import(v,analysis_id):
         change={"status":"retired"} if created else row["before_value"]
         save_equipment(v,EquipmentEdit(expected_revision=row["revision"],**change),row["equipment_id"],_locked=True)
         stats["retired_equipment" if created else "restored_equipment"]+=1
-    for row in rows:
+    catalogs=db.execute(text("""SELECT analysis_id,true AS system_created,
+            (node->'system_effect'->>'system_id')::uuid AS system_id,
+            (node->'system_effect'->>'revision')::int AS system_revision
+        FROM workbook_analysis_blocks WHERE site_id=:site AND analysis_id=:id
+          AND node->'system_effect'->>'action'='system_create'"""),params).mappings().all()
+    for row in [*rows,*catalogs]:
         if not row["system_created"]:
             continue
         changed=db.scalar(text("""UPDATE engineering_systems s SET is_active=false,revision=revision+1
             WHERE site_id=:site AND system_id=:system AND revision=:revision AND is_active
+              AND NOT EXISTS (SELECT 1 FROM workbook_analysis_blocks b JOIN workbook_analysis_runs r USING(site_id,analysis_id)
+                  WHERE b.site_id=:site AND b.analysis_id<>:id AND NOT (r.manifest ? 'undone')
+                    AND b.node->'system_effect'->>'system_id'=s.system_id::text)
               AND NOT EXISTS (SELECT 1 FROM equipment e WHERE e.site_id=:site AND e.system_id=:system
                 AND (e.status<>'retired' OR NOT EXISTS (SELECT 1 FROM document_import_effects f
                   WHERE f.site_id=:site AND f.analysis_id=:id AND f.equipment_id=e.equipment_id AND f.action='create')))

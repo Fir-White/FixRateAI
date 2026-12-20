@@ -28,14 +28,15 @@ def test_material_evidence_converges_without_installation(registration,monkeypat
             VALUES (:id,:site,:system,'B-7','TEST ONLY')"""),dict(ids,id=equipment))
     class AI:
         reused_blocks=0
-        def __init__(self,_):pass
+        def __init__(self,settings):self.settings=settings
         def __enter__(self):return self
         def __exit__(self,*_):pass
-        def analyze(self,anchors,**kwargs):
+        def interpret(self,anchors,**kwargs):
+            from app.document_analysis.engineering import EngineeringDocument
             kinds={"F-01":"item_code","M":"modification","шт":"unit","240.50":"price",
                    "250.00":"price","RUB":"currency","B-7":"equipment"}
-            return Reply(total_tokens=10,claims=[Claim(anchor=k,quote=v,kind=kinds[v])
-                for k,v in anchors.items() if v in kinds])
+            return EngineeringDocument(entities=[dict(id="m"+k.split(":")[1],anchor=k,quote=v,kind=kinds[v],fields=[])
+                for k,v in anchors.items() if v in kinds],relations=[],rules=[],ambiguities=[]),"a"*64
     monkeypatch.setattr(worker,"GigaChat",AI)
     monkeypatch.setenv("FIXRATE_LLM_LOCAL_ONLY","0")
     monkeypatch.setenv("DOCUMENT_AI_PROVIDER","gigachat")

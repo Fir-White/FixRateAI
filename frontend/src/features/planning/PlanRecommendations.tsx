@@ -28,7 +28,6 @@ type Recommendation =
       kind: 'move';
       fromDay: number;
       toDay: number;
-      outsideWindow: boolean;
       jobId: string;
       jobTitle: string;
       row: number;
@@ -45,12 +44,9 @@ type Recommendation =
       kind: 'norm';
       day: number;
       pct: number;
-      afterPct: number;
       row: number;
-      partRows: number[];
       jobTitle: string;
       duration: number;
-      targetMin: number;
       window: number[];
     }
   | {
@@ -136,6 +132,7 @@ export function PlanRecommendations({
   canConfigure,
   busy,
   onSelectDay,
+  onOpenExcelRow,
   onOpenExcelAutoFix,
   onApplyConfigure,
 }: Props) {
@@ -195,12 +192,7 @@ export function PlanRecommendations({
           const [ptMin, ptMax] = pointDayBounds(job, jobs, loads.length);
           const inWinMin = Math.max(job.window[0], ptMin);
           const inWinMax = Math.min(job.window[job.window.length - 1], ptMax);
-          let bestTarget = inWinMin <= inWinMax ? pickBestTarget(job, inWinMin, inWinMax) : null;
-          let outsideWindow = false;
-          if (!bestTarget && ptMin <= ptMax) {
-            bestTarget = pickBestTarget(job, ptMin, ptMax);
-            outsideWindow = !!bestTarget;
-          }
+          const bestTarget = inWinMin <= inWinMax ? pickBestTarget(job, inWinMin, inWinMax) : null;
           if (bestTarget) {
             usedRows.add(job.row);
             result.push({
@@ -209,7 +201,6 @@ export function PlanRecommendations({
               kind: 'move',
               fromDay: pd.day,
               toDay: bestTarget.day,
-              outsideWindow,
               jobId: job.id,
               jobTitle: job.title,
               row: job.row,
@@ -231,25 +222,15 @@ export function PlanRecommendations({
             .sort((a, b) => b.duration - a.duration)[0];
           if (heavy) {
             usedRows.add(heavy.row);
-            const task = source.tasks.find((t) => t.row === heavy.row);
-            const allTaskParts = (task?.parts ?? []).filter((p) => p.hours).map((p) => p.row);
-            const partRows = allTaskParts.length ? allTaskParts : (heavy.points ?? []);
-            const baseOther = Math.max(0, pd.load - heavy.duration);
-            const targetLoad = Math.floor(cap * 0.8);
-            const targetMin = Math.max(30, Math.min(heavy.duration - 20, targetLoad - baseOther));
-            const afterPct = Math.round(((baseOther + targetMin) / cap) * 100);
             result.push({
               id: `norm:${pd.day}:${heavy.row}`,
               severity,
               kind: 'norm',
               day: pd.day,
               pct: pd.pct,
-              afterPct,
               row: heavy.row,
-              partRows: partRows.length ? partRows : [heavy.row],
               jobTitle: heavy.title,
               duration: heavy.duration,
-              targetMin,
               window: heavy.window,
             });
           }
@@ -262,24 +243,15 @@ export function PlanRecommendations({
         if (heavy) {
           usedRows.add(heavy.row);
           const task = source.tasks.find((t) => t.row === heavy.row);
-          const allTaskParts = (task?.parts ?? []).filter((p) => p.hours).map((p) => p.row);
-          const partRows = allTaskParts.length ? allTaskParts : (heavy.points ?? []);
-          const baseOther = Math.max(0, pd.load - heavy.minutes);
-          const targetLoad = Math.floor(cap * 0.8);
-          const targetMin = Math.max(30, Math.min(heavy.minutes - 20, targetLoad - baseOther));
-          const afterPct = Math.round(((baseOther + targetMin) / cap) * 100);
           result.push({
             id: `norm-raw:${pd.day}:${heavy.row}`,
             severity,
             kind: 'norm',
             day: pd.day,
             pct: pd.pct,
-            afterPct,
             row: heavy.row,
-            partRows: partRows.length ? partRows : [heavy.row],
             jobTitle: task?.title ?? `Строка ${heavy.row}`,
             duration: heavy.minutes,
-            targetMin,
             window: heavy.window,
           });
         }
@@ -395,7 +367,7 @@ export function PlanRecommendations({
                       {isOverload ? 'Перегрузка' : `Пик ${rec.fromPct}%`} · смена {rec.fromDay}
                     </span>
                     <span className="text-muted">
-                      {rec.outsideWindow ? 'Сдвиг на свободную смену' : 'Перенос внутри окна'}
+                      Перенос внутри окна
                     </span>
                   </div>
                   <p className="text-sm font-medium text-ink">{rec.jobTitle}</p>
@@ -469,33 +441,17 @@ export function PlanRecommendations({
                   </div>
                   <p className="text-sm font-medium text-ink">{rec.jobTitle}</p>
                   <p className="text-xs leading-relaxed text-muted">
-                    Перенос даты не снизит пик: с учётом ежедневных обходов этот комплекс на{' '}
-                    <strong className="text-ink-soft">{fmtDur(rec.duration)}</strong> даст {rec.pct}% в
-                    любой день. Снизить норму в столбце «Время на опер. Ч» до{' '}
-                    <strong className="text-ink-soft">{fmtDur(rec.targetMin)}</strong> — загрузка смены
-                    упадёт с <span className="tabular-nums text-ink-soft">{rec.pct}%</span> до{' '}
-                    <span className="tabular-nums text-emerald-300">~{rec.afterPct}%</span>.
+                    Работа занимает {fmtDur(rec.duration)}. Проверьте длительность по регламенту и доступность смены.
+                    Высокая загрузка сама по себе не даёт оснований сокращать норму.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <Button
                     size="sm"
                     disabled={busy}
-                    onClick={() =>
-                      onOpenExcelAutoFix({
-                        mode: 'norm',
-                        row: rec.row,
-                        day: rec.day,
-                        partRows: rec.partRows,
-                        currentMin: rec.duration,
-                        targetMin: rec.targetMin,
-                        title: rec.jobTitle,
-                        fromPct: rec.pct,
-                        afterPct: rec.afterPct,
-                      })
-                    }
+                    onClick={() => onOpenExcelRow(rec.row,'Сверьте длительность с регламентом')}
                   >
-                    Исправить в Excel
+                    Проверить исходную строку
                   </Button>
                   <Button
                     size="sm"
