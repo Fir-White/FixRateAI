@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { readQueries } from "@/shared/api/readQueries";
 import { PerformanceOverview } from "@/features/analyst/AnalystPanels";
 import { Link, Navigate, useLocation } from "react-router-dom";
@@ -13,6 +13,7 @@ import { TASK_LABELS } from "@/shared/ui/StatusBadge";
 import { TaskTable } from "@/entities/task/TaskTable";
 import { csvCell } from "@/shared/lib/exportCsv";
 import { downloadBlob } from "@/shared/lib/workspaceDownload";
+import { exportSvgChartToPng } from "@/shared/lib/exportChartPng";
 import { DirectorStatistics } from "@/features/analyst/DirectorStatistics";
 export { csvCell } from "@/shared/lib/exportCsv";
 
@@ -53,6 +54,8 @@ function OperationalReports() {
   const [hoveredDay, setHoveredDay] = useState<string | null>(null);
   const [chartType, setChartType] = useState<"area" | "bar" | "pie">("area");
   const [hoveredPie, setHoveredPie] = useState<string | null>(null);
+  const mainSvgRef = useRef<SVGSVGElement | null>(null);
+  const statusSvgRef = useRef<SVGSVGElement | null>(null);
 
   const acceptedCount = tasks.filter(t => t.state === "accepted").length;
   const inProgressCount = tasks.filter(t => t.state === "in_progress").length;
@@ -270,6 +273,34 @@ function OperationalReports() {
                     )}
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void exportSvgChartToPng(mainSvgRef.current, {
+                      filename: `fixrate-${chartType === "pie" ? "to-structure" : chartType === "bar" ? "load-bars" : "load-trend"}.png`,
+                      title: chartType === "pie" ? "Структура нагрузки по видам работ" : "Динамика нагрузки по дням",
+                      subtitle:
+                        chartType === "pie"
+                          ? `Всего ${pieData.totalHours.toFixed(1)} ч · ${pieData.totalCount} нарядов`
+                          : `Плановые часы по сменам · среднее ${avgDayHours.toFixed(1)} ч/день · пик ${maxDayHours.toFixed(1)} ч`,
+                      siteLabel: profile?.siteName || "FixRate AI",
+                      legend:
+                        chartType === "pie"
+                          ? pieData.segments.map(s => ({
+                              label: s.label,
+                              color: s.color,
+                              value: `${s.hours.toFixed(1)} ч (${Math.round(s.pct)}%)`,
+                            }))
+                          : [
+                              { label: "Нормальная загрузка", color: "#65D8CA" },
+                              { label: "Пиковая смена", color: "#E5A94C" },
+                            ],
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#253942] bg-[#091115]/90 px-2.5 py-1.5 text-xs font-medium text-ink-soft transition hover:border-accent/50 hover:text-ink"
+                >
+                  Скачать PNG
+                </button>
               </div>
             </div>
 
@@ -281,7 +312,7 @@ function OperationalReports() {
                 return (
                   <div className="grid items-center gap-6 py-2 md:grid-cols-[220px_minmax(0,1fr)]">
                     <div className="relative mx-auto h-48 w-48 shrink-0">
-                      <svg viewBox="0 0 36 36" className="h-full w-full -rotate-90">
+                      <svg ref={mainSvgRef} viewBox="0 0 36 36" className="h-full w-full -rotate-90">
                         <circle cx="18" cy="18" r="13.5" fill="none" stroke="#1a2a31" strokeWidth="3.6" />
                         {pieData.segments.map(seg => {
                           const isHovered = hoveredPie === seg.key;
@@ -379,7 +410,7 @@ function OperationalReports() {
 
               return (
                 <div className="w-full overflow-x-auto">
-                  <svg viewBox={`0 0 ${W} ${H}`} className="h-[235px] w-full min-w-[680px]">
+                  <svg ref={mainSvgRef} viewBox={`0 0 ${W} ${H}`} className="h-[235px] w-full min-w-[680px]">
                     <defs>
                       <linearGradient id="frAreaGrad" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor="#65D8CA" stopOpacity="0.32" />
@@ -554,14 +585,35 @@ function OperationalReports() {
 
           {/* Charts 2 & 3: Refined Status Donut + Executor Workload */}
           <div className="grid gap-5 lg:grid-cols-2">
-            <section className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-5 space-y-4">
-              <div>
-                <h2 className="text-base font-semibold text-ink">Распределение по статусам</h2>
-                <p className="mt-0.5 text-xs text-muted">Текущее состояние всех активных нарядов объекта</p>
+            <section className="rounded-2xl border border-[#1a2a31] bg-gradient-to-b from-[#132229]/90 to-[#101c22] p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-ink">Распределение по статусам</h2>
+                  <p className="mt-0.5 text-xs text-muted">Текущее состояние всех активных нарядов объекта</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void exportSvgChartToPng(statusSvgRef.current, {
+                      filename: "fixrate-statuses.png",
+                      title: "Распределение нарядов по статусам",
+                      subtitle: `Всего активных нарядов: ${tasks.length}`,
+                      siteLabel: profile?.siteName || "FixRate AI",
+                      legend: statusSegments.map(s => ({
+                        label: s.label,
+                        color: s.color,
+                        value: `${s.value} (${Math.round(s.pct)}%)`,
+                      })),
+                    })
+                  }
+                  className="inline-flex items-center rounded-lg border border-[#253942] bg-[#091115]/90 px-2.5 py-1 text-xs font-medium text-ink-soft transition hover:border-accent/50 hover:text-ink"
+                >
+                  Скачать PNG
+                </button>
               </div>
               <div className="flex flex-wrap items-center gap-6">
                 <div className="relative h-36 w-36 shrink-0">
-                  <svg viewBox="0 0 36 36" className="h-full w-full -rotate-90">
+                  <svg ref={statusSvgRef} viewBox="0 0 36 36" className="h-full w-full -rotate-90">
                     <circle cx="18" cy="18" r="14.5" fill="none" stroke="#1a2a31" strokeWidth="2.5" />
                     {statusSegments.map(
                       seg =>
@@ -602,7 +654,7 @@ function OperationalReports() {
               </div>
             </section>
 
-            <section className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-5 space-y-4">
+            <section className="rounded-2xl border border-[#1a2a31] bg-gradient-to-b from-[#132229]/90 to-[#101c22] p-5 sm:p-6 space-y-4">
               <div>
                 <h2 className="text-base font-semibold text-ink">Нагрузка по исполнителям</h2>
                 <p className="mt-0.5 text-xs text-muted">Распределение трудоёмкости и количества нарядов по сменам</p>

@@ -1,4 +1,5 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { exportSvgChartToPng } from '@/shared/lib/exportChartPng';
 import type { Calendar } from './SourceCalendar';
 
 type ChartJob = {
@@ -33,6 +34,7 @@ const fmtDur = (minutes: number) => {
 
 export function PlanLoadChart({ days, loads, jobs, capacity, workerCapacity = 0, workers = [], workerLabels = {}, workerLoads = [], selectedDay, onSelectDay }: Props) {
   const uid = useId().replace(/:/g, '');
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const [tab, setTab] = useState<'days' | 'balance'>('days');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
@@ -116,11 +118,11 @@ export function PlanLoadChart({ days, loads, jobs, capacity, workerCapacity = 0,
   return (
     <section
       aria-label="График загрузки плана ТО"
-      className="min-w-0 space-y-4 rounded-2xl border border-line/60 bg-surface px-6 py-5"
+      className="min-w-0 space-y-4 rounded-2xl border border-[#1a2a31] bg-gradient-to-b from-[#132229]/90 to-[#101c22] px-6 py-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-          <h4 className="text-sm font-semibold tracking-tight text-ink">Загрузка плана</h4>
+          <h4 className="text-base font-semibold tracking-tight text-ink">Загрузка плана</h4>
           {tab === 'days' && activeDay && (
             <p className="flex flex-wrap items-center gap-x-2.5 text-xs text-muted tabular-nums">
               <span className="font-medium text-ink">{activeDay.date.split('-').reverse().join('.')}</span>
@@ -142,33 +144,55 @@ export function PlanLoadChart({ days, loads, jobs, capacity, workerCapacity = 0,
           )}
         </div>
 
-        <div
-          role="tablist"
-          aria-label="Режим графика"
-          className="inline-flex rounded-full border border-line/60 bg-canvas-soft p-0.5"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'days'}
-            onClick={() => setTab('days')}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              tab === 'days' ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink'
-            }`}
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="tablist"
+            aria-label="Режим графика"
+            className="inline-flex rounded-lg border border-[#1a2a31] bg-[#091115]/90 p-0.5"
           >
-            По дням
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'balance'}
-            onClick={() => setTab('balance')}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              tab === 'balance' ? 'bg-accent/15 text-accent' : 'text-muted hover:text-ink'
-            }`}
-          >
-            Баланс и виды ТО
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'days'}
+              onClick={() => setTab('days')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                tab === 'days' ? 'bg-[#113834] text-[#9bf0e4]' : 'text-muted hover:text-ink'
+              }`}
+            >
+              По дням
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'balance'}
+              onClick={() => setTab('balance')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                tab === 'balance' ? 'bg-[#113834] text-[#9bf0e4]' : 'text-muted hover:text-ink'
+              }`}
+            >
+              Баланс и виды ТО
+            </button>
+          </div>
+          {tab === 'days' && (
+            <button
+              type="button"
+              onClick={() =>
+                void exportSvgChartToPng(svgRef.current, {
+                  filename: 'fixrate-plan-load.png',
+                  title: 'Загрузка плана ТО по дням',
+                  subtitle: `Сотрудников: ${workers.length || 1} · суточный лимит ${fmtDur(capacity)}`,
+                  legend: [
+                    { label: 'Норма', color: '#65D8CA' },
+                    { label: 'Пик (>85%)', color: '#E5A94C' },
+                    { label: 'Перегруз (>100%)', color: '#F43F5E' },
+                  ],
+                })
+              }
+              className="inline-flex items-center rounded-lg border border-[#253942] bg-[#091115]/90 px-2.5 py-1.5 text-xs font-medium text-ink-soft transition hover:border-accent/50 hover:text-ink"
+            >
+              Скачать PNG
+            </button>
+          )}
         </div>
       </div>
 
@@ -176,6 +200,7 @@ export function PlanLoadChart({ days, loads, jobs, capacity, workerCapacity = 0,
         <div className="space-y-2.5">
           <div className="w-full overflow-x-auto">
             <svg
+              ref={svgRef}
               viewBox={`0 0 ${W} ${H}`}
               className="h-auto w-full min-w-[560px] select-none"
               role="img"

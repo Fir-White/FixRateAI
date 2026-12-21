@@ -594,6 +594,10 @@ def register_clarification_routes(app, views, base, load_plan):
                         payload["window"] = [left, right]
                     elif not command.option:
                         raise HTTPException(422, "Выберите смысл календарного диапазона.")
+                elif kind == "maintenance_kind":
+                    options = (clarification or {}).get("options") or []
+                    if not command.option or (options and command.option not in options):
+                        raise HTTPException(422, "Выберите классификацию кода ТО из предложенных вариантов.")
                 elif kind in ("norm_scope", "group_scope", "overload_scope"):
                     options = (clarification or {}).get("options") or []
                     if not command.option or (options and command.option not in options):

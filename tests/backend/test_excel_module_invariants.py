@@ -1,0 +1,320 @@
+"""Unit tests for Excel-module invariants (Этап 3).
+
+Covers:
+1. Original .xlsx bytes and SHA-256 remain immutable across parsing and overlays.
+2. Empty duration is NEVER converted to 0; row stays excluded until confirmed by engineer.
+3. Contiguous window marks (e.g. TO2 across days 1-10) become ONE job with window [1, 10], not 10 jobs.
+4. Nonstandard maintenance codes (ТОр, ТО2*) emit an interactive confirmation card, never auto-classified.
+5. Day/night rounds & complexes with child points sum without double-counting parent and request scope confirmation.
+6. Synthetic fixtures mirroring EXCEL_SOURCE_REGISTER (Ж, Э, С, Г, М) + real customer workbooks in data/customer/.
+"""
+from __future__ import annotations
+
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+
+from openpyxl import Workbook
+import pytest
+
+from app.document_analysis.clarifications import apply_overlay
+from app.document_analysis.extract import extract
+from app.document_analysis.source_calendar import from_document
+
+
+def _build_monthly_workbook(rows: list[dict], *, sheet_name: str = "Эл Гор", days: int = 31) -> bytes:
+    """Build a minimal deterministic monthly Excel schedule matching the customer layout."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = sheet_name
+
+    ws["A1"] = "Система электроснабжения"
+    ws.cell(row=2, column=6, value="Март")
+    headers = ["№", "Наименование операции", "Вид ТО", "Периодичность", "Время на опер. Ч"]
+    for i, label in enumerate(headers, 1):
+        ws.cell(row=3, column=i, value=label)
+    for d in range(1, days + 1):
+        ws.cell(row=3, column=5 + d, value=d)
+
+    r = 4
+    for spec in rows:
+        ws.cell(row=r, column=1, value=spec.get("num", ""))
+        ws.cell(row=r, column=2, value=spec.get("title", ""))
+        ws.cell(row=r, column=3, value=spec.get("kind", ""))
+        ws.cell(row=r, column=4, value=spec.get("frequency", ""))
+        if spec.get("hours") is not None:
+            ws.cell(row=r, column=5, value=spec["hours"])
+        for day_num, mark in (spec.get("marks") or {}).items():
+            ws.cell(row=r, column=5 + int(day_num), value=mark)
+        r += 1
+
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _parse_bytes(content: bytes, *, overrides=None) -> dict:
+    digest = sha256(content).hexdigest()
+    doc = extract(content, expected_sha256=digest)
+    plan = from_document(doc, overrides=overrides)
+    assert plan is not None
+    return plan
+
+
+def test_invariant_original_immutable_and_sha256_preserved():
+    raw = _build_monthly_workbook([
+        {"num": 1, "title": "Осмотр щитовой", "kind": "ТО1", "frequency": "1/мес", "hours": None, "marks": {10: "ТО1"}},
+    ])
+    before_bytes = bytes(raw)
+    before_sha = sha256(raw).hexdigest()
+
+    doc = extract(raw, expected_sha256=before_sha)
+    plan = from_document(doc)
+    assert plan["sha256"] == before_sha
+
+    effective = apply_overlay(
+        plan,
+        decisions=[{
+            "clarification_id": f"issue:duration:{plan['source']}",
+            "kind": "duration",
+            "status": "confirmed",
+            "option": "Указать длительность",
+            "payload": {"value": "30", "unit": "minutes", "rows": [4]},
+        }],
+        rebuild=lambda ov: from_document(doc, overrides=ov),
+    )
+
+    assert raw == before_bytes
+    assert sha256(raw).hexdigest() == before_sha
+    assert effective["sha256"] == before_sha
+
+
+def test_invariant_empty_duration_never_zero_and_requires_manual_input():
+    raw = _build_monthly_workbook([
+        {"num": 1, "title": "Проверка заземления", "kind": "ТО1", "frequency": "1/мес", "hours": None, "marks": {12: "ТО1"}},
+    ])
+    doc = extract(raw, expected_sha256=sha256(raw).hexdigest())
+    plan = from_document(doc)
+
+    # Must NEVER be put into tasks with 0 minutes
+    assert plan["tasks"] == []
+    assert len(plan["excluded"]) == 1
+    assert plan["excluded"][0]["minutes"] is None
+    assert plan["excluded"][0]["reason"] == "Нет однозначной длительности"
+
+    dur_clar = next((c for c in plan["clarifications"] if c.get("kind") == "duration"), None)
+    assert dur_clar is not None
+    assert dur_clar["blocking"] is True
+    assert dur_clar["affected_rows"] == [4]
+
+    # Applying engineer's manual duration moves it into tasks and creates descriptive resolved card
+    effective = apply_overlay(
+        plan,
+        decisions=[{
+            "clarification_id": dur_clar["id"],
+            "kind": "duration",
+            "status": "confirmed",
+            "option": "Указать длительность",
+            "payload": {"value": "45", "unit": "minutes", "minutes": "45", "rows": [4]},
+        }],
+        rebuild=lambda ov: from_document(doc, overrides=ov),
+    )
+
+    assert len(effective["tasks"]) == 1
+    assert float(effective["tasks"][0]["minutes"]) == 45.0
+    resolved = next(c for c in effective["clarifications"] if c["id"] == dur_clar["id"])
+    assert resolved["status"] == "confirmed"
+    assert resolved["title"] != "Решение сохранено"
+    assert "4" in resolved["title"]
+    assert "45" in resolved["detail"]
+
+
+def test_invariant_contiguous_window_is_single_job_not_ten_jobs():
+    marks_1_to_10 = {d: "ТО2" for d in range(1, 11)}
+    raw = _build_monthly_workbook([
+        {"num": 1, "title": "Ревизия контакторов", "kind": "ТО2", "frequency": "1/кв", "hours": 1.5, "marks": marks_1_to_10},
+    ])
+    plan = _parse_bytes(raw)
+
+    assert len(plan["tasks"]) == 1
+    all_jobs = [job for day in plan["days"] for job in day["jobs"] if job["row"] == 4]
+    # Contiguous TO2 across days 1..10 MUST be ONE job with window [1, 10], NOT 10 separate jobs
+    assert len(all_jobs) == 1
+    assert all_jobs[0]["window"] == [1, 10]
+    assert float(all_jobs[0]["minutes"]) == 90.0
+
+
+def test_invariant_nonstandard_codes_require_confirmation_not_autoclassified():
+    raw = _build_monthly_workbook([
+        {"num": 1, "title": "Подтяжка клемм", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {7: "ТОр"}},
+        {"num": 2, "title": "Тепловизионный контроль", "kind": "ТО2*", "frequency": "1/кв", "hours": 1.0, "marks": {14: "ТО2*"}},
+    ])
+    doc = extract(raw, expected_sha256=sha256(raw).hexdigest())
+    plan = from_document(doc)
+
+    kind_clars = [c for c in plan["clarifications"] if c.get("kind") == "maintenance_kind"]
+    assert len(kind_clars) == 2
+    titles = {c["title"] for c in kind_clars}
+    assert "Нестандартный код «ТОр»" in titles
+    assert "Нестандартный код «ТО2*»" in titles
+
+    tor_clar = next(c for c in kind_clars if "ТОр" in c["title"])
+    to2star_clar = next(c for c in kind_clars if "ТО2*" in c["title"])
+
+    # Engineer confirms ТОр -> Плановое ТО1, and marks ТО2* -> Оставить вне графика (ремонт)
+    effective = apply_overlay(
+        plan,
+        decisions=[
+            {
+                "clarification_id": tor_clar["id"],
+                "kind": "maintenance_kind",
+                "status": "confirmed",
+                "option": "Плановое ТО1",
+                "payload": {"rows": tor_clar["affected_rows"]},
+            },
+            {
+                "clarification_id": to2star_clar["id"],
+                "kind": "maintenance_kind",
+                "status": "confirmed",
+                "option": "Оставить вне графика (ремонт)",
+                "payload": {"rows": to2star_clar["affected_rows"]},
+            },
+        ],
+        rebuild=lambda ov: from_document(doc, overrides=ov),
+    )
+
+    assert len(effective["tasks"]) == 1
+    assert effective["tasks"][0]["kind"] == "ТО1"
+    assert len(effective["excluded"]) == 1
+    assert "ремонт" in effective["excluded"][0]["reason"].lower()
+
+
+def test_invariant_day_night_rounds_sum_and_confirm_scope():
+    day_marks = {1: "день\nночь", 2: "день\nночь"}
+    raw = _build_monthly_workbook([
+        {"num": "1", "title": "Обход электрощитовых", "kind": "ТО1", "frequency": "2/сутки", "hours": 1.5,
+         "marks": day_marks},
+        {"num": "1.1", "title": "Щитовая ВРУ-1", "kind": "ТО1", "frequency": "2/сутки", "hours": 0.5, "marks": day_marks},
+        {"num": "1.2", "title": "Щитовая ВРУ-2", "kind": "ТО1", "frequency": "2/сутки", "hours": 1.0, "marks": day_marks},
+    ])
+    plan = _parse_bytes(raw)
+
+    # Parent sum (1.5h = 90 min) matches child sum (0.5 + 1.0 = 1.5h) -> counted ONCE, not doubled!
+    assert len(plan["tasks"]) == 1
+    assert float(plan["tasks"][0]["minutes"]) == 90.0
+    assert plan["tasks"][0]["aggregated_norm"] is True
+
+    # Must emit group_scope clarification asking engineer to confirm sequential pass
+    group_clar = next((c for c in plan["clarifications"] if c["id"] == "group_scope"), None)
+    assert group_clar is not None
+    assert 4 in group_clar["affected_rows"]
+
+
+def test_synthetic_customer_register_anomalies_zh_e_s_g_m():
+    """Combines anomalies from customer workbooks Ж, Э, С, Г, М in one schedule."""
+    raw = _build_monthly_workbook([
+        # Missing duration (like Эл Гор rows 117/118/128)
+        {"num": 1, "title": "Проверка корпусов", "kind": "ТО1", "frequency": "1/мес", "hours": None, "marks": {10: "ТО1"}},
+        # Contiguous window (ТО2 1-10)
+        {"num": 2, "title": "Протяжка шин", "kind": "ТО2", "frequency": "1/кв", "hours": 2.0,
+         "marks": {d: "ТО2" for d in range(1, 11)}},
+        # Nonstandard code (ТОр)
+        {"num": 3, "title": "Осмотр контактов", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {15: "ТОр"}},
+        # Unmarked row for current month
+        {"num": 4, "title": "Испытания изоляции", "kind": "ТО3", "frequency": "1/год", "hours": 3.0, "marks": {}},
+    ])
+    plan = _parse_bytes(raw)
+
+    # 880 min TO fund (22h * 2/3) + 440 min reserve
+    assert plan["capacity"] == 880
+    assert plan["reserve"] == 440
+
+    # No task may ever have 0 or missing duration
+    for task in plan["tasks"]:
+        assert task["minutes"] is not None and float(task["minutes"]) > 0
+
+    clar_kinds = {c.get("kind") or c["id"] for c in plan["clarifications"]}
+    assert "duration" in clar_kinds
+    assert "maintenance_kind" in clar_kinds
+    assert "unmarked" in clar_kinds
+
+
+@pytest.mark.parametrize("rel_path", [
+    "data/customer/techical_service_schedule.xlsx",
+    "data/customer/intelligent_planning_2027.xlsx",
+])
+def test_real_customer_workbooks_parse_safely(rel_path: str):
+    path = Path(__file__).resolve().parents[2] / rel_path
+    if not path.exists():
+        pytest.skip(f"Fixture {rel_path} not present in repo")
+    content = path.read_bytes()
+    digest = sha256(content).hexdigest()
+    doc = extract(content, expected_sha256=digest)
+    plan = from_document(doc)
+    assert plan is not None
+    assert plan["sha256"] == digest
+    # Invariant: no task in active schedule has 0 or None minutes
+    for task in plan.get("tasks") or []:
+        assert task.get("minutes") is not None and float(task["minutes"]) > 0
+
+
+def test_export_xlsx_roundtrip_preserves_semantics():
+    """Этап 6: export.xlsx re-parsed must yield the exact same work model (codes, durations, windows)."""
+    from app.integration.training_plans import build_export_workbook
+
+    marks_window = {d: "ТО2" for d in range(5, 16)}
+    raw = _build_monthly_workbook([
+        {"num": 1, "title": "Осмотр ВРУ", "kind": "ТО1", "frequency": "1/мес", "hours": 0.5, "marks": {10: "ТО1"}},
+        {"num": 2, "title": "Ревизия контакторов", "kind": "ТО2", "frequency": "1/кв", "hours": 1.5, "marks": marks_window},
+    ])
+    source = _parse_bytes(raw)
+    plan_jobs = []
+    for day_idx, d in enumerate(source["days"], 1):
+        for j in d["jobs"]:
+            task = next(t for t in source["tasks"] if t["row"] == j["row"])
+            plan_jobs.append(dict(
+                day=day_idx, worker=1, start=f"{d['date']} 08:00", end=f"{d['date']} 09:00",
+                kind=task["kind"], title=task["title"], period=j["period"],
+                minutes=float(j["minutes"]), duration=float(j["minutes"]),
+                row=j["row"], window=j["window"], locked=False,
+            ))
+    plan_snapshot = dict(
+        state="draft", month=source["month"], jobs=plan_jobs,
+        worker_loads=[[float(d["minutes"])] for d in source["days"]],
+        unplaced=[],
+    )
+
+    exported_bytes = build_export_workbook(source, plan_snapshot, revision=1)
+    reparsed = _parse_bytes(exported_bytes)
+
+    orig_model = [
+        (t["title"], t["kind"], float(t["minutes"]))
+        for t in source["tasks"]
+    ]
+    reparsed_model = [
+        (t["title"], t["kind"], float(t["minutes"]))
+        for t in reparsed["tasks"]
+    ]
+    assert reparsed_model == orig_model
+
+    # Verify window [5, 15] survived export -> re-parse as a SINGLE job
+    reparsed_to2_jobs = [
+        j for d in reparsed["days"] for j in d["jobs"]
+        if any(t["row"] == j["row"] and t["kind"] == "ТО2" for t in reparsed["tasks"])
+    ]
+    assert len(reparsed_to2_jobs) == 1
+    assert reparsed_to2_jobs[0]["window"] == [5, 15]
+
+
+def test_rbac_chief_engineer_and_director_readonly_invariants(monkeypatch):
+    """Verify chief_engineer has full Excel/plan/review rights in both profiles and director is read-only."""
+    from app.security.permissions import permits
+
+    for profile in ("legacy", "mvp"):
+        monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", profile)
+        for gate in ("edit_source_workbook", "edit_plan", "review_report", "edit_equipment", "site_access"):
+            assert permits("chief_engineer", gate) is True, f"chief_engineer missing {gate} in {profile}"
+        for mutation_gate in ("edit_source_workbook", "edit_plan", "review_report", "edit_equipment", "site_access", "approve_service"):
+            assert permits("director", mutation_gate) is False, f"director must NOT have {mutation_gate} in {profile}"
+        assert permits("executor", "edit_source_workbook") is False
+        assert permits("executor", "review_report") is False

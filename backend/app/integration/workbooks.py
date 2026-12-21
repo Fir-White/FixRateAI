@@ -201,7 +201,21 @@ def _persist_original(v, name, content, sheets, document_type, *, analysis):
             if book_id is None:
                 raise HTTPException(409, "Книгу удалили во время загрузки. Повторите загрузку.")
         if analysis:
-            return dict(book_id=book_id, version=1, sha256=params["sha"]), inserted
+            if inserted:
+                return dict(book_id=book_id, version=1, sha256=params["sha"]), inserted
+            latest_ver = v.session.scalar(text("""
+                SELECT max(version) FROM source_workbook_versions
+                WHERE site_id=:site AND book_id=:book
+            """), dict(params, book=book_id)) or 1
+            if latest_ver == 1:
+                return dict(book_id=book_id, version=1, sha256=params["sha"]), inserted
+            next_ver = latest_ver + 1
+            v.session.execute(text("""
+                INSERT INTO source_workbook_versions (site_id,book_id,version,sha256,content,created_by,sheet_count)
+                VALUES (:site,:book_id,:ver,:sha,:content,:actor,:count)
+            """), dict(params, book_id=book_id, ver=next_ver, content=content, count=len(sheets)))
+            _audit(v, "source_workbooks", book_id, "reupload", {"version": next_ver, "sha256": params["sha"], "document_type": document_type})
+            return dict(book_id=book_id, version=next_ver, sha256=params["sha"]), True
         latest = 1 if inserted else v.session.scalar(text("""SELECT max(version) FROM source_workbook_versions
             WHERE site_id=:site AND book_id=:book"""), dict(params, book=book_id))
         return read_version(v, book_id, latest), inserted
@@ -580,3 +594,23 @@ def register_routes(app, views):
         row = read_version(v, book_id, version, include_content=True)
         response.headers.update(CACHE)
         return preview_payload(v, inspect_catalog(bytes(row["content"])))
+
+    @app.post(BASE + "/{book_id}/versions/{version}/restore", status_code=201)
+    def restore_version(book_id: UUID, response: Response, version: int = Path(ge=1, le=2_147_483_647),
+                        include_analysis: bool = Query(True), v=Depends(views)):
+        require_editor(v)
+        response.headers.update(CACHE)
+        site, actor = v.principal.site_id, v.principal.user_id
+        with _edit(v, roles=("chief_engineer",), exact_roles=True, permission="edit_source_workbook"):
+            latest = lock_book(v, book_id)
+            src = read_version(v, book_id, version, include_content=True, include_analysis=include_analysis)
+            content = bytes(src["content"])
+            next_ver = latest + 1
+            v.session.execute(text("""
+                INSERT INTO source_workbook_versions (site_id,book_id,version,sha256,content,created_by,sheet_count)
+                VALUES (:site,:book_id,:ver,:sha,:content,:actor,:count)
+            """), dict(site=site, book_id=book_id, ver=next_ver, sha=src["sha256"],
+                       content=content, actor=actor, count=src["sheet_count"]))
+            _audit(v, "source_workbooks", book_id, "restore",
+                   {"from_version": version, "to_version": next_ver, "sha256": src["sha256"]})
+        return dict(book_id=str(book_id), version=next_ver, sha256=src["sha256"])

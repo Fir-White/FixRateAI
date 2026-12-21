@@ -787,20 +787,20 @@ def _finalize_plan(plan, profile):
         if kind:
             grouped.setdefault((op_sheet or "", kind), []).append(op)
     definitions={
-        "duration": ("Не указана длительность", "duration",
+        "duration": ("Нет длительности", "duration",
                      ["Указать длительность", "Применить к группе", "Отложить"],
-                     "Укажите длительность для выбранных работ. Значение будет сохранено как решение по документу; исходный Excel не изменяется."),
-        "frequency": ("Требуется уточнить периодичность", "periodicity",
+                     "Система не подставляет 0 мин. Укажите время, чтобы включить эти работы в расчёт смен."),
+        "frequency": ("Не указана периодичность", "periodicity",
                       ["Выбрать периодичность", "Отложить"],
-                      "Отметки не задают периодичность однозначно. Выберите значение для выбранных работ."),
-        "calendar": ("Требует подтверждения календарный диапазон", "window",
+                      "По отметкам нельзя однозначно определить периодичность. Выберите её для этих работ."),
+        "calendar": ("Отметки подряд: окно или каждый день?", "window",
                      ["Одно окно в диапазоне", "Самостоятельные отметки", "Отложить"],
-                     "Подтвердите, что отметки образуют одно допустимое окно, или сохраните их как самостоятельные выполнения."),
+                     "Подтвердите: отмеченные подряд числа — это одна работа в этом окне или отдельная работа каждый день?"),
         "recognition": ("Строка требует проверки", "none", ["Отложить"],
-                        "Автоматический разбор не смог однозначно классифицировать строку."),
-        "unmarked": ("Не отмечены на выбранный месяц", "none",
+                        "Не удалось автоматически разобрать строку. Проверьте её в таблице Excel или пропустите."),
+        "unmarked": ("Не запланированы на этот месяц", "none",
                      ["Подтвердить отсутствие отметок", "Отложить"],
-                     "В исходном расписании за выбранный месяц отметок нет. Это информационное состояние; срок по регламенту проверяется отдельно."),
+                     "В календаре на этот месяц отметок нет — эти работы не включены в расчёт."),
     }
     for (op_sheet, kind), ops in sorted(grouped.items()):
         cid=f"issue:{kind}:{op_sheet}"
@@ -1313,7 +1313,10 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
 
         if ov.get("frequency") is not None:
             frequency=str(ov["frequency"])
-        if kind and normalize_maintenance_kind(kind) not in ("TO1", "TO2", "TO3"):
+        raw_kind_before_override = kind
+        if ov.get("kind") is not None:
+            kind = str(ov["kind"]).strip()
+        if kind and not ov.get("exclude_nonstandard") and normalize_maintenance_kind(kind) not in ("TO1", "TO2", "TO3"):
             nonstandard_kinds.setdefault(kind, []).append(row)
 
         labels=[dict(row=r,title=read("B",r),hours="" if in_minutes else read("E",r)) for r in range(row,end+1)]
@@ -1336,7 +1339,9 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
                               f"{', '.join(map(str,missing))}. Учтены только отметки книги.")
         periodicity = parse_periodicity(frequency)
         daily = is_daily(periodicity)
-        if conflicting and not forced_window:
+        if ov.get("exclude_nonstandard"):
+            reason = "Оставлено вне планового графика (ремонт)"
+        elif conflicting and not forced_window:
             reason="Противоречивые отметки"
         elif not kind:
             reason="Не указан вид ТО"
@@ -1347,7 +1352,9 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
         elif not name or not frequency or any(not x["title"] for x in labels):
             reason="Не хватает описания или периодичности"
         elif not forced_window and any(mark not in ("день ночь","ночь","день","одно окно") and mark != kind
+                 and mark != raw_kind_before_override
                  and normalize_maintenance_kind(mark) != normalize_maintenance_kind(kind)
+                 and normalize_maintenance_kind(mark) != normalize_maintenance_kind(raw_kind_before_override)
                  for _,mark in marks):
             reason="Неоднозначная отметка"
         if duration_override is not None:
@@ -1475,10 +1482,24 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
         row=end+1
 
     for raw_kind, kind_rows in nonstandard_kinds.items():
+        unique_rows = sorted(set(kind_rows))
         review.append(
-            f"Строки {', '.join(map(str, kind_rows))}: нестандартный вид обслуживания «{raw_kind}» "
+            f"Строки {', '.join(map(str, unique_rows))}: нестандартный вид обслуживания «{raw_kind}» "
             f"— требует подтверждения классификации ТО."
         )
+        clarifications.append(dict(
+            id=f"issue:maintenance_kind:{raw_kind}:{title}",
+            kind="maintenance_kind",
+            sheet=title,
+            title=f"Нестандартный код «{raw_kind}»",
+            input="choice",
+            detail=(f"Код «{raw_kind}» не относится к стандартным ТО1/ТО2/ТО3 — система не классифицирует "
+                    f"его автоматически. Выберите, как учитывать эти строки. Затронуто записей: {len(unique_rows)}."),
+            affected_rows=unique_rows,
+            options=["Плановое ТО1", "Плановое ТО2", "Плановое ТО3", "Оставить вне графика (ремонт)"],
+            status="open",
+            blocking=True,
+        ))
     if resource_rows:
         review.append(
             f"Строки {', '.join(map(str, sorted(set(resource_rows))))}: значения наработки/ресурса "
@@ -1548,20 +1569,20 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
         )
         clarifications.append(dict(
             id="overload_scope",
-            title="Возможная перегрузка и область норматива",
-            detail=("Нормативы из строк книги дают нагрузку выше сценарного фонда. "
-                    "Система не исправляла длительности; подтвердите, относится ли значение "
-                    "к одному проходу, ко всему маршруту или к каждой точке отдельно."),
+            title="Работа превышает фонд смены",
+            detail=("Время по строке превышает дневной фонд планового ТО (880 мин). "
+                    "Система не меняла норму — подтвердите, относится ли время "
+                    "к одному проходу, ко всему маршруту за сутки или к каждой точке."),
             affected_rows=[task["row"] for task in overloads],
             options=["Норматив на один проход", "Норматив на весь маршрут", "Норматив на каждую точку", "Уточнить позже"],
         ))
     if grouped_rows:
         clarifications.append(dict(
             id="group_scope",
-            title="Область норматива комплекса",
-            detail=("Длительность комплекса собрана из дочерних строк точек обслуживания. "
-                    "Подтвердите, что сумма относится к одному последовательному проходу, "
-                    "а не к каждой точке или проверке отдельно."),
+            title="Комплекс / обход: как считать время",
+            detail=("Длительность собрана из дочерних точек обхода. "
+                    "Подтвердите, что сумма относится к одному общему последовательному проходу, "
+                    "а не к каждой точке отдельно."),
             affected_rows=[item["row"] for item in grouped_rows],
             options=["Один последовательный проход", "Отдельные самостоятельные работы", "Уточнить позже"],
         ))

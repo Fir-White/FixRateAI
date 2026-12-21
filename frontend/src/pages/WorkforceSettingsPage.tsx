@@ -3,7 +3,9 @@ import { readQueries } from "@/shared/api/readQueries";
 import { Disclosure } from "@/shared/ui/Disclosure";
 import { ConnectionRequired } from "@/shared/ui/ConnectionRequired";
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { TASK_LABELS } from "@/shared/ui/StatusBadge";
+import type { MaintenanceTask } from "@/shared/types/domain";
 import { EmployeeCalendar } from "@/features/workforce/EmployeeCalendar";
 import { managementApi } from "@/shared/api/management";
 import { DEMO_MODE } from "@/shared/api/request";
@@ -38,9 +40,13 @@ function LiveWorkforceSettingsPage() {
   const [search,setSearch]=useState("");
   const [busy,setBusy]=useState(false);const [error,setError]=useState("");const [notice,setNotice]=useState("");
   const query=useApiQuery(readQueries.workforce.load,[refresh],undefined,readQueries.workforce.key);
+  const tasksQuery=useApiQuery(readQueries.tasks.load,[],undefined,readQueries.tasks.key);
+  const allTasks: MaintenanceTask[] = tasksQuery.status==="success" ? tasksQuery.data.filter(t=>t.state!=="cancelled") : [];
+  const isAdmin=profile?.role==="admin";
   const managesAccess=query.data?.capabilities?.manage_access===true;
-  const sections: [string,string][] = [["staff","Сотрудники"],["crews","Бригады"],["skills","Виды допусков"]];
-  if (managesAccess) sections.push(["access","Регистрация и доступ"]);
+  const sections: [string,string][] = isAdmin
+    ? [["staff","Сотрудники"],["crews","Бригады"],["skills","Виды допусков"],...(managesAccess?[["access","Регистрация и доступ"] as [string,string]]:[])]
+    : [["staff","Сотрудники"]];
   const area = sections.find(([key])=>key===params.get("view"))?.[0]??"staff";
   const selected = params.get("staff")??"";
   function navigateSection(view: string, staff?: string) {
@@ -59,14 +65,14 @@ function LiveWorkforceSettingsPage() {
   if(query.status==="error")return <ErrorState description={query.error}/>;
   const data=query.data;
   const member=data.staff.find(m=>m.user_id===selected);
-  return <div className="space-y-6"><PageHeader title="Команда и смены" description="Сотрудники, доступы, смены и составы бригад."/>
+  return <div className="space-y-6"><PageHeader title="Команда и смены" description={isAdmin?"Сотрудники, доступы, смены и составы бригад.":"Сотрудники объекта и график их смен."}/>
     {error&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}{notice&&<Callout tone="success">{notice}</Callout>}
-    <div className="fr-workspace-sections" aria-label="Раздел команды">{sections.map(([key,title])=><Button key={key} type="button" variant="secondary" aria-pressed={area===key} disabled={busy} onClick={()=>navigateSection(key,selected)}>{title}</Button>)}</div>
+    {sections.length>1&&<div className="fr-workspace-sections" aria-label="Раздел команды">{sections.map(([key,title])=><Button key={key} type="button" variant="secondary" aria-pressed={area===key} disabled={busy} onClick={()=>navigateSection(key,selected)}>{title}</Button>)}</div>}
     <div hidden={area!=="staff"} className="space-y-5">
     {member ? <>
       <Button type="button" variant="ghost" onClick={()=>navigateSection("staff")}><Icon name="back" size={15}/>Все сотрудники</Button>
-      <Employee key={`${member.user_id}:${refresh}`} person={member} data={data} managesAccess={managesAccess} mayEdit={mayEdit} today={today} busy={busy} run={run}/>
-    </> : <StaffDirectory staff={data.staff} search={search} onSearch={setSearch} onSelect={id=>navigateSection("staff",id)}
+      <Employee key={`${member.user_id}:${refresh}`} person={member} data={data} tasks={allTasks} isAdmin={isAdmin} managesAccess={managesAccess} mayEdit={mayEdit} today={today} busy={busy} run={run}/>
+    </> : <StaffDirectory staff={data.staff} tasks={allTasks} search={search} onSearch={setSearch} onSelect={id=>navigateSection("staff",id)}
         managesAccess={managesAccess} busy={busy} run={run}/>}
     </div><div hidden={area!=="crews"}><CrewSettings key={`crews:${refresh}`} data={data} today={today} mayEdit={mayEdit} busy={busy} run={run}/></div>
     <div hidden={area!=="skills"} className="space-y-4"><Card className="p-5"><h2>Виды допусков</h2>{data.skills.length ? <ul>{data.skills.map(skill=><li key={skill.id} className="border-b border-line py-3">{skill.name} · {skill.validity_required ? "Требуется срок действия" : "Без обязательного срока действия"}</li>)}</ul> : <p>Виды допусков ещё не заданы.</p>}</Card>{mayEdit&&<SkillCreate busy={busy} run={run}/>}</div>
@@ -74,8 +80,8 @@ function LiveWorkforceSettingsPage() {
   </div>;
 }
 
-function StaffDirectory({staff, search, onSearch, onSelect, managesAccess, busy, run}: {
-  staff: StaffMember[]; search: string; onSearch: (search:string)=>void; onSelect: (id:string)=>void;
+function StaffDirectory({staff, tasks, search, onSearch, onSelect, managesAccess, busy, run}: {
+  staff: StaffMember[]; tasks: MaintenanceTask[]; search: string; onSearch: (search:string)=>void; onSelect: (id:string)=>void;
   managesAccess: boolean; busy: boolean; run: Run;
 }) {
   const [createOpen,setCreateOpen]=useState(false);
@@ -133,15 +139,18 @@ function StaffDirectory({staff, search, onSearch, onSelect, managesAccess, busy,
       <Input leadingIcon={<Icon name="search" size={17}/>} value={search} placeholder="Имя, почта или роль" onChange={event=>{onSearch(event.target.value);setOffset(0);}}/>
     </label>
     {matches.length>0 ? <>
-      <div className="e3-staff-row e3-staff-labels" aria-hidden="true"><span>Сотрудник</span><span>Роль</span><span>Смены</span><span>Доступ</span><span/></div>
-      <ul>{matches.slice(pageStart,pageStart+25).map(person => <li key={person.user_id}>
+      <div className="e3-staff-row e3-staff-labels" aria-hidden="true"><span>Сотрудник</span><span>Роль</span><span>Задач</span><span>Доступ</span><span/></div>
+      <ul>{matches.slice(pageStart,pageStart+25).map(person => {
+        const assignedCount = tasks.filter(t => t.assignees.some(a => a.executorId === person.user_id)).length;
+        return <li key={person.user_id}>
         <button type="button" className="e3-staff-row" onClick={()=>onSelect(person.user_id)} aria-label={`Открыть сотрудника: ${person.full_name}`}>
           <strong>{person.full_name}</strong><span>{ROLE_LABELS[person.role]}</span>
-          <span>{person.shifts.filter(shift=>shift.is_active).length||"—"}</span>
+          <span className="tabular-nums">{assignedCount > 0 ? `${assignedCount} наряд.` : "—"}</span>
           <span data-tone={person.is_active?"success":"muted"}>{person.is_active?"Доступ включён":"Доступ отключён"}</span>
           <Icon name="chevron" size={14}/>
         </button>
-      </li>)}</ul>
+      </li>;
+      })}</ul>
       {matches.length>25&&<nav className="fr-pagination" aria-label="Страницы списка сотрудников">
         <Button variant="secondary" disabled={pageStart===0} onClick={()=>setOffset(pageStart-25)}>Предыдущая</Button>
         <span>{pageStart+1}–{Math.min(pageStart+25,matches.length)} из {matches.length}</span>
@@ -174,47 +183,130 @@ function Enrollment({data,today,busy,run}: {data:Workforce;today:string;busy:boo
   </Card>;
 }
 
-function RoleSelect({value,onChange}: {value:Role;onChange:(role:Role)=>void}) {
-  return <Select aria-label="Роль сотрудника" value={value} onChange={e=>onChange(e.target.value as Role)}>{(Object.keys(ROLE_LABELS) as Role[]).map(role=><option key={role} value={role}>{ROLE_LABELS[role]}</option>)}</Select>;
+const TARGET_ROLES: Role[] = ["executor", "chief_engineer", "director"];
+
+function RoleSelect({value,onChange,includeAll=false}: {value:Role;onChange:(role:Role)=>void;includeAll?:boolean}) {
+  const options: Role[] = includeAll
+    ? (Object.keys(ROLE_LABELS) as Role[])
+    : (TARGET_ROLES.includes(value) ? TARGET_ROLES : [...TARGET_ROLES, value]);
+  return <Select aria-label="Роль сотрудника" value={value} onChange={e=>onChange(e.target.value as Role)}>{options.map(role=><option key={role} value={role}>{ROLE_LABELS[role]}</option>)}</Select>;
 }
 
-function Employee({person,data,managesAccess,mayEdit,today,busy,run}: {person:StaffMember;data:Workforce;managesAccess:boolean;mayEdit:boolean;today:string;busy:boolean;run:Run}) {
+function Employee({person,data,tasks,isAdmin,managesAccess,mayEdit,today,busy,run}: {person:StaffMember;data:Workforce;tasks:MaintenanceTask[];isAdmin:boolean;managesAccess:boolean;mayEdit:boolean;today:string;busy:boolean;run:Run}) {
   const [role,setRole]=useState(person.role);const [active,setActive]=useState(person.membership_is_active??person.is_active);
   const [from,setFrom]=useState(person.employed_from??"");const [until,setUntil]=useState(person.employed_until??"");
   const [accountName,setAccountName]=useState(person.full_name);const [accountEmail,setAccountEmail]=useState(person.email);
   const [accountActive,setAccountActive]=useState(person.account_is_active??person.is_active);
   const [newPassword,setNewPassword]=useState("");
   const [shift,setShift]=useState<ShiftRule|null|undefined>();
-  return <section aria-label="Настройки сотрудника" className="space-y-5"><Card><CardHeader title={person.full_name} description={person.email}/>
-    <p className="px-5 pb-4 text-sm">{ROLE_LABELS[person.role]} · {person.is_active ? "Доступ включён" : "Доступ отключён"} · {person.employed_from ? `Работает с ${formatDate(person.employed_from)}` : "Начало работы не указано"}{person.employed_until ? ` по ${formatDate(person.employed_until)}` : ""}{person.training_slot?` · учебная смена №${person.training_slot}`:""}</p><details className="fr-rule-section px-5" open={managesAccess||undefined}><summary className="cursor-pointer py-3">Роль и период работы{!managesAccess&&" · только просмотр"}</summary>
-    <form className="space-y-4 p-5" onSubmit={e=>{e.preventDefault();if(managesAccess)run(()=>managementApi.saveStaff(person.user_id,{expected_revision:person.revision,role,is_active:active,employed_from:from||null,employed_until:until||null}),"Роль и период работы сохранены");}}><fieldset disabled={busy||!managesAccess} className="grid gap-4 sm:grid-cols-3"><label className="text-sm"><FieldCaption>Роль</FieldCaption><RoleSelect value={role} onChange={setRole}/></label><label className="text-sm"><FieldCaption>Работает с</FieldCaption><Input aria-label="Работает с" type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label><label className="text-sm"><FieldCaption>Работает по</FieldCaption><Input aria-label="Работает по" type="date" value={until} onChange={e=>setUntil(e.target.value)}/></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/>Доступ к объекту включён</label></fieldset>{managesAccess&&<Button type="submit" disabled={busy}>Сохранить роль и период работы</Button>}</form>
-  </details></Card>
-  {managesAccess&&<Card className="space-y-4 p-5">
-    <div><h3 className="font-semibold">Учётная запись</h3>
-      <p className="text-sm text-muted">Вход в систему, ФИО и email. Отключение учётной записи завершает активные сессии сотрудника на всех объектах.</p></div>
-    <p className="text-sm" role="status">{person.account_is_active===false?"Учётная запись отключена":"Учётная запись активна"}{person.membership_is_active===false?" · доступ к объекту отключён":" · доступ к объекту включён"}</p>
-    <form className="space-y-4" onSubmit={e=>{e.preventDefault();if(managesAccess)void run(()=>managementApi.saveAccount(person.user_id,{expected_revision:person.account_revision??person.revision,full_name:accountName.trim(),email:accountEmail.trim(),is_active:accountActive}),"Учётная запись сохранена");}}>
-      <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
-        <label className="text-sm"><FieldCaption>ФИО в учётной записи</FieldCaption>
-          <Input aria-label="ФИО в учётной записи" required value={accountName} onChange={e=>setAccountName(e.target.value)}/></label>
-        <label className="text-sm"><FieldCaption>Email учётной записи</FieldCaption>
-          <Input aria-label="Email учётной записи" type="email" required value={accountEmail} onChange={e=>setAccountEmail(e.target.value)}/></label>
-        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={accountActive} onChange={e=>setAccountActive(e.target.checked)}/>Учётная запись активна (вход разрешён)</label>
-      </fieldset>
-      <Button type="submit" disabled={busy}>Сохранить учётную запись</Button>
-    </form>
-    <details className="border-t border-line pt-3">
-      <summary className="cursor-pointer text-sm font-medium">Сбросить пароль сотрудника</summary>
-      <form className="mt-3 space-y-3" onSubmit={async e=>{e.preventDefault();if(newPassword.length<12)return;const saved=await run(()=>managementApi.resetPassword(person.user_id,{expected_revision:person.account_revision??person.revision,password:newPassword}),"Пароль изменён, активные сессии сотрудника завершены");if(saved)setNewPassword("");}}>
-        <fieldset disabled={busy} className="space-y-2">
-          <label className="block max-w-md space-y-1 text-sm"><FieldCaption>Новый пароль сотрудника</FieldCaption>
-            <Input aria-label="Новый пароль сотрудника" type="text" minLength={12} autoComplete="new-password" required value={newPassword} onChange={e=>setNewPassword(e.target.value)}/></label>
-          <p className="text-xs text-muted">Не менее 12 символов. После смены пароля все сессии сотрудника будут завершены.</p>
-        </fieldset>
-        <Button type="submit" variant="secondary" disabled={busy||newPassword.length<12}>Сменить пароль сотрудника</Button>
-      </form>
-    </details>
-  </Card>}
+  const myTasks = tasks
+    .filter(t => t.assignees.some(a => a.executorId === person.user_id))
+    .sort((a, b) => (a.scheduledStart || a.mandatoryDueDate || "z").localeCompare(b.scheduledStart || b.mandatoryDueDate || "z"));
+  const totalHours = myTasks.reduce((s, t) => s + Number(t.normHours || 0), 0);
+  const inWorkCount = myTasks.filter(t => t.state === "in_progress").length;
+  const reviewCount = myTasks.filter(t => t.state === "submitted").length;
+  return <section aria-label="Карточка сотрудника" className="space-y-5">
+    <Card className="p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-ink">{person.full_name}</h2>
+          <p className="text-xs text-muted">{ROLE_LABELS[person.role]} · {person.email} · {person.is_active ? "Доступ включён" : "Доступ отключён"}</p>
+        </div>
+        {myTasks.length > 0 && (
+          <Link to={`/tasks?assignee=${encodeURIComponent(person.user_id)}`} className="text-xs font-medium text-accent hover:underline">
+            Открыть все в «Нарядах» →
+          </Link>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-lg border border-line/70 bg-canvas-soft/60 px-3 py-2.5">
+          <p className="text-[11px] text-muted">Активных нарядов</p>
+          <p className="mt-0.5 text-lg font-semibold tabular-nums text-accent">{myTasks.length}</p>
+        </div>
+        <div className="rounded-lg border border-line/70 bg-canvas-soft/60 px-3 py-2.5">
+          <p className="text-[11px] text-muted">Плановая нагрузка</p>
+          <p className="mt-0.5 text-lg font-semibold tabular-nums text-ink">{totalHours.toFixed(1)} ч</p>
+        </div>
+        <div className="rounded-lg border border-line/70 bg-canvas-soft/60 px-3 py-2.5">
+          <p className="text-[11px] text-muted">В работе</p>
+          <p className="mt-0.5 text-lg font-semibold tabular-nums text-sky-300">{inWorkCount}</p>
+        </div>
+        <div className="rounded-lg border border-line/70 bg-canvas-soft/60 px-3 py-2.5">
+          <p className="text-[11px] text-muted">На приёмке</p>
+          <p className="mt-0.5 text-lg font-semibold tabular-nums text-amber-300">{reviewCount}</p>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <h3 className="text-sm font-semibold text-ink">Назначенные задачи</h3>
+        {!myTasks.length ? (
+          <p className="text-sm text-muted">На этого сотрудника сейчас нет назначенных нарядов.</p>
+        ) : (
+          <ul className="divide-y divide-line/60 rounded-xl border border-line/70">
+            {myTasks.slice(0, 12).map(t => {
+              const dt = (t.scheduledStart || t.mandatoryDueDate || "").slice(0, 10);
+              const dtLabel = dt ? dt.split("-").reverse().join(".") : "—";
+              return (
+                <li key={t.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                  <Link to={`/tasks/${t.id}`} className="min-w-0 flex-1 font-medium text-ink hover:text-accent">
+                    <span className="mr-2 font-mono text-muted">{t.code}</span>
+                    <span>{t.title}</span>
+                  </Link>
+                  <div className="flex items-center gap-3 tabular-nums text-muted">
+                    <span>{dtLabel}</span>
+                    {t.normHours ? <span>{Number(t.normHours).toFixed(1)} ч</span> : null}
+                    <span className="rounded bg-[#113834] px-2 py-0.5 text-[11px] text-[#9bf0e4]">
+                      {TASK_LABELS[t.state] ?? t.state}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {myTasks.length > 12 && (
+          <p className="text-xs text-muted">
+            Показаны первые 12 из {myTasks.length}.{' '}
+            <Link to={`/tasks?assignee=${encodeURIComponent(person.user_id)}`} className="text-accent hover:underline">
+              Показать все →
+            </Link>
+          </p>
+        )}
+      </div>
+    </Card>
+
+    <Card><details className="fr-rule-section px-5" open={isAdmin||undefined}><summary className="cursor-pointer py-3 text-sm font-medium">Роль и период работы{!managesAccess&&" · только просмотр"}</summary>
+      <form className="space-y-4 p-5" onSubmit={e=>{e.preventDefault();if(managesAccess)run(()=>managementApi.saveStaff(person.user_id,{expected_revision:person.revision,role,is_active:active,employed_from:from||null,employed_until:until||null}),"Роль и период работы сохранены");}}><fieldset disabled={busy||!managesAccess} className="grid gap-4 sm:grid-cols-3"><label className="text-sm"><FieldCaption>Роль</FieldCaption><RoleSelect value={role} onChange={setRole} includeAll={isAdmin}/></label><label className="text-sm"><FieldCaption>Работает с</FieldCaption><Input aria-label="Работает с" type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label><label className="text-sm"><FieldCaption>Работает по</FieldCaption><Input aria-label="Работает по" type="date" value={until} onChange={e=>setUntil(e.target.value)}/></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/>Доступ к объекту включён</label></fieldset>{managesAccess&&<Button type="submit" disabled={busy}>Сохранить роль и период работы</Button>}</form>
+    </details></Card>
+    {managesAccess&&<Card className="px-5 py-3"><details open={isAdmin||undefined}>
+      <summary className="cursor-pointer py-1 text-sm font-medium">Настройки учётной записи и сброс пароля</summary>
+      <div className="mt-4 space-y-4 pb-2">
+        <p className="text-sm text-muted">Вход в систему, ФИО и email. Отключение учётной записи завершает активные сессии сотрудника на всех объектах.</p>
+        <p className="text-sm" role="status">{person.account_is_active===false?"Учётная запись отключена":"Учётная запись активна"}{person.membership_is_active===false?" · доступ к объекту отключён":" · доступ к объекту включён"}</p>
+        <form className="space-y-4" onSubmit={e=>{e.preventDefault();if(managesAccess)void run(()=>managementApi.saveAccount(person.user_id,{expected_revision:person.account_revision??person.revision,full_name:accountName.trim(),email:accountEmail.trim(),is_active:accountActive}),"Учётная запись сохранена");}}>
+          <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm"><FieldCaption>ФИО в учётной записи</FieldCaption>
+              <Input aria-label="ФИО в учётной записи" required value={accountName} onChange={e=>setAccountName(e.target.value)}/></label>
+            <label className="text-sm"><FieldCaption>Email учётной записи</FieldCaption>
+              <Input aria-label="Email учётной записи" type="email" required value={accountEmail} onChange={e=>setAccountEmail(e.target.value)}/></label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={accountActive} onChange={e=>setAccountActive(e.target.checked)}/>Учётная запись активна (вход разрешён)</label>
+          </fieldset>
+          <Button type="submit" disabled={busy}>Сохранить учётную запись</Button>
+        </form>
+        <details className="border-t border-line pt-3">
+          <summary className="cursor-pointer text-sm font-medium">Сбросить пароль сотрудника</summary>
+          <form className="mt-3 space-y-3" onSubmit={async e=>{e.preventDefault();if(newPassword.length<12)return;const saved=await run(()=>managementApi.resetPassword(person.user_id,{expected_revision:person.account_revision??person.revision,password:newPassword}),"Пароль изменён, активные сессии сотрудника завершены");if(saved)setNewPassword("");}}>
+            <fieldset disabled={busy} className="space-y-2">
+              <label className="block max-w-md space-y-1 text-sm"><FieldCaption>Новый пароль сотрудника</FieldCaption>
+                <Input aria-label="Новый пароль сотрудника" type="text" minLength={12} autoComplete="new-password" required value={newPassword} onChange={e=>setNewPassword(e.target.value)}/></label>
+              <p className="text-xs text-muted">Не менее 12 символов. После смены пароля все сессии сотрудника будут завершены.</p>
+            </fieldset>
+            <Button type="submit" variant="secondary" disabled={busy||newPassword.length<12}>Сменить пароль сотрудника</Button>
+          </form>
+        </details>
+      </div>
+    </details></Card>}
   {person.role==="executor"&&<>
     <Card className="space-y-3 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Регулярные смены</h3>{mayEdit&&<Button variant="secondary" disabled={busy} onClick={()=>setShift(null)}>Добавить смену</Button>}</div>
       {!person.shifts.length&&<p className="text-sm text-muted">Смен нет. Для назначения нужно задать смену или отдельный рабочий интервал.</p>}

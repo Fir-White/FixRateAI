@@ -486,6 +486,29 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
             return True
         if kind == "recognition":
             return True
+        if kind == "maintenance_kind":
+            if not targets:
+                return False
+            if "вне графика" in option_text or "ремонт" in option_text or "exclude" in option_text:
+                for sheet, op in targets:
+                    put(sheet, op["row"], {"exclude_nonstandard": True})
+                    meta.setdefault((sheet, int(op["row"])), {})["kind_decision"] = "excluded_repair"
+                return True
+            mapped_kind = None
+            if "то1" in option_text or "to1" in option_text:
+                mapped_kind = "ТО1"
+            elif "то2" in option_text or "to2" in option_text:
+                mapped_kind = "ТО2"
+            elif "то3" in option_text or "to3" in option_text:
+                mapped_kind = "ТО3"
+            elif payload.get("kind"):
+                mapped_kind = str(payload["kind"]).strip()
+            if not mapped_kind:
+                return False
+            for sheet, op in targets:
+                put(sheet, op["row"], {"kind": mapped_kind})
+                meta.setdefault((sheet, int(op["row"])), {})["kind_decision"] = mapped_kind
+            return True
         return False
 
     # 2. Analysis-specific decisions (several partial decisions may target one clarification).
@@ -578,15 +601,48 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
                     item["status"] = "inherited"
                     item["option"] = inherited.get("option")
                     item["rule_id"] = inherited["rule_id"]
+    raw_clars = {item.get("id"): item for item in (raw_plan.get("clarifications") or []) if item.get("id")}
     for cid, decision in clar_status.items():
         if cid and not any(item.get("id") == cid for item in clarifications):
             # The clarification disappeared because all affected rows were resolved by value overrides.
             if decision.get("status") == "confirmed":
+                orig = raw_clars.get(cid) or {}
+                resolved_kind = (
+                    orig.get("kind")
+                    or next((d.get("kind") for d in decisions or [] if d.get("clarification_id") == cid), cid)
+                    or cid
+                )
+                payload = decision.get("payload") or {}
+                resolved_rows = payload.get("rows") or orig.get("affected_rows") or []
+                rows_suffix = ""
+                if resolved_rows:
+                    shown = ", ".join(str(r) for r in resolved_rows[:6])
+                    rows_suffix = f" (стр. {shown}{'…' if len(resolved_rows) > 6 else ''})"
+                base_title = orig.get("title") or {
+                    "duration": "Длительность работ",
+                    "frequency": "Периодичность работ",
+                    "calendar": "Окно выполнения",
+                    "maintenance_kind": "Классификация кода ТО",
+                }.get(resolved_kind, "Уточнение по документу")
+                summary_parts = []
+                if payload.get("minutes"):
+                    summary_parts.append(f"Указано: {payload['minutes']} мин")
+                elif payload.get("value"):
+                    unit_label = "ч" if str(payload.get("unit") or "").startswith("h") else "мин"
+                    summary_parts.append(f"Указано: {payload['value']} {unit_label}")
+                elif payload.get("frequency"):
+                    summary_parts.append(f"Периодичность: {payload['frequency']}")
+                elif payload.get("window") and len(payload["window"]) == 2:
+                    summary_parts.append(f"Окно: {payload['window'][0]}–{payload['window'][1]} число")
+                elif decision.get("option"):
+                    summary_parts.append(f"Выбрано: {decision['option']}")
+                detail_text = ". ".join(summary_parts) + "." if summary_parts else "Решение применено к расчёту (исходный Excel не изменён)."
                 clarifications.append(dict(
-                    id=cid, kind=next((d.get("kind") for d in decisions or [] if d.get("clarification_id") == cid), cid) or cid,
-                    title="Решение сохранено",
-                    detail="Решение применено к документу без изменения исходного Excel.",
-                    affected_rows=[], options=[], blocking=False, sheet=plan_sheet,
+                    id=cid, kind=resolved_kind,
+                    title=f"{base_title}{rows_suffix}",
+                    detail=detail_text,
+                    affected_rows=resolved_rows, options=[], blocking=False,
+                    sheet=orig.get("sheet") or plan_sheet,
                     status="confirmed", option=decision.get("option"), decision=decision,
                 ))
     rebuilt["clarifications"] = clarifications

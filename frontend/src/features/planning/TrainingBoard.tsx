@@ -90,7 +90,6 @@ const compactDur = (m: number) => {
     rem = total % 60;
   return rem ? `${h}ч${rem}` : `${h}ч`;
 };
-const short = (s: string) => `${s.slice(8, 10)}.${s.slice(5, 7)} ${s.slice(11)}`;
 const clock = (minute: number) => `${String(Math.floor(((minute + 480) % 1440) / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 const field = 'min-w-0 rounded-lg border border-line bg-canvas-soft px-3 py-2 text-sm text-ink transition hover:border-line-strong focus:border-accent';
 const panel = 'min-w-0 rounded-2xl border border-line/80 bg-surface p-5';
@@ -384,8 +383,15 @@ function Board({
     source.days.map((_d, index) => workerSlots.map(slot => plan.jobs.filter(j => j.day === index + 1 && j.worker === slot)
       .reduce((sum, j) => sum + (j.duration || j.minutes || 0), 0)));
   const total = loads.reduce((a, b) => a + b, 0);
-  const peakPct = dailyCapacity > 0 && loads.length > 0 ? Math.round((Math.max(...loads) / dailyCapacity) * 100) : 0;
+  const peakMin = loads.length > 0 ? Math.max(...loads) : 0;
+  const peakDayIndex = loads.length > 0 ? loads.indexOf(peakMin) : 0;
+  const peakDayNum = peakDayIndex + 1;
+  const peakPct = dailyCapacity > 0 && loads.length > 0 ? Math.round((peakMin / dailyCapacity) * 100) : 0;
   const highLoadDays = loads.filter(l => l > dailyCapacity * 0.85).length;
+  const monthFundMin = dailyCapacity * Math.max(1, source.days.length);
+  const monthUsedPct = monthFundMin > 0 ? Math.round((total / monthFundMin) * 100) : 0;
+  const reservePerWorker = source.reserve ?? Math.max(0, 1320 - source.capacity);
+  const shiftTotalPerWorker = source.capacity + reservePerWorker;
 
   const unplacedSuggestions = useMemo(() => {
     const list = plan.unplaced ?? [];
@@ -468,26 +474,369 @@ function Board({
     return map;
   }, [plan.revision, plan.jobs, source.days]);
 
-  const optimizationProposals = useMemo(() => {
-    const list = plan.unplaced ?? [];
-    const out: { row: number; title: string; fromDay: number; toDay: number; beforePct: number; afterPct: number }[] = [];
-    list.forEach((item, index) => {
+  type OptProposal =
+    | { id: string; kind: 'include_clarified'; row: number; title: string; minutes: number; windowLabel: string }
+    | { id: string; kind: 'move_unplaced'; row: number; title: string; fromDay: number; toDay: number; beforePct: number; afterPct: number }
+    | { id: string; kind: 'smooth_peak'; jobId: string; row: number; title: string; minutes: number; fromDay: number; toDay: number; toWorker: number; fromPct: number; fromMin: number; toPctBefore: number; toPctAfter: number };
+
+  const allOptProposals = useMemo<OptProposal[]>(() => {
+    const out: OptProposal[] = [];
+
+    // 1. Stale unplaced rows that now HAVE valid duration in source.tasks (resolved on "Проверка")
+    for (const item of plan.unplaced ?? []) {
+      const resolvedTask = tasks.get(item.row);
+      if (resolvedTask && typeof resolvedTask.minutes === 'number' && resolvedTask.minutes > 0) {
+        const w = item.window;
+        const winLabel = w && w.length === 2 ? `окно ${w[0]}–${w[1]}` : 'по отметкам';
+        out.push({
+          id: `clar:${item.row}`,
+          kind: 'include_clarified',
+          row: item.row,
+          title: item.title || resolvedTask.title || `Строка ${item.row}`,
+          minutes: resolvedTask.minutes,
+          windowLabel: winLabel,
+        });
+      }
+    }
+
+    // 2. Unplaced jobs that didn't fit in their day -> move to nearest free day
+    (plan.unplaced ?? []).forEach((item, index) => {
+      if (tasks.get(item.row)?.minutes) return; // already handled above
       const sug = unplacedSuggestions.get(index);
       if (sug) {
         out.push({
+          id: `unp:${item.row}:${index}`,
+          kind: 'move_unplaced',
           row: item.row,
           title: item.title || `Строка ${item.row}`,
           ...sug,
         });
       }
     });
+
+    // 3. Peak-smoothing moves within allowed Excel windows (never breaking regulation windows)
+    if (plan.revision > 0 && plan.jobs.length > 0 && loads.length > 1 && dailyCapacity > 0) {
+      const simLoads = [...loads];
+      const simWorkers = workerLoads.map(w => [...w]);
+      const avgLoad = loads.reduce((a, b) => a + b, 0) / loads.length;
+      const candidateDays = loads
+        .map((m, i) => ({ day: i + 1, min: m }))
+        .filter(d => d.min > avgLoad * 1.1 && d.min >= 120)
+        .sort((a, b) => b.min - a.min)
+        .slice(0, 5);
+
+      const usedJobIds = new Set<string>();
+      for (const peak of candidateDays) {
+        if (out.length >= 12) break;
+        const movable = plan.jobs
+          .filter(j =>
+            j.day === peak.day &&
+            !j.locked &&
+            !usedJobIds.has(j.id) &&
+            j.window?.length === 2 &&
+            j.window[0] < j.window[1] &&
+            (j.duration || j.minutes) > 0,
+          )
+          .sort((a, b) => (b.duration || b.minutes) - (a.duration || a.minutes));
+
+        for (const j of movable) {
+          if (out.length >= 12) break;
+          const dur = j.duration || j.minutes;
+          const fromMin = simLoads[j.day - 1] ?? 0;
+          const [wLeft, wRight] = j.window;
+          let bestDay: number | null = null;
+          let bestWorkerIdx = -1;
+          let bestTargetLoad = Number.POSITIVE_INFINITY;
+
+          for (let d = Math.max(1, wLeft); d <= Math.min(source.days.length, wRight); d++) {
+            if (d === j.day) continue;
+            const dayMin = simLoads[d - 1] ?? 0;
+            // Only propose if moving genuinely lowers the peak by at least 20 min
+            if (dayMin + dur >= fromMin - 20) continue;
+            const wLoads = simWorkers[d - 1] ?? [dayMin];
+            let chosenW = -1;
+            let minW = Number.POSITIVE_INFINITY;
+            for (let wi = 0; wi < wLoads.length; wi++) {
+              if (wLoads[wi] + dur <= source.capacity && wLoads[wi] < minW) {
+                minW = wLoads[wi];
+                chosenW = wi;
+              }
+            }
+            if (chosenW === -1) continue;
+            if (dayMin < bestTargetLoad) {
+              bestTargetLoad = dayMin;
+              bestDay = d;
+              bestWorkerIdx = chosenW;
+            }
+          }
+
+          if (bestDay !== null && bestWorkerIdx !== -1) {
+            const toMinBefore = simLoads[bestDay - 1] ?? 0;
+            const fromPct = Math.round((fromMin / dailyCapacity) * 100);
+            const toPctBefore = Math.round((toMinBefore / dailyCapacity) * 100);
+            const toPctAfter = Math.round(((toMinBefore + dur) / dailyCapacity) * 100);
+            const fromWIdx = Math.max(0, workerSlots.indexOf(j.worker));
+            simLoads[j.day - 1] = Math.max(0, fromMin - dur);
+            simLoads[bestDay - 1] = toMinBefore + dur;
+            if (simWorkers[j.day - 1]?.[fromWIdx] !== undefined) {
+              simWorkers[j.day - 1][fromWIdx] = Math.max(0, simWorkers[j.day - 1][fromWIdx] - dur);
+            }
+            simWorkers[bestDay - 1][bestWorkerIdx] += dur;
+            usedJobIds.add(j.id);
+            out.push({
+              id: `smooth:${j.id}`,
+              kind: 'smooth_peak',
+              jobId: j.id,
+              row: j.row,
+              title: j.title || `Строка ${j.row}`,
+              minutes: dur,
+              fromDay: j.day,
+              toDay: bestDay,
+              toWorker: workerSlots[bestWorkerIdx] ?? 1,
+              fromPct,
+              fromMin,
+              toPctBefore,
+              toPctAfter,
+            });
+          }
+        }
+      }
+    }
+
     return out;
-  }, [plan.unplaced, unplacedSuggestions]);
+  }, [plan.unplaced, plan.revision, plan.jobs, tasks, unplacedSuggestions, loads, workerLoads, dailyCapacity, source.days.length, source.capacity, workerSlots]);
 
-  const canBatchOptimize = optimizationProposals.length > 0 && !!bookId && !!bookVersion && !!onSynced;
+  const staleClarifiedCount = useMemo(
+    () => allOptProposals.filter(p => p.kind === 'include_clarified').length,
+    [allOptProposals],
+  );
 
-  async function applySmartOptimize() {
-    if (!canBatchOptimize || !bookId || !bookVersion || !onSynced || busy) return;
+  const [selectedOptIds, setSelectedOptIds] = useState<string[] | null>(null);
+  const activeOptIds = useMemo(
+    () => (selectedOptIds === null ? allOptProposals.map(p => p.id) : selectedOptIds.filter(id => allOptProposals.some(p => p.id === id))),
+    [selectedOptIds, allOptProposals],
+  );
+  const toggleOptId = (id: string) => {
+    setSelectedOptIds(prev => {
+      const base = prev === null ? allOptProposals.map(p => p.id) : prev;
+      return base.includes(id) ? base.filter(x => x !== id) : [...base, id];
+    });
+  };
+
+  async function applySelectedProposals() {
+    if (busy) return;
+    const chosen = allOptProposals.filter(p => activeOptIds.includes(p.id));
+    if (!chosen.length) return;
+
+    const excelMoves = chosen.filter((p): p is Extract<OptProposal, { kind: 'move_unplaced' }> => p.kind === 'move_unplaced');
+    const peakMoves = chosen.filter((p): p is Extract<OptProposal, { kind: 'smooth_peak' }> => p.kind === 'smooth_peak');
+    const needsRecalc = chosen.some(p => p.kind === 'include_clarified');
+
+    // Case A: Excel date moves (creates new workbook version + recalculates)
+    if (excelMoves.length > 0 && bookId && bookVersion && onSynced) {
+      await applySmartOptimize(excelMoves);
+      return;
+    }
+
+    // Case B: Recalculate to include newly clarified rows (and optionally smooth peaks)
+    if (needsRecalc) {
+      ask(null);
+      setSelectedOptIds(null);
+      await save('calculate');
+      return;
+    }
+
+    // Case C: In-window peak-smoothing moves -> update Excel vN+1 (for single-day marks) + move in plan
+    if (peakMoves.length > 0) {
+      setBusy(true);
+      fail('');
+      let currentRev = plan.revision;
+      const appliedDiff: { row: number; title: string; from: string; to: string }[] = [];
+      let syncedExcelVersion: number | null = null;
+
+      // 1) Try to sync single-day mark moves into a new workbook version vN+1 (original v1 stays immutable!)
+      if (bookId && bookVersion && onSynced) {
+        try {
+          const firstPage = await workbooks.cells(bookId, bookVersion, source.source, 0, '', true);
+          const dayCols = detectDayColumns(firstPage.rows);
+          const pageCache = new Map<number, WorkbookSheetRow[]>();
+          pageCache.set(0, firstPage.rows);
+
+          const loadRow = async (rowNum: number): Promise<WorkbookSheetRow | undefined> => {
+            for (const rows of pageCache.values()) {
+              const hit = rows.find(r => r.number === rowNum);
+              if (hit) return hit;
+            }
+            if (firstPage.limit > 0) {
+              for (let off = firstPage.limit; off < firstPage.total; off += firstPage.limit) {
+                if (pageCache.has(off)) continue;
+                const p = await workbooks.cells(bookId, bookVersion, firstPage.sheet, off, '', true);
+                pageCache.set(off, p.rows);
+                const hit = p.rows.find(r => r.number === rowNum);
+                if (hit) return hit;
+              }
+            }
+            return undefined;
+          };
+
+          const editsByRow = new Map<number, { row: number; values: Record<string, string>; registry_revision: string | null }>();
+          for (const m of peakMoves) {
+            const fromCol = dayCols[m.fromDay];
+            const toCol = dayCols[m.toDay];
+            if (!fromCol || !toCol) continue;
+            const targetRow = await loadRow(m.row);
+            if (!targetRow) continue;
+            const fromVal = (targetRow.values[fromCol] ?? '').trim();
+            const toVal = (targetRow.values[toCol] ?? '').trim();
+            // Move mark in Excel when target day cell is empty (preserves contiguous multi-day window bands intact)
+            if (fromVal && !toVal) {
+              const existing = editsByRow.get(targetRow.number) ?? {
+                row: targetRow.number,
+                values: {},
+                registry_revision: targetRow.registry_revision,
+              };
+              existing.values[fromCol] = '';
+              existing.values[toCol] = fromVal;
+              editsByRow.set(targetRow.number, existing);
+            }
+          }
+
+          const edits = [...editsByRow.values()];
+          if (edits.length > 0) {
+            const saved = await workbooks.saveCells(
+              bookId,
+              bookVersion,
+              {
+                sheet: firstPage.sheet,
+                request_id: crypto.randomUUID(),
+                edits,
+                added: [],
+                reason: `Оптимизация графика: перенос ${edits.length} работ на менее загруженные дни`,
+              },
+              true,
+            );
+            const savedBook = saved.workbook;
+            syncedExcelVersion = savedBook.version;
+            const analysesBase = path.replace(/\/[^/]+\/training-plan$/, '');
+            const nextRun = await request<{ analysis_id: string }>(`${analysesBase}/existing`, {
+              method: 'POST',
+              body: JSON.stringify({
+                request_id: crypto.randomUUID(),
+                book_id: savedBook.book_id,
+                version: savedBook.version,
+                source_sha256: savedBook.sha256,
+                external_consent: false,
+                include_analysis: true,
+              }),
+            });
+            await request(`${analysesBase}/${encodeURIComponent(nextRun.analysis_id)}/training-plan`, {
+              method: 'POST',
+              body: JSON.stringify({
+                action: 'calculate',
+                expected_revision: 0,
+                request_id: crypto.randomUUID(),
+              }),
+            });
+            const nextPath = `${analysesBase}/${encodeURIComponent(nextRun.analysis_id)}/training-plan`;
+            const presetMoved = peakMoves.map(m => ({
+              row: m.row,
+              title: m.title,
+              from: `${m.fromDay} число (${m.fromPct}%)`,
+              to: `${m.toDay} число (${m.toPctBefore}% → ${m.toPctAfter}% · Excel v${savedBook.version})`,
+            }));
+            try {
+              sessionStorage.setItem(
+                `fixrate:opt-diff:${nextPath}`,
+                JSON.stringify({
+                  prevRevision: plan.revision,
+                  targetRevision: 1,
+                  prevPeakPct: peakPct,
+                  prevUnplaced: plan.unplaced?.length ?? 0,
+                  prevJobs: [],
+                  presetMoved,
+                }),
+              );
+            } catch {
+              // ignore
+            }
+            ask(null);
+            setSelectedOptIds(null);
+            onSynced(nextRun.analysis_id, savedBook.version, firstPage.sheet, true);
+            setBusy(false);
+            return;
+          }
+        } catch {
+          // Fallback to in-plan move below if Excel cell sync wasn't applicable
+        }
+      }
+
+      // 2) Apply in-window shift moves directly to the plan (preserves allowed Excel windows intact)
+      const nextOffsetBySlot = new Map<string, number>();
+      for (const j of plan.jobs) {
+        const k = `${j.day}:${j.worker}`;
+        const endOff = (j.offset ?? 0) + (j.duration || j.minutes || 0);
+        if (endOff > (nextOffsetBySlot.get(k) ?? 0)) nextOffsetBySlot.set(k, endOff);
+      }
+      try {
+        for (const m of peakMoves) {
+          const slotKey = `${m.toDay}:${m.toWorker}`;
+          const rawOff = nextOffsetBySlot.get(slotKey) ?? 0;
+          const startOff = rawOff + m.minutes <= 1320 ? rawOff : 0;
+          const timeStr = clock(startOff);
+          const res = await request<{ revision: number }>(path, {
+            method: 'POST',
+            body: JSON.stringify({
+              action: 'move',
+              expected_revision: currentRev,
+              job_id: m.jobId,
+              day: m.toDay,
+              time: timeStr,
+              worker: m.toWorker,
+              request_id: crypto.randomUUID(),
+            }),
+          });
+          currentRev = res.revision;
+          nextOffsetBySlot.set(slotKey, startOff + m.minutes);
+          appliedDiff.push({
+            row: m.row,
+            title: m.title,
+            from: `${m.fromDay} число (${m.fromPct}%)`,
+            to: `${m.toDay} число · ${timeStr} (${m.toPctBefore}% → ${m.toPctAfter}% · ${employeeName(m.toWorker)}${syncedExcelVersion ? ` · Excel v${syncedExcelVersion}` : ''})`,
+          });
+        }
+        try {
+          sessionStorage.setItem(
+            diffStorageKey,
+            JSON.stringify({
+              prevRevision: plan.revision,
+              targetRevision: currentRev,
+              prevPeakPct: peakPct,
+              prevUnplaced: plan.unplaced?.length ?? 0,
+              prevJobs: [],
+              presetMoved: appliedDiff,
+            }),
+          );
+        } catch {
+          // ignore
+        }
+        ask(null);
+        setSelectedOptIds(null);
+        version(currentRev);
+        reload();
+      } catch (e) {
+        fail(e instanceof Error ? e.message : 'Не удалось применить часть переносов.');
+        if (currentRev !== plan.revision) {
+          version(currentRev);
+          reload();
+        }
+      } finally {
+        setBusy(false);
+      }
+    }
+  }
+
+  async function applySmartOptimize(movesToApply: { row: number; title: string; fromDay: number; toDay: number; beforePct: number; afterPct: number }[]) {
+    if (!movesToApply.length || !bookId || !bookVersion || !onSynced || busy) return;
     setBusy(true);
     fail('');
     try {
@@ -516,7 +865,7 @@ function Board({
       const editsByRow = new Map<number, { row: number; values: Record<string, string>; registry_revision: string | null }>();
       const appliedMoves: { row: number; title: string; from: string; to: string }[] = [];
 
-      for (const prop of optimizationProposals) {
+      for (const prop of movesToApply) {
         const fromCol = dayCols[prop.fromDay];
         const toCol = dayCols[prop.toDay];
         if (!fromCol || !toCol) continue;
@@ -609,7 +958,7 @@ function Board({
   }
 
   const optDiff = useMemo(() => {
-    if (dismissedDiff || plan.action !== 'calculate') return null;
+    if (dismissedDiff || (plan.action !== 'calculate' && plan.action !== 'move')) return null;
     try {
       const raw = sessionStorage.getItem(diffStorageKey);
       if (!raw) return null;
@@ -757,13 +1106,28 @@ function Board({
           : Math.abs(source.minutes - total) >= 1 && <p className="text-xs text-muted">Округление до целых минут: {num(source.minutes)} → {num(total)} мин.</p>)}
         {!!plan.unplaced?.length&&<div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3.5 py-2.5 text-sm text-amber-100">
           <span>
-            Не размещено работ: <strong>{plan.unplaced.length}</strong>. Согласование и выпуск недоступны до устранения дефицита.
+            {staleClarifiedCount > 0 ? (
+              <>
+                Для <strong>{staleClarifiedCount}</strong> из {plan.unplaced.length} неразмещённых работ уже указана длительность на вкладке «Проверка». Обновите расчёт, чтобы включить их в смены.
+              </>
+            ) : (
+              <>
+                Не размещено работ: <strong>{plan.unplaced.length}</strong>. Согласование и выпуск недоступны до устранения дефицита.
+              </>
+            )}
           </span>
-          {wsTab !== 'unplaced' && (
-            <Button size="sm" variant="secondary" onClick={() => setWsTab('unplaced')}>
-              Подобрать свободные дни →
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {staleClarifiedCount > 0 && draft && (
+              <Button size="sm" disabled={busy} onClick={() => void save('calculate')}>
+                {busy ? 'Пересчитываем…' : 'Включить в расчёт →'}
+              </Button>
+            )}
+            {wsTab !== 'unplaced' && (
+              <Button size="sm" variant="secondary" onClick={() => setWsTab('unplaced')}>
+                Показать неразмещённые →
+              </Button>
+            )}
+          </div>
         </div>}
         {plan.revision>0&&nextEnd<='2200-12-31'&&<Link className="text-xs text-accent hover:underline" to={`/planning?mode=requirements&requirements_start=${nextStart}&requirements_end=${nextEnd}`}>Подготовить следующий месяц →</Link>}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1a2a31] pt-3">
@@ -809,52 +1173,179 @@ function Board({
             </span>
             <span>·</span>
             <span>
-              <strong className="text-ink">{num(total / 60)} ч</strong>
+              <strong className="text-ink">{num(total / 60)} ч</strong> ({Math.round(total)} мин)
             </span>
             <span>·</span>
-            <span>
-              пик{' '}
+            <span title={`Из ${dailyCapacity} мин планового ТО в день (${workerCount} сотр. × ${source.capacity} мин) в пиковый день (${peakDayNum} число) занято ${Math.round(peakMin)} мин`}>
+              пик ({peakDayNum} чис.):{' '}
               <strong className={peakPct > 100 ? 'text-danger' : peakPct > 85 ? 'text-warning' : 'text-accent'}>
                 {peakPct}%
-              </strong>
+              </strong>{' '}
+              ({Math.round(peakMin)} из {dailyCapacity} мин ТО)
             </span>
           </div>
         </div>
+
+        <details className="rounded-lg border border-[#1a2a31] bg-canvas-soft/40 px-3.5 py-2.5 text-xs text-ink-soft">
+          <summary className="cursor-pointer font-medium text-muted hover:text-ink">
+            Как посчитана нагрузка: 1 смена = {shiftTotalPerWorker} мин ({source.capacity} мин ТО + {reservePerWorker} мин резерв)
+          </summary>
+          <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-line/60 bg-surface/70 p-2.5">
+              <p className="text-[11px] text-muted">Фонд 1 суточной смены</p>
+              <p className="mt-0.5 font-medium text-ink">{shiftTotalPerWorker} мин ({num(shiftTotalPerWorker / 60)} ч)</p>
+              <p className="mt-0.5 text-[11px] text-muted">{source.capacity} мин плановое ТО + {reservePerWorker} мин резерв</p>
+            </div>
+            <div className="rounded-lg border border-line/60 bg-surface/70 p-2.5">
+              <p className="text-[11px] text-muted">Доступно в день ({workerCount} сотр.)</p>
+              <p className="mt-0.5 font-medium text-ink">{dailyCapacity} мин ТО ({num(dailyCapacity / 60)} ч)</p>
+              <p className="mt-0.5 text-[11px] text-muted">За месяц: {monthFundMin} мин ({monthUsedPct}% занято)</p>
+            </div>
+            <div className="rounded-lg border border-line/60 bg-surface/70 p-2.5">
+              <p className="text-[11px] text-muted">Пиковый день ({peakDayNum} число)</p>
+              <p className={`mt-0.5 font-medium ${peakPct > 100 ? 'text-rose-300' : peakPct > 85 ? 'text-amber-200' : 'text-accent'}`}>
+                {Math.round(peakMin)} мин ({peakPct}% фонда ТО)
+              </p>
+              <p className="mt-0.5 text-[11px] text-muted">
+                {peakMin > dailyCapacity
+                  ? `Перегруз: +${Math.round(peakMin - dailyCapacity)} мин`
+                  : `Свободно: ${Math.round(dailyCapacity - peakMin)} мин`}
+              </p>
+            </div>
+            <div className="rounded-lg border border-line/60 bg-surface/70 p-2.5">
+              <p className="text-[11px] text-muted">Статус размещения</p>
+              <p className="mt-0.5 font-medium text-ink">
+                {plan.unplaced?.length ? `Не размещено: ${plan.unplaced.length}` : 'Все работы размещены'}
+              </p>
+              <p className="mt-0.5 text-[11px] text-muted">
+                {source.excluded.length > 0 ? (
+                  <button
+                    type="button"
+                    className="text-accent underline"
+                    onClick={() => {
+                      const nextP = new URLSearchParams(params);
+                      nextP.set('tab', 'review');
+                      setParams(nextP);
+                    }}
+                  >
+                    Вне расчёта: {source.excluded.length} → открыть «Проверка»
+                  </button>
+                ) : 'Пропусков по длительности нет'}
+              </p>
+            </div>
+          </div>
+        </details>
       </div>
 
       {plan.replaced && <p role="status" className="text-sm text-muted">Книга заменена. Сохранённый план доступен только для чтения.</p>}
       {plan.stopped && <p role="status" className="text-sm text-muted">Анализ остановлен. Сохранённый план доступен только для чтения.</p>}
       {confirm && !historical && !readOnly && (
-        <div className={`${panel} space-y-3 border-accent/35`} role="group" aria-label="Подтверждение">
-          {confirm === 'calculate' && canBatchOptimize ? (
+        <div className={`${panel} space-y-4 border-accent/35`} role="group" aria-label="Подтверждение">
+          {confirm === 'calculate' ? (
             <>
               <div className="space-y-1">
-                <h4 className="text-sm font-semibold text-ink">Предложение по оптимизации графика</h4>
-                <p className="text-sm text-ink-soft">
-                  Система нашла <strong>{optimizationProposals.length}</strong> неразмещённых работ в перегруженных днях и предлагает перенести их на ближайшие свободные даты, после чего пересчитать смены:
+                <h4 className="text-base font-semibold text-ink">Предложения по оптимизации графика</h4>
+                <p className="text-xs leading-relaxed text-muted">
+                  Принцип оптимизации: 1) включаем работы с уточнённой длительностью, 2) переносим неразмещённые работы на ближайшие свободные дни, 3) сглаживаем пиковые дни, двигая работы только внутри допустимых окон из Excel (регламент не нарушается).
                 </p>
               </div>
-              <ul className="space-y-1.5 rounded-lg border border-line/70 bg-canvas-soft/60 p-3 text-xs text-ink-soft">
-                {optimizationProposals.map((p, i) => (
-                  <li key={`${p.row}:${i}`}>
-                    • <strong className="text-ink">Строка {p.row}</strong> · {p.title}:{' '}
-                    <span className="text-amber-200">{p.fromDay} число</span> →{' '}
-                    <strong className="text-accent">{p.toDay} число</strong>{' '}
-                    <span className="text-muted">(загрузка {p.toDay} числа: {p.beforePct}% → {p.afterPct}%)</span>
-                  </li>
-                ))}
-              </ul>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button disabled={busy} onClick={() => void applySmartOptimize()}>
-                  {busy ? 'Применяем оптимизацию…' : 'Ок, перенести и пересчитать'}
-                </Button>
-                <Button variant="secondary" disabled={busy} onClick={() => void save('calculate')}>
-                  Только пересчитать без переноса дат
-                </Button>
-                <Button variant="ghost" disabled={busy} onClick={() => ask(null)}>
-                  Отмена
-                </Button>
-              </div>
+
+              {allOptProposals.length > 0 ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-ink-soft">
+                      Найдено улучшений: <strong className="text-ink">{allOptProposals.length}</strong> · выбрано:{' '}
+                      <strong className="text-accent">{activeOptIds.length}</strong>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="text-accent hover:underline"
+                        onClick={() => setSelectedOptIds(allOptProposals.map(p => p.id))}
+                      >
+                        Выбрать все
+                      </button>
+                      <span className="text-muted">·</span>
+                      <button
+                        type="button"
+                        className="text-muted hover:text-ink hover:underline"
+                        onClick={() => setSelectedOptIds([])}
+                      >
+                        Снять выбор
+                      </button>
+                    </div>
+                  </div>
+
+                  <ul className="max-h-72 space-y-2 overflow-auto rounded-xl border border-line/70 bg-canvas-soft/50 p-3 text-xs">
+                    {allOptProposals.map(prop => {
+                      const checked = activeOptIds.includes(prop.id);
+                      return (
+                        <li key={prop.id}>
+                          <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 transition ${checked ? 'border-accent/40 bg-accent/[0.06]' : 'border-line/50 bg-surface/50 opacity-70'}`}>
+                            <input
+                              type="checkbox"
+                              className="mt-0.5"
+                              checked={checked}
+                              disabled={busy}
+                              onChange={() => toggleOptId(prop.id)}
+                            />
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <strong className="text-ink">Строка {prop.row}</strong>
+                                <span className="text-ink-soft">{prop.title}</span>
+                              </div>
+                              {prop.kind === 'include_clarified' && (
+                                <p className="text-emerald-300">
+                                  Включить в расчёт смен ({hrs(prop.minutes)}, {prop.windowLabel}) — длительность уже подтверждена на вкладке «Проверка»
+                                </p>
+                              )}
+                              {prop.kind === 'move_unplaced' && (
+                                <p className="text-ink-soft">
+                                  Перенести неразмещённую работу: <span className="text-amber-200">{prop.fromDay} число</span> →{' '}
+                                  <strong className="text-accent">{prop.toDay} число</strong>{' '}
+                                  <span className="text-muted">(загрузка {prop.toDay} числа: {prop.beforePct}% → {prop.afterPct}%)</span>
+                                </p>
+                              )}
+                              {prop.kind === 'smooth_peak' && (
+                                <p className="text-ink-soft">
+                                  Сгладить пик ({hrs(prop.minutes)}): <span className="text-amber-200">{prop.fromDay} число ({prop.fromPct}%, {Math.round(prop.fromMin)} мин)</span> →{' '}
+                                  <strong className="text-accent">{prop.toDay} число ({prop.toPctBefore}% → {prop.toPctAfter}% · {employeeName(prop.toWorker)})</strong>
+                                </p>
+                              )}
+                            </div>
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button disabled={busy || activeOptIds.length === 0} onClick={() => void applySelectedProposals()}>
+                      {busy ? 'Применяем изменения…' : `Применить выбранные (${activeOptIds.length})`}
+                    </Button>
+                    <Button variant="secondary" disabled={busy} onClick={() => void save('calculate')}>
+                      Пересчитать весь план заново
+                    </Button>
+                    <Button variant="ghost" disabled={busy} onClick={() => { ask(null); setSelectedOptIds(null); }}>
+                      Отмена
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="rounded-lg border border-emerald-400/25 bg-emerald-500/[0.06] px-3.5 py-2.5 text-sm text-emerald-200">
+                    График уже сбалансирован: все доступные работы размещены, пиковая нагрузка {peakPct}% ({Math.round(peakMin)} из {dailyCapacity} мин ТО) в норме, более выгодных переносов внутри допустимых окон нет.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button variant="secondary" disabled={busy} onClick={() => void save('calculate')}>
+                      {busy ? 'Пересчитываем…' : 'Всё равно пересчитать заново'}
+                    </Button>
+                    <Button variant="ghost" disabled={busy} onClick={() => ask(null)}>
+                      Закрыть
+                    </Button>
+                  </div>
+                </>
+              )}
             </>
           ) : (
             <>
@@ -875,11 +1366,6 @@ function Board({
         </div>
       )}
       {!editor && error}
-      {plan.change && (
-        <p className="text-sm text-accent">
-          Строка {plan.change.row}: {short(plan.change.previous)} → {short(plan.change.current)}
-        </p>
-      )}
       {optDiff && (
         <div role="status" className="space-y-2.5 rounded-xl border border-accent/35 bg-accent/[0.06] px-4 py-3 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -913,23 +1399,68 @@ function Board({
               </Button>
             </div>
           </div>
-          {optDiff.moved.length > 0 && (
-            <details open={optDiff.moved.length <= 5} className="text-xs text-ink-soft">
-              <summary className="cursor-pointer font-medium text-accent">
-                Показать изменённые работы ({optDiff.moved.length})
-              </summary>
-              <ul className="mt-1.5 space-y-1">
-                {optDiff.moved.slice(0, 15).map((m, i) => (
-                  <li key={`${m.row}:${i}`}>
-                    • Строка {m.row} · {m.title}: <span className="text-muted">{m.from}</span> → <strong className="text-ink">{m.to}</strong>
-                  </li>
-                ))}
-                {optDiff.moved.length > 15 && (
-                  <li className="text-muted">… и ещё {optDiff.moved.length - 15} изменений</li>
-                )}
-              </ul>
-            </details>
-          )}
+          {optDiff.moved.length > 0 && (() => {
+            const parseDay = (s: string) => s.match(/^(\d+)\s*число/)?.[1] ?? '';
+            const dayMoves = optDiff.moved.filter(m => parseDay(m.from) && parseDay(m.to) && parseDay(m.from) !== parseDay(m.to));
+            const sameDayMoves = optDiff.moved.filter(m => !dayMoves.includes(m));
+            const ordered = [...dayMoves, ...sameDayMoves];
+            return (
+              <div className="space-y-2.5 pt-1">
+                <div className="flex flex-wrap gap-2 text-xs">
+                  {dayMoves.length > 0 && (
+                    <span className="rounded-md bg-[#113834] px-2.5 py-1 font-medium text-[#9bf0e4]">
+                      Перенесено на другой день: {dayMoves.length}
+                    </span>
+                  )}
+                  {sameDayMoves.length > 0 && (
+                    <span className="rounded-md bg-white/[0.06] px-2.5 py-1 text-muted">
+                      Перераспределено между сотрудниками / временем: {sameDayMoves.length}
+                    </span>
+                  )}
+                </div>
+                <details open={ordered.length <= 5} className="text-xs text-ink-soft">
+                  <summary className="cursor-pointer font-medium text-accent hover:underline">
+                    {dayMoves.length > 0
+                      ? `Показать подробности (сначала переносы по дням · всего ${ordered.length})`
+                      : `Показать таблицу изменений (${ordered.length})`}
+                  </summary>
+                  <div className="mt-2 max-h-72 overflow-auto rounded-lg border border-[#1a2a31] bg-[#0d171c]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 border-b border-[#1a2a31] bg-[#142329] text-[11px] font-medium text-muted">
+                        <tr>
+                          <th className="px-3 py-2">Строка и работа</th>
+                          <th className="px-3 py-2 whitespace-nowrap">Было</th>
+                          <th className="px-3 py-2 whitespace-nowrap">Стало</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#1a2a31]/70">
+                        {ordered.slice(0, 20).map((m, i) => {
+                          const isDayChange = parseDay(m.from) && parseDay(m.to) && parseDay(m.from) !== parseDay(m.to);
+                          return (
+                            <tr key={`${m.row}:${i}`} className="hover:bg-[#142329]/50">
+                              <td className="px-3 py-2 max-w-[340px]">
+                                <span className="font-mono text-muted">стр. {m.row}</span>{' '}
+                                <span className="text-ink">{m.title}</span>
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap text-muted">{m.from}</td>
+                              <td className={`px-3 py-2 whitespace-nowrap font-medium ${isDayChange ? 'text-accent' : 'text-ink'}`}>
+                                {m.to}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {ordered.length > 20 && (
+                      <p className="border-t border-[#1a2a31] px-3 py-2 text-[11px] text-muted">
+                        Показаны первые 20 из {ordered.length} изменений (переносы на другие дни вынесены в начало).
+                      </p>
+                    )}
+                  </div>
+                </details>
+              </div>
+            );
+          })()}
         </div>
       )}
 

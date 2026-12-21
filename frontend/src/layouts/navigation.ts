@@ -56,17 +56,15 @@ export function workspaceNavigation(role: Role,_training=false) {
   };
   if(role==='director')return {
     primary:[
-      {...home,group:'Управление'},
-      {...sections.procurement,group:'Управление'},
-      {...sections.tasks,group:'Управление'},
-      {...sections.calendar,group:'Управление'},
+      {...home,label:'Обзор',phoneLabel:'Обзор',group:'Управление'},
+      {...sections.equipment,label:'Объект',phoneLabel:'Объект',group:'Управление'},
+      {...sections.tasks,label:'Наряды',group:'Управление'},
+      {...sections.calendar,label:'Календарь',group:'Управление'},
     ],
     more:[
-      {...sections.equipment,group:'Управление'},
-      {...sections.statistics,group:'Аналитика'},
-      {...sections.forecasts,group:'Аналитика'},
-      {...sections.assistant,group:'Сервис'},
-      {...sections.profile,group:'Сервис'},
+      {...sections.reports,label:'Аналитика',group:'Аналитика'},
+      {...sections.statistics,label:'Статистика',group:'Аналитика'},
+      {...sections.profile,group:'Аккаунт'},
     ],
   };
   if(role==='chief_engineer'||role==='engineer')return {
@@ -80,7 +78,6 @@ export function workspaceNavigation(role: Role,_training=false) {
     more:[
       ...(role==='chief_engineer'?[sections.workforce]:[]),
       {...sections.reports,label:'Аналитика'},
-      sections.assistant,
       sections.profile,
     ],
   };

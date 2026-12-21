@@ -99,6 +99,7 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
   const [selected,setSelected] = useState<string | null>(null);
   const [error,setError] = useState('');
   const [newSheet,setNewSheet] = useState<string|null>(null);
+  const [quickMarkMode,setQuickMarkMode] = useState(false);
   const [renameSheet,setRenameSheet] = useState(false);
   const [busy,setBusy] = useState(false);
   const [unconfirmedSave,setUnconfirmedSave] = useState<SaveAttempt|null>(null);
@@ -991,6 +992,68 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
           return next;
         });
       }}/>;
+  const scheduleSummary = useMemo(() => {
+    if (!rows.length) return null;
+    let headerRowIdx = -1;
+    let dayCols: Record<number, string> = {};
+    for (let i = 0; i < Math.min(15, rows.length); i++) {
+      const r = rows[i];
+      const map: Record<number, string> = {};
+      for (const [k, raw] of Object.entries(r)) {
+        if (k === 'key' || k === 'number' || k === 'locked' || k === 'revision' || k === 'removable' || k === 'source') continue;
+        const val = String(raw ?? '').trim();
+        if (/^\d{1,2}$/.test(val)) {
+          const d = Number(val);
+          if (d >= 1 && d <= 31 && !map[d]) map[d] = k;
+        }
+      }
+      if (Object.keys(map).length >= 20) {
+        headerRowIdx = i;
+        dayCols = map;
+        break;
+      }
+    }
+    if (headerRowIdx < 0) return null;
+    let hoursCol: string | null = null;
+    let kindCol: string | null = null;
+    for (let i = 0; i <= Math.min(headerRowIdx + 1, rows.length - 1); i++) {
+      const r = rows[i];
+      for (const [k, raw] of Object.entries(r)) {
+        if (k === 'key' || k === 'number' || k === 'locked' || k === 'revision' || k === 'removable' || k === 'source') continue;
+        const txt = String(raw ?? '').trim().toLowerCase();
+        if (!hoursCol && (txt.includes('нормо') || txt.includes('время') || txt.includes('часы') || txt.includes('длительн'))) {
+          hoursCol = k;
+        }
+        if (!kindCol && (txt.includes('вид то') || txt === 'то')) {
+          kindCol = k;
+        }
+      }
+    }
+    const colToDay: Record<string, number> = {};
+    for (const [d, col] of Object.entries(dayCols)) colToDay[col] = Number(d);
+    const dayTotals: Record<number, number> = {};
+    const dayCounts: Record<number, number> = {};
+    for (const d of Object.keys(dayCols)) {
+      dayTotals[Number(d)] = 0;
+      dayCounts[Number(d)] = 0;
+    }
+    for (let i = headerRowIdx + 1; i < rows.length; i++) {
+      const r = rows[i];
+      const rawHours = hoursCol ? String(r[hoursCol] ?? '').trim().replace(',', '.') : '';
+      const h = Number(rawHours);
+      const validHours = Number.isFinite(h) && h > 0 ? h : 0;
+      for (const [dStr, col] of Object.entries(dayCols)) {
+        const mark = String(r[col] ?? '').trim();
+        if (mark) {
+          const d = Number(dStr);
+          dayCounts[d] = (dayCounts[d] ?? 0) + 1;
+          dayTotals[d] = (dayTotals[d] ?? 0) + validHours;
+        }
+      }
+    }
+    return { headerRowIdx, dayCols, colToDay, hoursCol, kindCol, dayTotals, dayCounts };
+  }, [rows]);
+
   const addRowReady=editable&&!!data?.can_add&&added.length<100;
   const quickAdd=narrow&&(!!data?.registry||sheetKey==='График ППР');
   const addRowControl=mayEdit&&<WorkbookControl label="Добавить строку" icon="plus" disabled={!addRowReady}
@@ -1197,6 +1260,48 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
         <WorkbookControl label="Раскрыть значение ячейки" icon="expand" disabled={!cellLabel} onClick={()=>setPanel('value')}/>
         {issueAtCell&&<p className="workbook-editor__cell-issue" role="status">{issueAtCell.message}</p>}
       </div>
+      {scheduleSummary&&<div className="flex flex-wrap items-center gap-2 border-b border-line/70 bg-canvas-soft/60 px-3 py-2 text-xs">
+        <span className="font-medium text-muted">Итоги по дням:</span>
+        {editable&&<button
+          type="button"
+          onClick={()=>setQuickMarkMode(v=>!v)}
+          title="При включённом режиме один клик по ячейке дня ставит или убирает отметку ТО"
+          className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+            quickMarkMode
+              ? 'border-accent/50 bg-[#113834] text-[#9bf0e4]'
+              : 'border-line bg-surface text-muted hover:text-ink'
+          }`}
+        >
+          {quickMarkMode?'Быстрые отметки ТО: Вкл':'Быстрые отметки ТО: Выкл'}
+        </button>}
+        <div className="flex flex-1 items-center gap-1 overflow-x-auto py-0.5">
+          {Object.keys(scheduleSummary.dayCols).map(Number).sort((a,b)=>a-b).map(d=>{
+            const hrsVal=scheduleSummary.dayTotals[d]??0;
+            const cnt=scheduleSummary.dayCounts[d]??0;
+            const isOver=hrsVal>44;
+            const isPeak=!isOver&&hrsVal>35;
+            const colKey=scheduleSummary.dayCols[d];
+            const colIdx=columns.findIndex(c=>c.key===colKey);
+            return <button
+              key={d}
+              type="button"
+              onClick={()=>{ if(colIdx>0) grid.current?.scrollToCell({idx:colIdx}); }}
+              title={`День ${d}: ${hrsVal.toFixed(1)} ч (${cnt} работ)`}
+              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums transition ${
+                isOver
+                  ? 'border border-rose-400/50 bg-rose-500/15 text-rose-200 font-semibold'
+                  : isPeak
+                    ? 'border border-amber-400/40 bg-amber-400/15 text-amber-200 font-medium'
+                    : cnt>0
+                      ? 'border border-line/70 bg-surface text-ink-soft hover:border-accent/40'
+                      : 'border border-transparent text-muted/60 hover:text-muted'
+              }`}
+            >
+              {String(d).padStart(2,'0')}:{hrsVal>0?`${Number(hrsVal.toFixed(1))}ч`:'—'}
+            </button>;
+          })}
+        </div>
+      </div>}
       {query.status==='loading'&&<LoadingState/>}
       {query.status==='error'&&<ErrorState description={query.error} action={<Button onClick={()=>setRetry(value=>value+1)}>Повторить</Button>}/>}
       {data&&<DataGrid<Row,Row> ref={grid} className="workbook-editor__grid" columns={columns} rows={rows} columnWidths={gridWidths} renderers={gridRenderers}
@@ -1215,6 +1320,18 @@ export function WorkbookDataGrid({book, initialSheet, mayEdit, kind, metadata, w
         }}
         onCellMouseDown={({rowIdx,column,setActivePosition},event)=>{
           if (column.idx<1||event.button!==0) return;
+          if (quickMarkMode&&editable&&scheduleSummary&&rowIdx>scheduleSummary.headerRowIdx&&scheduleSummary.colToDay[column.key]) {
+            const targetRow=rows[rowIdx];
+            if (targetRow) {
+              const cur=String(targetRow[column.key]??'').trim();
+              const rawKind=scheduleSummary.kindCol?String(targetRow[scheduleSummary.kindCol]??'').trim():'';
+              const mark=rawKind||'ТО1';
+              remember();
+              change(targetRow,column.key,cur?'':mark);
+              event.preventGridDefault();
+              return;
+            }
+          }
           const extend=event.shiftKey||extendOnTap;
           const add=event.ctrlKey||event.metaKey;
           const next=mergedAnchor(rowIdx,column.idx);

@@ -114,6 +114,16 @@ def _sync_schedule_equipment(v, analysis, checksum, plan, system_id, system_grou
                 seen_keys.add(norm_key)
                 nodes.append((norm_key, name, location, int(prow or 0)))
     if not nodes:
+        # Fallback for flat schedules without nested point rows: use distinct section headers
+        for task in plan.get("tasks") or []:
+            raw_sec = (task.get("section") or "").strip()
+            if not raw_sec:
+                continue
+            norm_key = re.sub(r"\s+", " ", raw_sec.lower().replace("ё", "е")).strip()
+            if norm_key not in seen_keys:
+                seen_keys.add(norm_key)
+                nodes.append((norm_key, raw_sec[:256], "", int(task.get("row") or 0)))
+    if not nodes:
         return 0
 
     existing_rows = db.execute(
@@ -332,8 +342,7 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
             operation_template_id=:op,operation_revision=:rev WHERE site_id=:site AND analysis_id=:id
             AND sheet=:sheet AND source_row=:row AND operation_template_id IS NULL"""), links)
     draft_rules = _create_draft_rules(v, analysis, checksum, plan, system, recognized, rows, bindings)
-    # Schedule points stay source-scoped points until an explicit asset match
-    # identifies equipment. Do not invent inventory assets for every row.
+    synced_equipment = _sync_schedule_equipment(v, analysis, checksum, plan, system, inferred_group)
     summary = dict(
         school_operations=len(links),
         school_created_operations=len(create),
@@ -341,6 +350,7 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
         school_system_created=created_system,
         source_tasks=len(plan.get("tasks", [])),
         draft_rules_created=draft_rules,
+        created_equipment=synced_equipment,
         school_groups=sum(1 for op in recognized if op.get("group")),
         school_points=sum(len(op.get("parts") or []) - 1 for op in recognized if op.get("parts")),
         school_components=sum(len(op.get("components") or []) for op in recognized),
