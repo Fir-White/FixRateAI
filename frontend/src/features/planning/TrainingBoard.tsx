@@ -269,6 +269,52 @@ function Board({
     }
   }
 
+  async function approveAndIssue() {
+    if (!plan || busy) return;
+    setBusy(true);
+    fail('');
+    let currentRev = plan.revision;
+    try {
+      const r1 = await request<{ revision: number }>(path, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve', expected_revision: currentRev, request_id: crypto.randomUUID() }),
+      });
+      currentRev = r1.revision;
+      const r2 = await request<{ revision: number; roster_key?: string | null }>(path, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'release', expected_revision: currentRev, request_id: crypto.randomUUID() }),
+      });
+      currentRev = r2.revision;
+      let rosterKey = r2.roster_key ?? plan.roster_key ?? null;
+      if (!rosterKey) {
+        const refreshed = await request<{ plan: Plan }>(`${path}?revision=${currentRev}`);
+        rosterKey = refreshed.plan?.roster_key ?? null;
+      }
+      if (rosterKey) {
+        const r3 = await request<{ revision: number }>(path, {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'assign',
+            expected_revision: currentRev,
+            roster_key: rosterKey,
+            request_id: crypto.randomUUID(),
+          }),
+        });
+        currentRev = r3.revision;
+      }
+      version(currentRev);
+      reload();
+    } catch (e) {
+      fail(e instanceof Error ? e.message : 'Не удалось утвердить и выдать наряды. Повторите действие.');
+      if (currentRev !== plan.revision) {
+        version(currentRev);
+        reload();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function openExcelRow(row: number, hint: string) {
     const next = new URLSearchParams(params);
     next.set('tab', 'excel');
@@ -610,7 +656,7 @@ function Board({
   const button: Record<Action, string> = {
     calculate: 'Сформировать план ТО',
     configure: 'Применить параметры',
-    approve: 'Согласовать план',
+    approve: 'Утвердить и выдать наряды',
     release: 'Сформировать наряды',
     revise: 'Новый черновик',
     assign: 'Выдать задания исполнителям',
@@ -621,7 +667,7 @@ function Board({
   const message: Record<Action, string> = {
     calculate: `Пересчитать распределение ${plan.jobs.length || source.count} работ между ${workerCount} сотрудниками в пределах окон из Excel (текущий пик: ${peakPct}%${plan.unplaced?.length ? `, неразмещённых: ${plan.unplaced.length}` : ''})? Ручные закрепления сохранятся, а после расчёта покажем список изменений.`,
     configure: '',
-    approve: 'Согласовать расчёт, разделение комплекса по точкам и границы дня и ночи? Для правок понадобится новый черновик.',
+    approve: `Утвердить план (${plan.jobs.length} работ) и сразу выдать наряды исполнителям? Задания появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
     release: `Сформировать ${plan.jobs.length} нарядов по плану? Им будут присвоены номера без отправки исполнителям.`,
     assign: `Выдать ${plan.jobs.length} заданий исполнителям объекта? Задания сразу появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
     revise: 'Сохранить новый черновик на основе этой версии? Предыдущая версия останется в истории.',
@@ -814,8 +860,11 @@ function Board({
             <>
               <p className="text-sm">{message[confirm]}</p>
               <div className="flex flex-wrap gap-2">
-                <Button disabled={busy} onClick={() => void save(confirm)}>
-                  Подтвердить
+                <Button
+                  disabled={busy}
+                  onClick={() => (confirm === 'approve' ? void approveAndIssue() : void save(confirm))}
+                >
+                  {busy ? 'Выполняем…' : 'Подтвердить'}
                 </Button>
                 <Button variant="ghost" disabled={busy} onClick={() => ask(null)}>
                   Отмена

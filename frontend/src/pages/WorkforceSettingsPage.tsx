@@ -78,6 +78,7 @@ function StaffDirectory({staff, search, onSearch, onSelect, managesAccess, busy,
   staff: StaffMember[]; search: string; onSearch: (search:string)=>void; onSelect: (id:string)=>void;
   managesAccess: boolean; busy: boolean; run: Run;
 }) {
+  const [createOpen,setCreateOpen]=useState(false);
   const [newName,setNewName]=useState("");const [newEmail,setNewEmail]=useState("");
   const [newPassword,setNewPassword]=useState("");const [newRole,setNewRole]=useState<Role>("executor");
   const [newActive,setNewActive]=useState(true);
@@ -94,15 +95,21 @@ function StaffDirectory({staff, search, onSearch, onSelect, managesAccess, busy,
       created=result.user_id;
     },"Сотрудник создан");
     if(saved){
-      setNewName("");setNewEmail("");setNewPassword("");setNewRole("executor");setNewActive(true);
+      setNewName("");setNewEmail("");setNewPassword("");setNewRole("executor");setNewActive(true);setCreateOpen(false);
       if(created)onSelect(created);
     }
   }
   return <section className="e3-staff-directory">
-    <h2>Сотрудники объекта</h2>
-    {managesAccess&&<Card className="space-y-4 p-5">
-      <div><h3 className="font-semibold">Новый сотрудник</h3>
-        <p className="text-sm text-muted">Главный инженер создаёт учётную запись и сразу выдаёт доступ к объекту с выбранной ролью. Пароль передайте сотруднику лично.</p></div>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h2>Сотрудники объекта</h2>
+      {managesAccess&&!createOpen&&<Button size="sm" onClick={()=>setCreateOpen(true)}>+ Добавить сотрудника</Button>}
+    </div>
+    {managesAccess&&createOpen&&<Card className="space-y-4 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div><h3 className="font-semibold">Новый сотрудник</h3>
+          <p className="text-sm text-muted">Главный инженер создаёт учётную запись и сразу выдаёт доступ к объекту с выбранной ролью. Пароль передайте сотруднику лично.</p></div>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={()=>setCreateOpen(false)}>Закрыть</Button>
+      </div>
       <form className="space-y-4" onSubmit={e=>void createAccount(e)}>
         <fieldset disabled={busy} className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm"><FieldCaption>ФИО нового сотрудника</FieldCaption>
@@ -116,7 +123,10 @@ function StaffDirectory({staff, search, onSearch, onSelect, managesAccess, busy,
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={newActive} onChange={e=>setNewActive(e.target.checked)}/>Учётная запись и доступ активны</label>
         </fieldset>
         <p className="text-xs text-muted">Пароль — не менее 12 символов. Сотрудник сможет войти сразу и сменить пароль в профиле.</p>
-        <Button type="submit" disabled={busy||!newName.trim()||!newEmail.trim()||newPassword.length<12}>Создать сотрудника</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={busy||!newName.trim()||!newEmail.trim()||newPassword.length<12}>Создать сотрудника</Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={()=>setCreateOpen(false)}>Отмена</Button>
+        </div>
       </form>
     </Card>}
     <label className="block max-w-md space-y-1"><FieldCaption>Поиск сотрудника</FieldCaption>

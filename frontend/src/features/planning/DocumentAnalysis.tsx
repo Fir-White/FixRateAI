@@ -882,7 +882,22 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
         </div>
         {!!runs.data?.items.length&&(()=>{
           const q=docSearch.trim().toLowerCase();
-          const filtered=runs.data.items.filter(r=>{
+          // Keep only the latest version per workbook so old replaced v1..vN don't clutter the library
+          const latestByBook=new Map<string,{run:Run;versions:number}>();
+          for(const r of runs.data.items){
+            const key=r.book_id||r.filename||r.analysis_id;
+            const prev=latestByBook.get(key);
+            if(!prev){
+              latestByBook.set(key,{run:r,versions:1});
+            }else{
+              prev.versions+=1;
+              const isNewer=r.version>prev.run.version||
+                (r.version===prev.run.version&&(r.created_at??'')>(prev.run.created_at??''));
+              if(isNewer)prev.run=r;
+            }
+          }
+          const latestItems=[...latestByBook.values()];
+          const filtered=latestItems.filter(({run:r})=>{
             const cat=r.manifest.undone||r.state==='failed'?'failed':pending(r)?'pending':
               (r.training_state==='released'||r.state==='completed')?'done':'review';
             if(docStatus!=='all'&&cat!==docStatus)return false;
@@ -902,7 +917,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1a2a31]">
-                {filtered.map(r=>{
+                {filtered.map(({run:r})=>{
                   const isFailed=r.manifest.undone||r.state==='failed';
                   const isPending=pending(r);
                   const isDone=!isFailed&&!isPending&&(r.training_state==='released'||r.state==='completed');
