@@ -130,7 +130,8 @@ it("lets a chief engineer create an account, edit it, deactivate and reset its p
   const reset = vi.spyOn(managementApi, "resetPassword").mockResolvedValue({ revision: 3 });
   const user = userEvent.setup();
   render(<MemoryRouter><WorkforceSettingsPage /></MemoryRouter>);
-  await user.type(await screen.findByLabelText("ФИО нового сотрудника"), "Новый сотрудник");
+  await user.click(await screen.findByRole("button", { name: "+ Добавить сотрудника" }));
+  await user.type(screen.getByLabelText("ФИО нового сотрудника"), "Новый сотрудник");
   await user.type(screen.getByLabelText("Email нового сотрудника"), "new@example.test");
   await user.type(screen.getByLabelText("Начальный пароль"), "Created-password-1234");
   await user.click(screen.getByRole("button", { name: "Создать сотрудника" }));

@@ -27,8 +27,8 @@ const moduleLoad = { timeout: 8000 };
 describe("phone workspace navigation", () => {
   it.each([
     ["executor", "/executor", ["/executor", "/executor/tasks", "/calendar"], ["/equipment", "/executor/reports", "/my-shifts", "/assistant", "/profile"]],
-    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/quality", "/procurement", "/calendar", "/settings/workforce", "/reports", "/assistant", "/profile"]],
-    ["engineer", "/engineer", ["/engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/quality", "/calendar", "/reports", "/assistant", "/profile"]],
+    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/settings/workforce", "/reports", "/assistant", "/profile"]],
+    ["engineer", "/engineer", ["/engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/reports", "/assistant", "/profile"]],
     ["director", "/director", ["/director", "/procurement", "/tasks", "/calendar"], ["/equipment", "/statistics", "/comparisons", "/assistant", "/profile"]],
     ["dispatcher", "/dispatcher", ["/dispatcher", "/tasks", "/calendar"], ["/equipment", "/settings/workforce", "/assistant", "/profile"]],
     ["admin", "/admin", ["/admin", "/equipment", "/settings/workforce"], ["/settings/equipment", "/planning", "/assistant", "/profile"]],
@@ -99,7 +99,7 @@ describe("phone workspace navigation", () => {
     expect(screen.queryByRole("navigation", { name: "Быстрые разделы" })).not.toBeInTheDocument();
     fireEvent.click(within(nav).getByRole("link", { name: "Ещё" }));
     const more = await screen.findByRole("navigation", { name: "Разделы FixRate" });
-    expect(within(more).getByRole("link", { name: "Приёмка работ" })).toHaveAttribute("href", "/quality");
+    expect(within(more).getByRole("link", { name: /^Аналитика/ })).toHaveAttribute("href", "/reports");
     expect(within(more).getByRole("link", { name: /^Команда и смены/ })).toHaveAttribute("href", "/settings/workforce");
   });
 
@@ -111,7 +111,7 @@ describe("phone workspace navigation", () => {
     const search = await screen.findByRole("dialog", {name: "Поиск по рабочему пространству"});
     const input = within(search).getByRole("textbox", {name: "Найти раздел"});
     fireEvent.change(input, {target: {value: "календарь"}});
-    expect(within(search).getByRole("link", {name: "Календарь"})).toHaveAttribute("href", "/calendar");
+    expect(within(search).getByRole("link", {name: "Действующий календарь"})).toHaveAttribute("href", "/calendar");
     fireEvent.change(input, {target: {value: "настройка обслуживания"}});
     expect(within(search).getByRole("link", {name: "Настройка обслуживания"})).toHaveAttribute("href", "/settings/equipment");
   });

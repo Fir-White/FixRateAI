@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { request } from '@/shared/api/request';
+import { workbooks, type WorkbookSheetRow } from '@/shared/api/workbooks';
 import { useSession } from '@/shared/session/SessionContext';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
 import { Button, buttonClassName } from '@/shared/ui/Button';
@@ -72,10 +73,12 @@ const actions: Record<Action, string> = {
   assign: 'Выдано исполнителям',
 };
 const WEEKDAYS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
-const num = (n: number) => n.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
-const hrs = (m: number) => {
-  const total = Math.round(m);
-  if (total < 60) return `${num(m)} мин`;
+const num = (n: number | null | undefined) =>
+  (typeof n === 'number' && Number.isFinite(n) ? n : 0).toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+const hrs = (m: number | null | undefined) => {
+  const safe = typeof m === 'number' && Number.isFinite(m) ? m : 0;
+  const total = Math.round(safe);
+  if (total < 60) return `${num(safe)} мин`;
   const h = Math.floor(total / 60),
     rem = total % 60;
   return rem ? `${h} ч ${rem} мин` : `${h} ч`;
@@ -92,16 +95,37 @@ const clock = (minute: number) => `${String(Math.floor(((minute + 480) % 1440) /
 const field = 'min-w-0 rounded-lg border border-line bg-canvas-soft px-3 py-2 text-sm text-ink transition hover:border-line-strong focus:border-accent';
 const panel = 'min-w-0 rounded-2xl border border-line/80 bg-surface p-5';
 
+function detectDayColumns(rows: WorkbookSheetRow[]): Record<number, string> {
+  for (const r of rows.slice(0, 15)) {
+    const map: Record<number, string> = {};
+    for (const [col, raw] of Object.entries(r.values)) {
+      const trimmed = (raw ?? '').trim();
+      if (/^\d{1,2}$/.test(trimmed)) {
+        const d = Number(trimmed);
+        if (d >= 1 && d <= 31 && !map[d]) map[d] = col;
+      }
+    }
+    if (Object.keys(map).length >= 20) return map;
+  }
+  return {};
+}
+
 export function TrainingBoard({
   source,
   path,
   works,
+  bookId,
+  bookVersion,
   onScenarioChanged,
+  onSynced,
 }: {
   source: Calendar;
   path: string;
   works?: React.ReactNode;
+  bookId?: string | null;
+  bookVersion?: number;
   onScenarioChanged?: () => void;
+  onSynced?: (nextAnalysisId: string, newVersion: number, sheet: string, openPlan?: boolean) => void;
 }) {
   const [params, setParams] = useSearchParams();
   const rev = Number(params.get('trainingVersion')) || 0;
@@ -139,7 +163,10 @@ export function TrainingBoard({
       selected={selected}
       select={select}
       reload={() => reload(n => n + 1)}
+      bookId={bookId}
+      bookVersion={bookVersion}
       onScenarioChanged={onScenarioChanged}
+      onSynced={onSynced}
     />
   );
 }
@@ -152,7 +179,10 @@ function Board({
   reload,
   selected,
   select,
+  bookId,
+  bookVersion,
   onScenarioChanged,
+  onSynced,
 }: {
   source: Calendar;
   path: string;
@@ -161,7 +191,10 @@ function Board({
   reload: () => void;
   selected: number;
   select: (n: number) => void;
+  bookId?: string | null;
+  bookVersion?: number;
   onScenarioChanged?: () => void;
+  onSynced?: (nextAnalysisId: string, newVersion: number, sheet: string, openPlan?: boolean) => void;
 }) {
   const [params, setParams] = useSearchParams();
   const [wsTab, setWsTab] = useState<WorkspaceTab>('matrix');
@@ -177,6 +210,9 @@ function Board({
   const initialPct=String(Number((initialShare*100).toFixed(4)));
   const [toSharePct,setToSharePct]=useState(initialPct);
   const key = useRef({ intent: '', id: '' });
+
+  const [dismissedDiff, setDismissedDiff] = useState(false);
+  const diffStorageKey = `fixrate:opt-diff:${path}`;
 
   function version(v: number) {
     const next = new URLSearchParams(params);
@@ -197,6 +233,30 @@ function Board({
     fail('');
     try {
       const result = await request<{ revision: number }>(path, { method: 'POST', body: JSON.stringify({ ...body, request_id: key.current.id }) });
+      if (action === 'calculate' && plan.revision > 0) {
+        try {
+          const prevJobs = plan.jobs.map(j => ({
+            id: j.id,
+            row: j.row,
+            title: j.title,
+            day: j.day,
+            worker: j.worker,
+            start: j.start,
+          }));
+          sessionStorage.setItem(
+            diffStorageKey,
+            JSON.stringify({
+              prevRevision: plan.revision,
+              targetRevision: result.revision,
+              prevPeakPct: peakPct,
+              prevUnplaced: plan.unplaced?.length ?? 0,
+              prevJobs,
+            }),
+          );
+        } catch {
+          // ignore storage quota issues
+        }
+      }
       if ((action === 'move' || action === 'rebalance_move') && typeof extra.day === 'number') select(extra.day);
       else if (action === 'move' && editor) select(editor.day);
       if (action === 'configure' && onScenarioChanged) onScenarioChanged();
@@ -204,6 +264,52 @@ function Board({
       reload();
     } catch (e) {
       fail(e instanceof Error ? e.message : 'Не удалось сохранить. Повторите действие.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveAndIssue() {
+    if (!plan || busy) return;
+    setBusy(true);
+    fail('');
+    let currentRev = plan.revision;
+    try {
+      const r1 = await request<{ revision: number }>(path, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve', expected_revision: currentRev, request_id: crypto.randomUUID() }),
+      });
+      currentRev = r1.revision;
+      const r2 = await request<{ revision: number; roster_key?: string | null }>(path, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'release', expected_revision: currentRev, request_id: crypto.randomUUID() }),
+      });
+      currentRev = r2.revision;
+      let rosterKey = r2.roster_key ?? plan.roster_key ?? null;
+      if (!rosterKey) {
+        const refreshed = await request<{ plan: Plan }>(`${path}?revision=${currentRev}`);
+        rosterKey = refreshed.plan?.roster_key ?? null;
+      }
+      if (rosterKey) {
+        const r3 = await request<{ revision: number }>(path, {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'assign',
+            expected_revision: currentRev,
+            roster_key: rosterKey,
+            request_id: crypto.randomUUID(),
+          }),
+        });
+        currentRev = r3.revision;
+      }
+      version(currentRev);
+      reload();
+    } catch (e) {
+      fail(e instanceof Error ? e.message : 'Не удалось утвердить и выдать наряды. Повторите действие.');
+      if (currentRev !== plan.revision) {
+        version(currentRev);
+        reload();
+      }
     } finally {
       setBusy(false);
     }
@@ -362,11 +468,195 @@ function Board({
     return map;
   }, [plan.revision, plan.jobs, source.days]);
 
+  const optimizationProposals = useMemo(() => {
+    const list = plan.unplaced ?? [];
+    const out: { row: number; title: string; fromDay: number; toDay: number; beforePct: number; afterPct: number }[] = [];
+    list.forEach((item, index) => {
+      const sug = unplacedSuggestions.get(index);
+      if (sug) {
+        out.push({
+          row: item.row,
+          title: item.title || `Строка ${item.row}`,
+          ...sug,
+        });
+      }
+    });
+    return out;
+  }, [plan.unplaced, unplacedSuggestions]);
+
+  const canBatchOptimize = optimizationProposals.length > 0 && !!bookId && !!bookVersion && !!onSynced;
+
+  async function applySmartOptimize() {
+    if (!canBatchOptimize || !bookId || !bookVersion || !onSynced || busy) return;
+    setBusy(true);
+    fail('');
+    try {
+      const firstPage = await workbooks.cells(bookId, bookVersion, source.source, 0, '', true);
+      const dayCols = detectDayColumns(firstPage.rows);
+      const pageCache = new Map<number, WorkbookSheetRow[]>();
+      pageCache.set(0, firstPage.rows);
+
+      const loadRow = async (rowNum: number): Promise<WorkbookSheetRow | undefined> => {
+        for (const rows of pageCache.values()) {
+          const hit = rows.find(r => r.number === rowNum);
+          if (hit) return hit;
+        }
+        if (firstPage.limit > 0) {
+          for (let off = firstPage.limit; off < firstPage.total; off += firstPage.limit) {
+            if (pageCache.has(off)) continue;
+            const p = await workbooks.cells(bookId, bookVersion, firstPage.sheet, off, '', true);
+            pageCache.set(off, p.rows);
+            const hit = p.rows.find(r => r.number === rowNum);
+            if (hit) return hit;
+          }
+        }
+        return undefined;
+      };
+
+      const editsByRow = new Map<number, { row: number; values: Record<string, string>; registry_revision: string | null }>();
+      const appliedMoves: { row: number; title: string; from: string; to: string }[] = [];
+
+      for (const prop of optimizationProposals) {
+        const fromCol = dayCols[prop.fromDay];
+        const toCol = dayCols[prop.toDay];
+        if (!fromCol || !toCol) continue;
+        const targetRow = await loadRow(prop.row);
+        if (!targetRow) continue;
+        const existing = editsByRow.get(targetRow.number) ?? {
+          row: targetRow.number,
+          values: {},
+          registry_revision: targetRow.registry_revision,
+        };
+        const fromVal = (existing.values[fromCol] ?? targetRow.values[fromCol] ?? '').trim();
+        const fallbackMark =
+          Object.values(dayCols)
+            .map(c => (targetRow.values[c] ?? '').trim())
+            .find(Boolean) || 'ТО';
+        const mark = fromVal || fallbackMark;
+        existing.values[fromCol] = '';
+        existing.values[toCol] = mark;
+        editsByRow.set(targetRow.number, existing);
+        appliedMoves.push({
+          row: prop.row,
+          title: prop.title,
+          from: `${prop.fromDay} число`,
+          to: `${prop.toDay} число (загрузка: ${prop.beforePct}% → ${prop.afterPct}%)`,
+        });
+      }
+
+      const edits = [...editsByRow.values()];
+      if (!edits.length) {
+        await save('calculate');
+        return;
+      }
+
+      const saved = await workbooks.saveCells(
+        bookId,
+        bookVersion,
+        {
+          sheet: firstPage.sheet,
+          request_id: crypto.randomUUID(),
+          edits,
+          added: [],
+          reason: `Автооптимизация: перенос ${appliedMoves.length} неразмещённых работ на свободные дни`,
+        },
+        true,
+      );
+      const savedBook = saved.workbook;
+      const analysesBase = path.replace(/\/[^/]+\/training-plan$/, '');
+      const nextRun = await request<{ analysis_id: string }>(`${analysesBase}/existing`, {
+        method: 'POST',
+        body: JSON.stringify({
+          request_id: crypto.randomUUID(),
+          book_id: savedBook.book_id,
+          version: savedBook.version,
+          source_sha256: savedBook.sha256,
+          external_consent: false,
+          include_analysis: true,
+        }),
+      });
+      await request(`${analysesBase}/${encodeURIComponent(nextRun.analysis_id)}/training-plan`, {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'calculate',
+          expected_revision: 0,
+          request_id: crypto.randomUUID(),
+        }),
+      });
+      const nextPath = `${analysesBase}/${encodeURIComponent(nextRun.analysis_id)}/training-plan`;
+      try {
+        sessionStorage.setItem(
+          `fixrate:opt-diff:${nextPath}`,
+          JSON.stringify({
+            prevRevision: plan.revision,
+            targetRevision: 1,
+            prevPeakPct: peakPct,
+            prevUnplaced: plan.unplaced?.length ?? 0,
+            prevJobs: [],
+            presetMoved: appliedMoves,
+          }),
+        );
+      } catch {
+        // ignore storage quota
+      }
+      ask(null);
+      onSynced(nextRun.analysis_id, savedBook.version, firstPage.sheet, true);
+    } catch (e) {
+      fail(e instanceof Error ? e.message : 'Не удалось применить оптимизацию. Повторите действие.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const optDiff = useMemo(() => {
+    if (dismissedDiff || plan.action !== 'calculate') return null;
+    try {
+      const raw = sessionStorage.getItem(diffStorageKey);
+      if (!raw) return null;
+      const snap = JSON.parse(raw) as {
+        prevRevision: number;
+        targetRevision: number;
+        prevPeakPct: number;
+        prevUnplaced: number;
+        prevJobs: { id: string; row: number; title: string; day: number; worker: number; start: string }[];
+        presetMoved?: { row: number; title: string; from: string; to: string }[];
+      };
+      if (snap.targetRevision !== plan.revision) return null;
+      const moved: { row: number; title: string; from: string; to: string }[] = snap.presetMoved ? [...snap.presetMoved] : [];
+      if (!moved.length && snap.prevJobs?.length) {
+        const prevById = new Map(snap.prevJobs.map(j => [j.id, j]));
+        for (const cur of plan.jobs) {
+          const old = prevById.get(cur.id);
+          if (!old) continue;
+          if (old.day !== cur.day || old.worker !== cur.worker || old.start !== cur.start) {
+            moved.push({
+              row: cur.row,
+              title: cur.title || `Строка ${cur.row}`,
+              from: `${old.day} число · ${employeeName(old.worker)} (${old.start.slice(11, 16) || old.start})`,
+              to: `${cur.day} число · ${employeeName(cur.worker)} (${cur.start.slice(11, 16) || cur.start})`,
+            });
+          }
+        }
+      }
+      return {
+        prevRevision: snap.prevRevision,
+        currRevision: plan.revision,
+        prevPeakPct: snap.prevPeakPct,
+        currPeakPct: peakPct,
+        prevUnplaced: snap.prevUnplaced,
+        currUnplaced: plan.unplaced?.length ?? 0,
+        moved,
+      };
+    } catch {
+      return null;
+    }
+  }, [dismissedDiff, diffStorageKey, plan.action, plan.revision, plan.jobs, plan.unplaced?.length, peakPct, employeeLabels]);
+
   const next = plan.state === 'empty' ? 'calculate' : draft ? 'approve' : plan.state === 'approved' ? 'release' : plan.roster_key ? 'assign' : 'revise';
   const button: Record<Action, string> = {
     calculate: 'Сформировать план ТО',
     configure: 'Применить параметры',
-    approve: 'Согласовать план',
+    approve: 'Утвердить и выдать наряды',
     release: 'Сформировать наряды',
     revise: 'Новый черновик',
     assign: 'Выдать задания исполнителям',
@@ -375,9 +665,9 @@ function Board({
     unlock: '',
   };
   const message: Record<Action, string> = {
-    calculate: 'CP-SAT перераспределит работы в исходных окнах. Ручные закрепления сохранятся.',
+    calculate: `Пересчитать распределение ${plan.jobs.length || source.count} работ между ${workerCount} сотрудниками в пределах окон из Excel (текущий пик: ${peakPct}%${plan.unplaced?.length ? `, неразмещённых: ${plan.unplaced.length}` : ''})? Ручные закрепления сохранятся, а после расчёта покажем список изменений.`,
     configure: '',
-    approve: 'Согласовать расчёт, разделение комплекса по точкам и границы дня и ночи? Для правок понадобится новый черновик.',
+    approve: `Утвердить план (${plan.jobs.length} работ) и сразу выдать наряды исполнителям? Задания появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
     release: `Сформировать ${plan.jobs.length} нарядов по плану? Им будут присвоены номера без отправки исполнителям.`,
     assign: `Выдать ${plan.jobs.length} заданий исполнителям объекта? Задания сразу появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
     revise: 'Сохранить новый черновик на основе этой версии? Предыдущая версия останется в истории.',
@@ -483,7 +773,7 @@ function Board({
               ['resources', `Нагрузка${highLoadDays > 0 ? ` (${highLoadDays})` : ''}`],
               ...(plan.unplaced?.length ? [['unplaced', `Не размещено (${plan.unplaced.length})`] as const] : []),
               ['history', 'Версии'],
-              ['basis', `Параметры · ${hrs(dailyCapacity)}`],
+              ['basis', 'Параметры смены'],
             ] as const).map(([keyTab, label]) => (
               <button
                 key={keyTab}
@@ -535,16 +825,53 @@ function Board({
       {plan.replaced && <p role="status" className="text-sm text-muted">Книга заменена. Сохранённый план доступен только для чтения.</p>}
       {plan.stopped && <p role="status" className="text-sm text-muted">Анализ остановлен. Сохранённый план доступен только для чтения.</p>}
       {confirm && !historical && !readOnly && (
-        <div className={`${panel} space-y-3`} role="group" aria-label="Подтверждение">
-          <p className="text-sm">{message[confirm]}</p>
-          <div className="flex flex-wrap gap-2">
-            <Button disabled={busy} onClick={() => void save(confirm)}>
-              Подтвердить
-            </Button>
-            <Button variant="ghost" disabled={busy} onClick={() => ask(null)}>
-              Отмена
-            </Button>
-          </div>
+        <div className={`${panel} space-y-3 border-accent/35`} role="group" aria-label="Подтверждение">
+          {confirm === 'calculate' && canBatchOptimize ? (
+            <>
+              <div className="space-y-1">
+                <h4 className="text-sm font-semibold text-ink">Предложение по оптимизации графика</h4>
+                <p className="text-sm text-ink-soft">
+                  Система нашла <strong>{optimizationProposals.length}</strong> неразмещённых работ в перегруженных днях и предлагает перенести их на ближайшие свободные даты, после чего пересчитать смены:
+                </p>
+              </div>
+              <ul className="space-y-1.5 rounded-lg border border-line/70 bg-canvas-soft/60 p-3 text-xs text-ink-soft">
+                {optimizationProposals.map((p, i) => (
+                  <li key={`${p.row}:${i}`}>
+                    • <strong className="text-ink">Строка {p.row}</strong> · {p.title}:{' '}
+                    <span className="text-amber-200">{p.fromDay} число</span> →{' '}
+                    <strong className="text-accent">{p.toDay} число</strong>{' '}
+                    <span className="text-muted">(загрузка {p.toDay} числа: {p.beforePct}% → {p.afterPct}%)</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button disabled={busy} onClick={() => void applySmartOptimize()}>
+                  {busy ? 'Применяем оптимизацию…' : 'Ок, перенести и пересчитать'}
+                </Button>
+                <Button variant="secondary" disabled={busy} onClick={() => void save('calculate')}>
+                  Только пересчитать без переноса дат
+                </Button>
+                <Button variant="ghost" disabled={busy} onClick={() => ask(null)}>
+                  Отмена
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="text-sm">{message[confirm]}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  disabled={busy}
+                  onClick={() => (confirm === 'approve' ? void approveAndIssue() : void save(confirm))}
+                >
+                  {busy ? 'Выполняем…' : 'Подтвердить'}
+                </Button>
+                <Button variant="ghost" disabled={busy} onClick={() => ask(null)}>
+                  Отмена
+                </Button>
+              </div>
+            </>
+          )}
         </div>
       )}
       {!editor && error}
@@ -552,6 +879,58 @@ function Board({
         <p className="text-sm text-accent">
           Строка {plan.change.row}: {short(plan.change.previous)} → {short(plan.change.current)}
         </p>
+      )}
+      {optDiff && (
+        <div role="status" className="space-y-2.5 rounded-xl border border-accent/35 bg-accent/[0.06] px-4 py-3 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <p className="font-medium text-ink">
+                Итоги оптимизации (v{optDiff.prevRevision} → v{optDiff.currRevision}):{' '}
+                {optDiff.moved.length > 0
+                  ? `перераспределено смен/слотов — ${optDiff.moved.length}`
+                  : 'распределение уже оптимально (переносов внутри окон нет)'}
+              </p>
+              <p className="text-xs text-muted">
+                Пик загрузки: {optDiff.prevPeakPct}% → <strong className="text-ink">{optDiff.currPeakPct}%</strong>
+                {(optDiff.prevUnplaced > 0 || optDiff.currUnplaced > 0) && (
+                  <> · неразмещённых работ: {optDiff.prevUnplaced} → <strong className="text-ink">{optDiff.currUnplaced}</strong></>
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" onClick={() => setWsTab('history')}>
+                История версий
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setDismissedDiff(true);
+                  try { sessionStorage.removeItem(diffStorageKey); } catch { /* ignore */ }
+                }}
+              >
+                Скрыть
+              </Button>
+            </div>
+          </div>
+          {optDiff.moved.length > 0 && (
+            <details open={optDiff.moved.length <= 5} className="text-xs text-ink-soft">
+              <summary className="cursor-pointer font-medium text-accent">
+                Показать изменённые работы ({optDiff.moved.length})
+              </summary>
+              <ul className="mt-1.5 space-y-1">
+                {optDiff.moved.slice(0, 15).map((m, i) => (
+                  <li key={`${m.row}:${i}`}>
+                    • Строка {m.row} · {m.title}: <span className="text-muted">{m.from}</span> → <strong className="text-ink">{m.to}</strong>
+                  </li>
+                ))}
+                {optDiff.moved.length > 15 && (
+                  <li className="text-muted">… и ещё {optDiff.moved.length - 15} изменений</li>
+                )}
+              </ul>
+            </details>
+          )}
+        </div>
       )}
 
       {/* TAB 1: STITCH SCREEN 5 MATRIX CALENDAR + RIGHT INSPECTOR */}
@@ -979,7 +1358,9 @@ function Board({
             <div className="space-y-1">
               <h4 className="text-base font-semibold text-ink">Неразмещённые работы · {plan.unplaced?.length ?? 0}</h4>
               <p className="text-sm text-muted">
-                Работы не помещаются в текущий фонд или допустимые окна. Ниже предложены ближайшие свободные дни для переноса.
+                {unplacedSuggestions.size > 0
+                  ? 'Работы не помещаются в текущий фонд или допустимые окна. Ниже предложены ближайшие свободные дни для переноса.'
+                  : 'Для этих работ не хватает данных в исходном файле (например, длительности). Укажите их во вкладке «Проверка» или в таблице Excel.'}
               </p>
             </div>
             {canConfigure && (
@@ -997,8 +1378,17 @@ function Board({
                     <div className="space-y-0.5">
                       <strong className="text-ink">Строка {item.row} · {item.title || 'Без названия'}</strong>
                       <p className="text-xs text-muted">
-                        {[item.kind, item.period, item.minutes !== undefined ? `${hrs(item.minutes)}` : null,
-                          item.window ? `окно ${item.window[0]}–${item.window[1]}` : null].filter(Boolean).join(' · ')}
+                        {[
+                          item.kind,
+                          item.period && item.period !== 'окно' ? item.period : null,
+                          item.minutes != null ? `${hrs(item.minutes)}` : null,
+                          (() => {
+                            const w = item.window as unknown;
+                            if (!Array.isArray(w) || !w.length) return null;
+                            const pair = Array.isArray(w[0]) ? w[0] : w;
+                            return pair.length >= 2 ? `окно ${pair[0]}–${pair[1]}` : `день ${pair[0]}`;
+                          })(),
+                        ].filter(Boolean).join(' · ')}
                       </p>
                     </div>
                   </div>
@@ -1041,6 +1431,19 @@ function Board({
                   )}
                   {!sug && !readOnly && (
                     <div className="flex flex-wrap gap-2">
+                      {item.reason?.toLowerCase().includes('длительност') && (
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => {
+                            const nextP = new URLSearchParams(params);
+                            nextP.set('tab', 'review');
+                            setParams(nextP);
+                          }}
+                        >
+                          Указать длительность во вкладке «Проверка» →
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="secondary"
