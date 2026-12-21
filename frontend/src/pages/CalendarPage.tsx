@@ -1,6 +1,6 @@
 import { readQueries } from "@/shared/api/readQueries";
 import { ScheduleMatrix,PlanApproval } from "@/features/analyst/AnalystPanels";
-import { canOpenSection, canOperate } from "@/shared/lib/roles";
+import { canOperate } from "@/shared/lib/roles";
 import {useEffect,useState} from "react";
 import {Link,useSearchParams} from "react-router-dom";
 import {maintenanceApi} from "@/shared/api/maintenance";
@@ -23,7 +23,6 @@ import {Drawer} from "@/shared/ui/Drawer";
 import {ErrorState,LoadingState} from "@/shared/ui/States";
 import {PlanningRunPanel} from "@/features/planning/PlanningRunPanel";
 import {WorkloadPanel} from "@/features/planning/WorkloadPanel";
-import {PlanningNavigation} from "@/features/planning/PlanningNavigation";
 import {CalendarBoard,OCCURRENCE_LABELS,type CalendarView} from "@/features/calendar/CalendarBoard";
 import type {CalendarOccurrence,CalendarPreview,CalendarPreviewOccurrence} from "@/shared/types/domain";
 import "@/features/calendar/calendar.css";
@@ -52,7 +51,7 @@ function OperationsCalendar() {
  const [mode,setMode]=useState<"saved"|"preview">("saved"),[calculation,setCalculation]=useState(0);
  useEffect(()=>{setMode("saved");setSelectedId(null);},[section]);
  const [equipment,setEquipment]=useState(""),[selectedId,setSelectedId]=useState<string|null>(null);
- const year=+anchor.slice(0,4),month=+anchor.slice(5,7), mayPreview=canOperate(profile?.role);
+ const year=+anchor.slice(0,4),month=+anchor.slice(5,7);
  const scope=`${anchor}:${actualView}:${compact}:${workspaceView}:${mode}:${calculation}`;
  const query=useApiQuery(async()=>{
   if(mode==="preview"){const preview=await maintenanceApi.previewCalendar(year,month);return {scope,preview,items:preview.items as CalendarOccurrence[]};}
@@ -75,15 +74,6 @@ function OperationsCalendar() {
  const stats={overdue:items.filter(item=>item.isOverdue || ("deadlinePassed" in item && item.deadlinePassed)).length,fulfilled:items.filter(item=>item.status==="fulfilled").length,unknown:data?.preview?data.preview.diagnostics.filter(item=>item.status==="needs_input"||item.status==="manual_review").length:items.filter(item=>item.requiresInput).length};
  const pageTitle=workspaceView==="workload"?"Ресурсы":workspaceView==="matrix"?"Матрица работ":"Календарь ППР";
  return <div className="space-y-6 fr-calendar-page"><PageHeader title={pageTitle}/>
- {!DEMO_MODE&&profile?.role!=="executor"&&<PlanningNavigation active={workspaceView==="workload"?"resources":workspaceView==="matrix"?"extra":"calendar"}
-  graphs={profile?.role==="chief_engineer"||profile?.role==="engineer"} procurement={profile?.role==="director"} calendar extra={<>
-    <Link to="/calendar?section=matrix" aria-current={workspaceView==="matrix"?"page":undefined}>Матрица работ</Link>
-    {canOpenSection(profile?.role,"comparisons")&&<Link to="/comparisons">Прогнозы</Link>}
-    {canOpenSection(profile?.role,"workforce_settings")&&<Link to="/settings/workforce">Сотрудники и смены</Link>}
-    {mayPreview&&workspaceView==="calendar"&&<Button variant="ghost" disabled={pending||year>2100}
-      onClick={event=>{event.currentTarget.closest("details")?.removeAttribute("open");setMode("preview");setCalculation(v=>v+1);setSelectedId(null);}}>
-      {mode==="preview"?"Пересчитать график":"Рассчитать по регламентам"}</Button>}
-  </>}/>}
  {mode==="preview"&&<Callout tone="warning"><strong>Предварительный расчёт · не сохранён</strong><p>Результаты ниже относятся к расчёту. График не сохранён, сотрудники не назначены.</p><Button variant="secondary" onClick={()=>setMode("saved")}>Сохранённый график</Button></Callout>}
  {data?.preview&&canOperate(profile?.role)&&!DEMO_MODE&&<PlanningRunPanel key={`${scope}:${data.preview.generationToken}`} preview={data.preview} onRecalculate={()=>setCalculation(v=>v+1)}/>}
   <div className="fr-calendar-toolbar"><div className="fr-calendar-period"><IconButton label={weekPeriod?"Предыдущая неделя":"Предыдущий месяц"} onClick={()=>shift(-1)} disabled={year<=2000&&month===1}><Icon name="back" size={16}/></IconButton><h2>{weekPeriod?`${dateLabel(weekFor(anchor)[0],{day:"numeric",month:"short"})} — ${dateLabel(weekFor(anchor)[6],{day:"numeric",month:"short"})}`:formatMonth(year,month)}</h2><IconButton label={weekPeriod?"Следующая неделя":"Следующий месяц"} onClick={()=>shift(1)} disabled={year>=(mode==="preview"?2100:2200)&&month===12}><Icon name="back" size={16} className="rotate-180"/></IconButton></div>

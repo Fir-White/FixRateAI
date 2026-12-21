@@ -10,7 +10,6 @@ import {hasPermission} from '@/shared/lib/roles';
 import {TrainingBoard} from './TrainingBoard';
 import {WorkList} from './SourceCalendar';
 import {ClarificationsPanel,RowClarification} from './ClarificationsPanel';
-import {StaffingPanel} from './StaffingPanel';
 const DocumentImportReview=lazy(()=>import('./DocumentImportReview').then(m=>({default:m.DocumentImportReview})));
 import {AnalysisExcelEditor} from './AnalysisExcelEditor';
 import type {Calendar} from './SourceCalendar';
@@ -383,14 +382,9 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysis
       </p>:<p className="text-sm text-muted" role="status">
         Работы сохранены списком: календарь по дням не сформирован. Записей — <strong className="text-ink">{tasks.length+excluded.length}</strong>.
       </p>}
-      <ClarificationsPanel calendar={calendar} path={analysisPath} onResolved={onClarified}/>
       {!!calendar.other_tables?.length&&<p className="text-sm text-muted">
         Дополнительно распознаны таблицы: {calendar.other_tables.map(t=>`лист «${t.sheet}» · ${t.type==='annual'?'годовой график':'таблица'} · работ ${t.operations}`).join('; ')}.
       </p>}
-      {calendar.review&&calendar.review.length>0&&<div className="rounded-xl border border-amber-400/30 bg-amber-400/5 p-3 text-sm text-amber-100">
-        <p className="font-semibold">Замечания к разбору ({calendar.review.length})</p>
-        <ul className="mt-2 list-inside list-disc space-y-1">{calendar.review.map(note=><li key={note}>{note}</li>)}</ul>
-      </div>}
     </section>
 
     {calendar.fields&&<OperationReview plan={calendar} source={source?.book_id?{book_id:source.book_id,version:source.version}:undefined} open={onOpenRow} path={analysisPath} onClarified={onClarified}/>}
@@ -470,12 +464,10 @@ function PlanTab({calendar,id,onScenarioChanged}:{calendar:Calendar|null;id:stri
         <p className="text-sm text-muted">Чтобы построить график, нужны работы с видом ТО, периодичностью, длительностью, явными днями месяца и сменами. Файл можно дополнить или исправить в исходной таблице.</p>
       </>}
     </div>
-    {calendar?.month&&!!calendar.days?.length&&<StaffingPanel calendar={calendar} path={analysisPath}/>}
   </div>;
   return <div className="space-y-4">
     <PendingWindows plan={calendar}/>
     <TrainingBoard source={calendar} works={<WorkList plan={calendar}/>} path={analysisPath+"/training-plan"} onScenarioChanged={onScenarioChanged}/>
-    <StaffingPanel calendar={calendar} path={analysisPath}/>
   </div>;
 }
 
@@ -607,13 +599,16 @@ function AnalysisResult({id,timezone,onChanged,onRequestDelete}:{id:string;timez
     <BackgroundStatus run={run}/>
     {['queued','running'].includes(run.state)&&<ImportActions run={run} key={run.revision} onChanged={onChanged}/>}
     {m.progress?.stage==='complete'&&!m.undone&&<p className="text-sm text-muted">Анализ завершён · 100% этапов выполнено</p>}
-    {m.engineering&&!m.undone&&<div className="space-y-1 text-sm text-muted">
-      <p>Извлечено напрямую: {m.engineering.entities}. Строк по правилам: {m.engineering.rows} · правил: {m.engineering.rules}. Неоднозначностей: {m.engineering.ambiguities}.</p>
-      <p>Разрешённых ячеек в контексте: {m.engineering.context_cells}. Предложено связей: {m.relation_count??0}.</p>
-      {!!m.engineering.local_facts&&<p>Дополнительно подтверждено по столбцам Excel: {m.engineering.local_facts}.</p>}
-      {!!m.engineering.rejected&&<Callout tone="warning">Отклонено предложений: {m.engineering.rejected}. Автоматическое применение результатов ИИ остановлено. Сверьте данные с исходной таблицей.</Callout>}
-      {!!m.engineering.rejected_links&&<p>Связей без подтверждения в строке работы: {m.engineering.rejected_links}. Они исключены из результата.</p>}
-    </div>}
+    {m.engineering&&!m.undone&&<details className="text-xs text-muted">
+      <summary className="cursor-pointer hover:text-ink">Сводка автоматического разбора</summary>
+      <div className="mt-1.5 space-y-1">
+        <p>Извлечено напрямую: {m.engineering.entities}. Строк по правилам: {m.engineering.rows} · правил: {m.engineering.rules}. Неоднозначностей: {m.engineering.ambiguities}.</p>
+        <p>Разрешённых ячеек в контексте: {m.engineering.context_cells}. Предложено связей: {m.relation_count??0}.</p>
+        {!!m.engineering.local_facts&&<p>Дополнительно подтверждено по столбцам Excel: {m.engineering.local_facts}.</p>}
+        {!!m.engineering.rejected_links&&<p>Связей без подтверждения в строке работы: {m.engineering.rejected_links}. Они исключены из результата.</p>}
+      </div>
+    </details>}
+    {m.engineering&&!m.undone&&!!m.engineering.rejected&&<Callout tone="warning">Отклонено предложений: {m.engineering.rejected}. Автоматическое применение результатов ИИ остановлено. Сверьте данные с исходной таблицей.</Callout>}
     {!m.undone&&!!(m.created_equipment||m.updated_equipment||m.unchanged_equipment)&&<p className="text-sm">
       Оборудование: добавлено — {m.created_equipment??0}, дополнено — {m.updated_equipment??0}, без изменений — {m.unchanged_equipment??0}.{' '}
       <Link className="text-accent underline" to="/equipment">Открыть реестр</Link>
@@ -625,11 +620,20 @@ function AnalysisResult({id,timezone,onChanged,onRequestDelete}:{id:string;timez
     {!m.undone&&!pending(run)&&(run.state==='failed'||run.state==='cancelled'||m.blocks_total!==m.blocks_finished)&&
       <RetryAnalysis key={run.revision} run={run} onChanged={onChanged}/>}
     <div role="tablist" aria-label="Разделы документа" className="flex flex-wrap gap-1.5 rounded-xl border border-line/70 bg-surface p-1">
-      {([['works','Работы'],['plan','График'],['review','Проверка'],['excel','Исходная таблица'],['history','История']] as const).map(([key,label])=>
-        <button key={key} type="button" role="tab" aria-selected={activeTab===key} onClick={()=>switchTab(key)}
-          className={`rounded-lg px-3 py-2 text-sm font-medium transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${activeTab===key?'border border-accent/40 bg-accent/15 text-accent':'border border-transparent text-muted hover:text-ink'}`}>
-          {label}
-        </button>)}
+      {(()=>{
+        const openClarifications=(result?.calendar?.clarifications??[]).filter(c=>!['confirmed','deferred','inherited'].includes(c.status??'open')).length;
+        return ([
+          ['works','Работы'],
+          ['plan','График'],
+          ['review',openClarifications>0?`Проверка (${openClarifications})`:'Проверка'],
+          ['excel','Исходная таблица'],
+          ['history','История'],
+        ] as const).map(([key,label])=>
+          <button key={key} type="button" role="tab" aria-selected={activeTab===key} onClick={()=>switchTab(key)}
+            className={`rounded-lg px-3 py-2 text-sm font-medium transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${activeTab===key?'border border-accent/40 bg-accent/15 text-accent':'border border-transparent text-muted hover:text-ink'}`}>
+            {label}
+          </button>);
+      })()}
     </div>
 
     {activeTab==='works'&&result?.calendar&&<details className="min-w-0 rounded-xl border border-line p-3" open={showTable} onToggle={event=>setShowTable(event.currentTarget.open)}>
@@ -650,7 +654,7 @@ function AnalysisResult({id,timezone,onChanged,onRequestDelete}:{id:string;timez
       <Callout>Здесь собраны нерешённые вопросы. Исходные ячейки графика доступны в фильтре «Все распознанные значения».</Callout>
       {calendarQuery.data?.calendar?.review?.filter(note=>note.includes('требует подтверждения')||note.includes('интервалы отличаются')).map(note=>
         <p key={note} className="text-sm text-amber-200">{note}</p>)}
-      {calendarQuery.data?.calendar&&<ClarificationsPanel calendar={calendarQuery.data.calendar} path={`${base}/${encodeURIComponent(id)}`} onResolved={onClarified}/>}
+      {calendarQuery.data?.calendar&&<ClarificationsPanel calendar={calendarQuery.data.calendar} path={`${base}/${encodeURIComponent(id)}`} onResolved={onClarified} onOpenPlan={()=>switchTab('plan')}/>}
       <Candidates id={id} waiting={pending(run)} calendar={calendarQuery.data?.calendar??null} onClarified={onClarified} onOpenRow={openExcelRow}/>
     </div>}
 

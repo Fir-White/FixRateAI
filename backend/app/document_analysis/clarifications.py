@@ -557,7 +557,7 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
         kind = item.get("kind") or cid
         decision = clar_status.get(cid)
         if decision:
-            plan_level = kind in ("norm_scope", "group_scope", "overload_scope")
+            plan_level = kind in ("norm_scope", "group_scope", "overload_scope", "unmarked", "recognition")
             remaining = item.get("affected_rows") or []
             if decision.get("confirmed", 0) and remaining and not plan_level:
                 # Part of the group was resolved; keep the remaining rows open.
@@ -572,7 +572,7 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
                     item["option"] = decision["option"]
                 item["decision"] = decision
         for inherited in inherited_rules:
-            plan_level = kind in ("norm_scope", "group_scope", "overload_scope")
+            plan_level = kind in ("norm_scope", "group_scope", "overload_scope", "unmarked", "recognition")
             if inherited["kind"] in (kind, cid) and (plan_level or not item.get("affected_rows")):
                 if not decision:
                     item["status"] = "inherited"

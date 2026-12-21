@@ -51,6 +51,8 @@ function OperationalReports() {
   const allTasks = query.status === "success" ? query.data : [];
   const tasks = useMemo(() => allTasks.filter(t => t.state !== "cancelled"), [allTasks]);
   const [hoveredDay, setHoveredDay] = useState<string | null>(null);
+  const [chartType, setChartType] = useState<"area" | "bar" | "pie">("area");
+  const [hoveredPie, setHoveredPie] = useState<string | null>(null);
 
   const acceptedCount = tasks.filter(t => t.state === "accepted").length;
   const inProgressCount = tasks.filter(t => t.state === "in_progress").length;
@@ -128,6 +130,44 @@ function OperationalReports() {
   }, [tasks]);
   const maxOpHours = Math.max(0, ...operations.map(o => o.hours)) || 1;
 
+  // Breakdown by TO kind / category for the pie chart view
+  const pieData = useMemo(() => {
+    const palette = ["#65D8CA", "#5BB8E6", "#E5A94C", "#4FD1A5", "#A78BFA", "#9DAEB8"];
+    const byKind = new Map<string, { key: string; label: string; hours: number; count: number }>();
+    for (const t of tasks) {
+      const hay = `${t.operationCode || ""} ${t.title || ""}`;
+      const match = hay.match(/ТО\s*[1-4рР]/i);
+      const label = match ? match[0].replace(/\s+/g, "").toUpperCase().replace("ТОР", "ТОр") : (t.equipmentName || "Прочие работы");
+      const cur = byKind.get(label) ?? { key: label, label, hours: 0, count: 0 };
+      cur.hours += Number(t.normHours || 0);
+      cur.count += 1;
+      byKind.set(label, cur);
+    }
+    const sorted = [...byKind.values()].sort((a, b) => b.hours - a.hours || b.count - a.count);
+    const top = sorted.slice(0, 5);
+    if (sorted.length > 5) {
+      const rest = sorted.slice(5);
+      top.push({
+        key: "other",
+        label: "Прочие",
+        hours: rest.reduce((s, r) => s + r.hours, 0),
+        count: rest.reduce((s, r) => s + r.count, 0),
+      });
+    }
+    const totalHours = top.reduce((s, x) => s + x.hours, 0);
+    const totalCount = top.reduce((s, x) => s + x.count, 0);
+    const denom = totalHours > 0 ? totalHours : Math.max(1, totalCount);
+    let offset = 0;
+    const segments = top.map((item, idx) => {
+      const metric = totalHours > 0 ? item.hours : item.count;
+      const pct = (metric / denom) * 100;
+      const seg = { ...item, pct, offset, color: palette[idx % palette.length] };
+      offset += pct;
+      return seg;
+    });
+    return { segments, totalHours, totalCount };
+  }, [tasks]);
+
   const kpis = [
     { label: "Всего нарядов", value: tasks.length, hint: "Без отменённых", to: "/tasks?status=all", tone: "text-accent" },
     { label: "Принято", value: acceptedCount, hint: `${tasks.length ? Math.round((acceptedCount / tasks.length) * 100) : 0}% выполнения`, to: "/tasks?status=accepted", tone: "text-success" },
@@ -155,7 +195,11 @@ function OperationalReports() {
       {query.status === "error" && <ErrorState description={query.error} />}
       {query.status === "success" && (
         <>
-          <p className="text-sm text-muted">В CSV: {allTasks.length}. <span>Количество доступных заданий, включая завершённые и отменённые.</span> В графиках учтены только известные часы. Без нормы: {tasks.filter(t=>!t.normHours).length}.</p>
+          {tasks.some(t => !t.normHours) && (
+            <p className="text-xs text-muted">
+              В графиках учтены наряды с указанной нормой времени (без нормы: {tasks.filter(t => !t.normHours).length}).
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             {kpis.map(item => (
               <Link
@@ -172,34 +216,135 @@ function OperationalReports() {
             ))}
           </div>
 
-          {/* Chart 1: Full-Width Smooth Cubic Spline Area Chart */}
+          {/* Chart 1: Interactive Multi-Mode Load Chart (Area / Bar / Pie) */}
           <section className="rounded-2xl border border-[#1a2a31] bg-gradient-to-b from-[#132229]/90 to-[#101c22] p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-base font-semibold text-ink">Динамика нагрузки по дням</h2>
+                <h2 className="text-base font-semibold text-ink">
+                  {chartType === "pie" ? "Структура нагрузки по видам работ" : "Динамика нагрузки по дням"}
+                </h2>
                 <p className="mt-0.5 text-xs text-muted">
-                  Плановые часы по сменам · среднее {avgDayHours.toFixed(1)} ч/день · пик {maxDayHours.toFixed(1)} ч
+                  {chartType === "pie"
+                    ? `Всего ${pieData.totalHours.toFixed(1)} ч · ${pieData.totalCount} нарядов`
+                    : `Плановые часы по сменам · среднее ${avgDayHours.toFixed(1)} ч/день · пик ${maxDayHours.toFixed(1)} ч`}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3 text-xs">
-                <span className="inline-flex items-center gap-1.5 text-muted">
-                  <span className="h-2 w-2 rounded-full bg-[#65d8ca]" /> Норма
-                </span>
-                <span className="inline-flex items-center gap-1.5 text-muted">
-                  <span className="h-2 w-2 rounded-full bg-[#e5a94c]" /> Пик
-                </span>
-                {activeDayPoint && (
-                  <div className="inline-flex items-center gap-2 rounded-lg border border-[#253942] bg-[#091115]/90 px-3 py-1.5 tabular-nums">
-                    <span className="font-mono text-accent">{activeDayPoint.date.split("-").reverse().join(".")}</span>
-                    <span className="text-[#253942]">·</span>
-                    <strong className="text-ink">{activeDayPoint.hours.toFixed(1)} ч</strong>
-                    <span className="text-muted">({activeDayPoint.count} шт.)</span>
-                  </div>
+                <div className="inline-flex rounded-lg border border-[#1a2a31] bg-[#091115]/90 p-0.5" role="tablist" aria-label="Тип графика">
+                  {([
+                    ["area", "Линейный"],
+                    ["bar", "Столбчатый"],
+                    ["pie", "Круговой"],
+                  ] as const).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="tab"
+                      aria-selected={chartType === mode}
+                      onClick={() => setChartType(mode)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                        chartType === mode
+                          ? "bg-[#113834] text-[#9bf0e4]"
+                          : "text-muted hover:text-ink"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {chartType !== "pie" && (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 text-muted">
+                      <span className="h-2 w-2 rounded-full bg-[#65d8ca]" /> Норма
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-muted">
+                      <span className="h-2 w-2 rounded-full bg-[#e5a94c]" /> Пик
+                    </span>
+                    {activeDayPoint && (
+                      <div className="inline-flex items-center gap-2 rounded-lg border border-[#253942] bg-[#091115]/90 px-3 py-1.5 tabular-nums">
+                        <span className="font-mono text-accent">{activeDayPoint.date.split("-").reverse().join(".")}</span>
+                        <span className="text-[#253942]">·</span>
+                        <strong className="text-ink">{activeDayPoint.hours.toFixed(1)} ч</strong>
+                        <span className="text-muted">({activeDayPoint.count} шт.)</span>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
 
-            {!dailySeries.length ? (
+            {chartType === "pie" ? (
+              !pieData.segments.length ? (
+                <p className="text-sm text-muted">Нет данных для построения круговой диаграммы.</p>
+              ) : (() => {
+                const activeSeg = pieData.segments.find(s => s.key === hoveredPie) ?? null;
+                return (
+                  <div className="grid items-center gap-6 py-2 md:grid-cols-[220px_minmax(0,1fr)]">
+                    <div className="relative mx-auto h-48 w-48 shrink-0">
+                      <svg viewBox="0 0 36 36" className="h-full w-full -rotate-90">
+                        <circle cx="18" cy="18" r="13.5" fill="none" stroke="#1a2a31" strokeWidth="3.6" />
+                        {pieData.segments.map(seg => {
+                          const isHovered = hoveredPie === seg.key;
+                          const dimmed = hoveredPie !== null && !isHovered;
+                          return (
+                            <circle
+                              key={seg.key}
+                              cx="18"
+                              cy="18"
+                              r="13.5"
+                              fill="none"
+                              stroke={seg.color}
+                              strokeWidth={isHovered ? "4.4" : "3.6"}
+                              strokeOpacity={dimmed ? 0.35 : 1}
+                              strokeDasharray={`${(seg.pct * 84.82) / 100} 84.82`}
+                              strokeDashoffset={-((seg.offset * 84.82) / 100)}
+                              className="cursor-pointer transition-all duration-200"
+                              onMouseEnter={() => setHoveredPie(seg.key)}
+                              onMouseLeave={() => setHoveredPie(null)}
+                            />
+                          );
+                        })}
+                      </svg>
+                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+                        <span className="text-xl font-semibold tabular-nums text-ink">
+                          {activeSeg ? `${activeSeg.hours.toFixed(1)} ч` : `${pieData.totalHours.toFixed(1)} ч`}
+                        </span>
+                        <span className="max-w-[110px] truncate text-[11px] text-muted">
+                          {activeSeg ? `${activeSeg.label} · ${Math.round(activeSeg.pct)}%` : `${pieData.totalCount} нарядов`}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="space-y-2.5">
+                      {pieData.segments.map(seg => {
+                        const isHovered = hoveredPie === seg.key;
+                        return (
+                          <div
+                            key={seg.key}
+                            onMouseEnter={() => setHoveredPie(seg.key)}
+                            onMouseLeave={() => setHoveredPie(null)}
+                            className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs transition ${
+                              isHovered
+                                ? "border-accent/40 bg-[#142329]"
+                                : "border-[#1a2a31] bg-[#0e181d]/70"
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: seg.color }} />
+                              <span className="truncate font-medium text-ink">{seg.label}</span>
+                            </span>
+                            <span className="flex items-center gap-3 tabular-nums text-muted">
+                              <strong className="text-ink">{seg.hours.toFixed(1)} ч</strong>
+                              <span>{seg.count} шт.</span>
+                              <span className="w-10 text-right font-mono text-accent">{Math.round(seg.pct)}%</span>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()
+            ) : !dailySeries.length ? (
               <p className="text-sm text-muted">Нет запланированных нарядов с датами для построения графика.</p>
             ) : (() => {
               const W = 1120;
@@ -229,6 +374,8 @@ function OperationalReports() {
               const avgY = padT + plotH - (avgDayHours / yMax) * plotH;
               const ticks = [0, Math.round(yMax / 2), yMax];
               const activePt = pts.find(p => p.date === activeDayPoint?.date) ?? pts[0];
+              const barSlotW = plotW / Math.max(1, pts.length);
+              const barW = Math.max(8, Math.min(26, barSlotW * 0.58));
 
               return (
                 <div className="w-full overflow-x-auto">
@@ -238,6 +385,14 @@ function OperationalReports() {
                         <stop offset="0%" stopColor="#65D8CA" stopOpacity="0.32" />
                         <stop offset="65%" stopColor="#65D8CA" stopOpacity="0.08" />
                         <stop offset="100%" stopColor="#65D8CA" stopOpacity="0.0" />
+                      </linearGradient>
+                      <linearGradient id="frBarTeal" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#65D8CA" stopOpacity="0.95" />
+                        <stop offset="100%" stopColor="#268a80" stopOpacity="0.45" />
+                      </linearGradient>
+                      <linearGradient id="frBarPeak" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#E5A94C" stopOpacity="0.95" />
+                        <stop offset="100%" stopColor="#b07625" stopOpacity="0.5" />
                       </linearGradient>
                       <filter id="frLineGlow" x="-10%" y="-20%" width="120%" height="140%">
                         <feDropShadow dx="0" dy="2" stdDeviation="3" floodColor="#65D8CA" floodOpacity="0.35" />
@@ -267,71 +422,120 @@ function OperationalReports() {
                     <text x={W - padR - 4} y={avgY - 5} textAnchor="end" fill="#65D8CA" fillOpacity="0.7" fontSize="10" fontFamily="monospace">
                       ср. {avgDayHours.toFixed(1)} ч
                     </text>
-                    <path d={areaPath} fill="url(#frAreaGrad)" />
-                    <path
-                      d={linePath}
-                      fill="none"
-                      stroke="#65D8CA"
-                      strokeWidth="2.4"
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                      filter="url(#frLineGlow)"
-                    />
-                    {pts.map((p, idx) => {
-                      const isActive = activePt?.date === p.date;
-                      const showLabel = idx === 0 || idx === pts.length - 1 || idx % 2 === 0 || isActive;
-                      return (
-                        <g
-                          key={p.date}
-                          className="cursor-pointer"
-                          onMouseEnter={() => setHoveredDay(p.date)}
-                          onClick={() => setHoveredDay(p.date)}
-                        >
-                          <rect x={p.x - 16} y={padT} width={32} height={plotH + padB} fill="transparent" />
-                          {isActive && (
-                            <>
-                              <line
-                                x1={p.x}
-                                y1={padT}
-                                x2={p.x}
-                                y2={padT + plotH}
-                                stroke="#65D8CA"
-                                strokeOpacity="0.32"
-                                strokeWidth="1"
-                                strokeDasharray="3 3"
-                              />
-                              <circle cx={p.x} cy={p.y} r="9" fill={p.isPeak ? "#E5A94C" : "#65D8CA"} fillOpacity="0.18" />
-                            </>
-                          )}
-                          {(isActive || p.isPeak) && (
-                            <circle
-                              cx={p.x}
-                              cy={p.y}
-                              r={isActive ? 4.8 : 3.5}
-                              fill={p.isPeak ? "#E5A94C" : "#65D8CA"}
-                              stroke="#091115"
-                              strokeWidth="1.75"
-                            />
-                          )}
-                          {showLabel && (
-                            <text
-                              x={p.x}
-                              y={H - 7}
-                              textAnchor="middle"
-                              fill={isActive ? "#65D8CA" : "#7e959e"}
-                              fontSize="10.5"
-                              fontWeight={isActive ? "600" : "400"}
-                              fontFamily="monospace"
+
+                    {chartType === "area" ? (
+                      <>
+                        <path d={areaPath} fill="url(#frAreaGrad)" />
+                        <path
+                          d={linePath}
+                          fill="none"
+                          stroke="#65D8CA"
+                          strokeWidth="2.4"
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                          filter="url(#frLineGlow)"
+                        />
+                        {pts.map((p, idx) => {
+                          const isActive = activePt?.date === p.date;
+                          const showLabel = idx === 0 || idx === pts.length - 1 || idx % 2 === 0 || isActive;
+                          return (
+                            <g
+                              key={p.date}
+                              className="cursor-pointer"
+                              onMouseEnter={() => setHoveredDay(p.date)}
+                              onClick={() => setHoveredDay(p.date)}
                             >
-                              {p.date.slice(8, 10)}
-                            </text>
-                          )}
-                        </g>
-                      );
-                    })}
+                              <rect x={p.x - 16} y={padT} width={32} height={plotH + padB} fill="transparent" />
+                              {isActive && (
+                                <>
+                                  <line
+                                    x1={p.x}
+                                    y1={padT}
+                                    x2={p.x}
+                                    y2={padT + plotH}
+                                    stroke="#65D8CA"
+                                    strokeOpacity="0.32"
+                                    strokeWidth="1"
+                                    strokeDasharray="3 3"
+                                  />
+                                  <circle cx={p.x} cy={p.y} r="9" fill={p.isPeak ? "#E5A94C" : "#65D8CA"} fillOpacity="0.18" />
+                                </>
+                              )}
+                              {(isActive || p.isPeak) && (
+                                <circle
+                                  cx={p.x}
+                                  cy={p.y}
+                                  r={isActive ? 4.8 : 3.5}
+                                  fill={p.isPeak ? "#E5A94C" : "#65D8CA"}
+                                  stroke="#091115"
+                                  strokeWidth="1.75"
+                                />
+                              )}
+                              {showLabel && (
+                                <text
+                                  x={p.x}
+                                  y={H - 7}
+                                  textAnchor="middle"
+                                  fill={isActive ? "#65D8CA" : "#7e959e"}
+                                  fontSize="10.5"
+                                  fontWeight={isActive ? "600" : "400"}
+                                  fontFamily="monospace"
+                                >
+                                  {p.date.slice(8, 10)}
+                                </text>
+                              )}
+                            </g>
+                          );
+                        })}
+                      </>
+                    ) : (
+                      pts.map((p, idx) => {
+                        const isActive = activePt?.date === p.date;
+                        const cx = padL + barSlotW * idx + barSlotW / 2;
+                        const barH = Math.max(2, padT + plotH - p.y);
+                        const showLabel = idx === 0 || idx === pts.length - 1 || idx % 2 === 0 || isActive;
+                        return (
+                          <g
+                            key={p.date}
+                            className="cursor-pointer"
+                            onMouseEnter={() => setHoveredDay(p.date)}
+                            onClick={() => setHoveredDay(p.date)}
+                          >
+                            <rect x={cx - barSlotW / 2} y={padT} width={barSlotW} height={plotH + padB} fill="transparent" />
+                            <rect
+                              x={cx - barW / 2}
+                              y={p.y}
+                              width={barW}
+                              height={barH}
+                              rx={Math.min(5, barW / 2)}
+                              fill={p.isPeak ? "url(#frBarPeak)" : "url(#frBarTeal)"}
+                              stroke={isActive ? "#EAF3F2" : "none"}
+                              strokeWidth={isActive ? 1.2 : 0}
+                              opacity={isActive ? 1 : 0.85}
+                            />
+                            {showLabel && (
+                              <text
+                                x={cx}
+                                y={H - 7}
+                                textAnchor="middle"
+                                fill={isActive ? "#65D8CA" : "#7e959e"}
+                                fontSize="10.5"
+                                fontWeight={isActive ? "600" : "400"}
+                                fontFamily="monospace"
+                              >
+                                {p.date.slice(8, 10)}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })
+                    )}
+
                     {activePt && (() => {
+                      const activeIdx = pts.findIndex(p => p.date === activePt.date);
+                      const anchorX = chartType === "bar" ? padL + barSlotW * activeIdx + barSlotW / 2 : activePt.x;
                       const tipW = 104;
-                      const tipX = Math.min(Math.max(activePt.x - tipW / 2, padL), W - padR - tipW);
+                      const tipX = Math.min(Math.max(anchorX - tipW / 2, padL), W - padR - tipW);
                       const tipY = Math.max(4, activePt.y - 34);
                       return (
                         <g pointerEvents="none">

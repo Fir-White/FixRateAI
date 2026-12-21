@@ -92,44 +92,6 @@ const clock = (minute: number) => `${String(Math.floor(((minute + 480) % 1440) /
 const field = 'min-w-0 rounded-lg border border-line bg-canvas-soft px-3 py-2 text-sm text-ink transition hover:border-line-strong focus:border-accent';
 const panel = 'min-w-0 rounded-2xl border border-line/80 bg-surface p-5';
 
-type Comparison={capacity:number;baseline:number;baseline_peak:number;minutes:number;excluded:number;
-  feasible:boolean;peak:number|null;reason?:string};
-
-function ShiftComparison({path,revision,capacity,reserve}:{path:string;revision:number;capacity:number;reserve:number}){
-  const [minutes,setMinutes]=useState(String(capacity));
-  const [result,setResult]=useState<Comparison>();
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState('');
-  async function compare(){
-    if(busy)return;
-    setBusy(true);setError('');setResult(undefined);
-    try{
-      const data=await request<{comparison:Comparison}>(`${path}?revision=${revision}&capacity_minutes=${Number(minutes)}`);
-      setResult(data.comparison);
-    }catch(e){setError(e instanceof Error?e.message:'Не удалось сравнить условия смен.');}
-    finally{setBusy(false);}
-  }
-  return <details className={panel}>
-    <summary className="cursor-pointer font-semibold">Хватит ли сотрудников?</summary>
-    <p className="my-3 text-sm text-muted">Проверка фонда смены каждого сотрудника. Сохраняются окна, закрепления и резерв {hrs(reserve)}.
-      Расчёт не определяет минимальный штат и не учитывает работы без подтверждённых данных.</p>
-    <form className="flex flex-wrap items-end gap-3" onSubmit={e=>{e.preventDefault();void compare();}}>
-      <label className="text-sm">Фонд ТО на смену, мин
-        <input type="number" className={`${field} mt-1 block w-36`} min={1} max={Math.floor(1440-reserve)}
-          required disabled={busy} value={minutes} onChange={e=>{setMinutes(e.target.value);setResult(undefined);setError('');}}/>
-      </label>
-      <Button type="submit" disabled={busy}>{busy?'Сравниваем…':'Сравнить без сохранения'}</Button>
-    </form>
-    {error&&<p role="alert">{error}</p>}
-    {result&&<div role="status" className="mt-3 space-y-1 text-sm">
-      <p>План: пик {hrs(result.baseline_peak)} при фонде {hrs(result.baseline)}.</p>
-      <p>Сценарий: фонд {hrs(result.capacity)}. {result.feasible&&result.peak!==null
-        ?`Все задания размещены. Пик ${hrs(result.peak)}.`:result.reason}</p>
-      <p>Объём заданий: {hrs(result.minutes)}. Вне расчёта: {result.excluded}. Версия плана сохранена без изменений.</p>
-    </div>}
-  </details>;
-}
-
 export function TrainingBoard({
   source,
   path,
@@ -319,6 +281,60 @@ function Board({
   const peakPct = dailyCapacity > 0 && loads.length > 0 ? Math.round((Math.max(...loads) / dailyCapacity) * 100) : 0;
   const highLoadDays = loads.filter(l => l > dailyCapacity * 0.85).length;
 
+  const unplacedSuggestions = useMemo(() => {
+    const list = plan.unplaced ?? [];
+    if (!list.length || !source.days.length) return new Map<number, { fromDay: number; toDay: number; beforePct: number; afterPct: number }>();
+    const simLoads = [...loads];
+    const simWorkers = workerLoads.map(w => [...w]);
+    const result = new Map<number, { fromDay: number; toDay: number; beforePct: number; afterPct: number }>();
+    const totalDays = source.days.length;
+
+    list.forEach((item, index) => {
+      const fromDay = item.window?.[0];
+      const dur = item.minutes ?? 0;
+      if (!fromDay || dur <= 0 || dur > source.capacity) return;
+
+      let bestDay: number | null = null;
+      let bestScore = Number.POSITIVE_INFINITY;
+      let bestWorkerIdx = -1;
+
+      for (let d = 1; d <= totalDays; d++) {
+        if (d === fromDay) continue;
+        const dayTotal = simLoads[d - 1] ?? 0;
+        if (dayTotal + dur > dailyCapacity) continue;
+        const wLoads = simWorkers[d - 1] ?? [dayTotal];
+        let chosenW = -1;
+        let minW = Number.POSITIVE_INFINITY;
+        for (let wi = 0; wi < wLoads.length; wi++) {
+          if (wLoads[wi] + dur <= source.capacity && wLoads[wi] < minW) {
+            minW = wLoads[wi];
+            chosenW = wi;
+          }
+        }
+        if (chosenW === -1) continue;
+        const afterPct = dailyCapacity > 0 ? (dayTotal + dur) / dailyCapacity : 0;
+        const dist = Math.abs(d - fromDay);
+        // Prefer nearby days that stay comfortably under 85% load
+        const score = dist * 2 + afterPct * 20 + (afterPct > 0.85 ? 50 : 0) + (d < fromDay ? 1 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          bestDay = d;
+          bestWorkerIdx = chosenW;
+        }
+      }
+
+      if (bestDay !== null && bestWorkerIdx !== -1) {
+        const beforeMin = simLoads[bestDay - 1] ?? 0;
+        const beforePct = dailyCapacity > 0 ? Math.round((beforeMin / dailyCapacity) * 100) : 0;
+        const afterPct = dailyCapacity > 0 ? Math.round(((beforeMin + dur) / dailyCapacity) * 100) : 0;
+        simLoads[bestDay - 1] = beforeMin + dur;
+        simWorkers[bestDay - 1][bestWorkerIdx] += dur;
+        result.set(index, { fromDay, toDay: bestDay, beforePct, afterPct });
+      }
+    });
+    return result;
+  }, [plan.unplaced, source.days.length, source.capacity, loads, workerLoads, dailyCapacity]);
+
   // Build matrix lookup: (taskRow, dayNum) -> list of jobs/occurrences
   const matrixIndex = useMemo(() => {
     const map = new Map<string, { count: number; minutes: number; kinds: string[] }>();
@@ -441,22 +457,33 @@ function Board({
           </div>
         </div>
 
-        <p className="text-sm text-muted">{trainingSite?'Учебный объект':'Предварительный план по Excel'} · Сотрудников доступно: {workerCount} · Вне расчёта: {source.excluded.length}. Численность персонала требует проверки.</p>
-        {!trainingSite&&<p>Расчёт использует условные смены. Для выпуска нарядов нужны подтверждённые смены и исполнители объекта.</p>}
-        {plan.revision>0&&<p>Округление до целых минут: {num(source.minutes)} → {num(total)} мин.</p>}
-        {!!plan.unplaced?.length&&<div role="status" className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-100">
-          Не размещено работ: <strong>{plan.unplaced.length}</strong>. Причины — во вкладке «Не размещено». Согласование и выпуск недоступны до устранения дефицита или уточнения данных.
+        <p className="text-sm text-muted">
+          {trainingSite ? 'План обслуживания объекта' : 'Предварительный план по Excel'} · Сотрудников: {workerCount}
+          {source.excluded.length > 0 ? ` · Вне расчёта: ${source.excluded.length}` : ''}
+        </p>
+        {!trainingSite&&<p className="text-xs text-muted">Расчёт использует условные смены. Для выпуска нарядов нужны подтверждённые смены и исполнители объекта.</p>}
+        {plan.revision>0&&(plan.unplaced?.length
+          ? <p className="text-sm text-muted">Размещено в сменах: <strong className="text-ink">{hrs(total)}</strong> из {hrs(source.minutes)} · не поместилось: {plan.unplaced.length} работ ({hrs(Math.max(0, source.minutes - total))}).</p>
+          : Math.abs(source.minutes - total) >= 1 && <p className="text-xs text-muted">Округление до целых минут: {num(source.minutes)} → {num(total)} мин.</p>)}
+        {!!plan.unplaced?.length&&<div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3.5 py-2.5 text-sm text-amber-100">
+          <span>
+            Не размещено работ: <strong>{plan.unplaced.length}</strong>. Согласование и выпуск недоступны до устранения дефицита.
+          </span>
+          {wsTab !== 'unplaced' && (
+            <Button size="sm" variant="secondary" onClick={() => setWsTab('unplaced')}>
+              Подобрать свободные дни →
+            </Button>
+          )}
         </div>}
-        {plan.revision>0&&nextEnd<='2200-12-31'&&<Link className="text-accent" to={`/planning?mode=requirements&requirements_start=${nextStart}&requirements_end=${nextEnd}`}>Подготовить следующий месяц</Link>}
+        {plan.revision>0&&nextEnd<='2200-12-31'&&<Link className="text-xs text-accent hover:underline" to={`/planning?mode=requirements&requirements_start=${nextStart}&requirements_end=${nextEnd}`}>Подготовить следующий месяц →</Link>}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1a2a31] pt-3">
           <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Разделы планирования">
             {([
               ['matrix', 'Матрица'],
               ['resources', `Нагрузка${highLoadDays > 0 ? ` (${highLoadDays})` : ''}`],
-              ['works', 'Состав работ'],
               ...(plan.unplaced?.length ? [['unplaced', `Не размещено (${plan.unplaced.length})`] as const] : []),
               ['history', 'Версии'],
-              ['basis', `Параметры сценария · ${hrs(dailyCapacity)} · ТО на сотрудника ${hrs(source.capacity)}`],
+              ['basis', `Параметры · ${hrs(dailyCapacity)}`],
             ] as const).map(([keyTab, label]) => (
               <button
                 key={keyTab}
@@ -947,26 +974,89 @@ function Board({
       {/* TAB 3: WORKS LIST */}
       {wsTab === 'works' && <div>{works}</div>}
       {wsTab === 'unplaced' && (
-        <div className={`${panel} space-y-3`}>
-          <h4 className="text-base font-semibold text-ink">Неразмещённые работы · {plan.unplaced?.length ?? 0}</h4>
-          <p className="text-sm text-muted">Работы не помещаются в текущий фонд или допустимые окна. Длительности и фонд не изменялись автоматически.</p>
+        <div className={`${panel} space-y-4`}>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <h4 className="text-base font-semibold text-ink">Неразмещённые работы · {plan.unplaced?.length ?? 0}</h4>
+              <p className="text-sm text-muted">
+                Работы не помещаются в текущий фонд или допустимые окна. Ниже предложены ближайшие свободные дни для переноса.
+              </p>
+            </div>
+            {canConfigure && (
+              <Button size="sm" variant="secondary" onClick={() => setWsTab('basis')}>
+                Изменить фонд смены
+              </Button>
+            )}
+          </div>
           <div className="divide-y divide-line/60">
-            {(plan.unplaced ?? []).map((item, index) => (
-              <article key={`${item.id ?? item.row}:${index}`} className="space-y-1 py-3 text-sm">
-                <strong>Строка {item.row} · {item.title || 'Без названия'}</strong>
-                <p className="text-xs text-muted">
-                  {[item.kind, item.period, item.minutes !== undefined ? `${hrs(item.minutes)}` : null,
-                    item.window ? `окно ${item.window[0]}–${item.window[1]}` : null].filter(Boolean).join(' · ')}
-                </p>
-                <p className="text-amber-200">{item.reason}</p>
-              </article>
-            ))}
+            {(plan.unplaced ?? []).map((item, index) => {
+              const sug = unplacedSuggestions.get(index);
+              return (
+                <article key={`${item.id ?? item.row}:${index}`} className="space-y-2 py-3.5 text-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <strong className="text-ink">Строка {item.row} · {item.title || 'Без названия'}</strong>
+                      <p className="text-xs text-muted">
+                        {[item.kind, item.period, item.minutes !== undefined ? `${hrs(item.minutes)}` : null,
+                          item.window ? `окно ${item.window[0]}–${item.window[1]}` : null].filter(Boolean).join(' · ')}
+                      </p>
+                    </div>
+                  </div>
+                  <p className="text-amber-200">{item.reason}</p>
+                  {sug && !readOnly && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-accent/25 bg-accent/[0.05] px-3 py-2 text-xs">
+                      <span className="text-ink-soft">
+                        Рекомендация: перенести с <strong className="text-ink">{sug.fromDay}</strong> на{' '}
+                        <strong className="text-accent">{sug.toDay} число</strong> · загрузка {sug.toDay} числа:{' '}
+                        {sug.beforePct}% → {sug.afterPct}%
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          onClick={() =>
+                            openExcelAutoFix({
+                              mode: 'move',
+                              row: item.row,
+                              title: item.title || `Строка ${item.row}`,
+                              fromDay: sug.fromDay,
+                              toDay: sug.toDay,
+                              fromPct: 100,
+                              afterPct: sug.afterPct,
+                            })
+                          }
+                        >
+                          Перенести на {sug.toDay} число
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => openExcelRow(item.row, `Перенесите отметку на свободный день (например, ${sug.toDay} число)`)}
+                        >
+                          Открыть в Excel
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                  {!sug && !readOnly && (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => openExcelRow(item.row, item.reason || 'Скорректируйте длительность или день выполнения')}
+                      >
+                        Открыть строку в Excel
+                      </Button>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
           </div>
         </div>
       )}
-      {plan.revision>0&&!historical&&!plan.replaced&&!plan.stopped&&
-        <ShiftComparison path={path} revision={plan.revision} capacity={source.capacity} reserve={source.reserve}/>}
-
       {/* TAB 4: VERSION HISTORY */}
       {wsTab === 'history' && (
         <div className={`${panel} space-y-3`}>
@@ -1061,12 +1151,15 @@ function Board({
           )}
           <div className="space-y-2 text-sm text-ink-soft">
             <p>{[source.source, source.parameters, source.roster].filter(Boolean).join(' · ')}</p>
-            <p className="break-all font-mono text-xs text-muted">SHA-256: {source.sha256}</p>
             {source.review.map(r => (
               <p key={r} className="text-xs text-muted">
                 • {r}
               </p>
             ))}
+            <details className="pt-1 text-xs text-muted">
+              <summary className="cursor-pointer hover:text-ink">Технические детали файла</summary>
+              <p className="mt-1 break-all font-mono">SHA-256: {source.sha256}</p>
+            </details>
           </div>
         </div>
       )}
