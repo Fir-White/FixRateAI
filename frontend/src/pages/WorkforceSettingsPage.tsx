@@ -42,16 +42,22 @@ function LiveWorkforceSettingsPage() {
   const query=useApiQuery(readQueries.workforce.load,[refresh],undefined,readQueries.workforce.key);
   const tasksQuery=useApiQuery(readQueries.tasks.load,[],undefined,readQueries.tasks.key);
   const allTasks: MaintenanceTask[] = tasksQuery.status==="success" ? tasksQuery.data.filter(t=>t.state!=="cancelled") : [];
-  const isAdmin=profile?.role==="admin";
+  const isAdmin = profile?.role === "admin" || profile?.role === "chief_engineer";
   const managesAccess=query.data?.capabilities?.manage_access===true;
+  const pendingApps = query.data?.applications?.length ?? 0;
   const sections: [string,string][] = isAdmin
-    ? [["staff","Сотрудники"],["crews","Бригады"],["skills","Виды допусков"],...(managesAccess?[["access","Регистрация и доступ"] as [string,string]]:[])]
+    ? [
+        ["staff", `Сотрудники`],
+        ...(managesAccess ? [["access", pendingApps > 0 ? `Доступ и заявки (${pendingApps})` : "Доступ и заявки"] as [string,string]] : []),
+        ["settings", "Бригады и допуски"],
+      ]
     : [["staff","Сотрудники"]];
   const area = sections.find(([key])=>key===params.get("view"))?.[0]??"staff";
   const selected = params.get("staff")??"";
   function navigateSection(view: string, staff?: string) {
     setParams(old => {
       const next = new URLSearchParams(old);
+      next.delete("panel");
       if (view === "staff") next.delete("view"); else next.set("view",view);
       if (staff) next.set("staff",staff); else next.delete("staff");
       return next;
@@ -65,19 +71,115 @@ function LiveWorkforceSettingsPage() {
   if(query.status==="error")return <ErrorState description={query.error}/>;
   const data=query.data;
   const member=data.staff.find(m=>m.user_id===selected);
-  return <div className="space-y-6"><PageHeader title="Команда и смены" description={isAdmin?"Сотрудники, доступы, смены и составы бригад.":"Сотрудники объекта и график их смен."}/>
+
+  const activeExecutors = data.staff.filter(s => s.role === "executor" && s.is_active);
+  const managersCount = data.staff.filter(s => s.role !== "executor" && s.is_active).length;
+  const freeExecutors = activeExecutors.filter(ex => !allTasks.some(t => t.assignees.some(a => a.executorId === ex.user_id)));
+  const totalAssignedHours = allTasks.reduce((sum, t) => sum + Number(t.normHours || 0), 0);
+
+  return <div className="space-y-5">
+    <PageHeader
+      title="Команда и смены"
+      description="Сотрудники объекта, распределение нарядов, доступы и настройки команды."
+    />
     {error&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}{notice&&<Callout tone="success">{notice}</Callout>}
-    {sections.length>1&&<div className="fr-workspace-sections" aria-label="Раздел команды">{sections.map(([key,title])=><Button key={key} type="button" variant="secondary" aria-pressed={area===key} disabled={busy} onClick={()=>navigateSection(key,selected)}>{title}</Button>)}</div>}
+
+    {!member && (
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-4">
+          <p className="text-xs font-medium text-muted">Команда объекта</p>
+          <p className="mt-1.5 text-2xl font-semibold tracking-tight text-ink tabular-nums">{data.staff.length}</p>
+          <p className="mt-1 text-xs text-muted">{activeExecutors.length} исполн. · {managersCount} управл.</p>
+        </div>
+        <div className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-4">
+          <p className="text-xs font-medium text-muted">Назначено нарядов</p>
+          <p className="mt-1.5 text-2xl font-semibold tracking-tight text-accent tabular-nums">{allTasks.length}</p>
+          <p className="mt-1 text-xs text-muted tabular-nums">{totalAssignedHours.toFixed(0)} ч плановой нагрузки</p>
+        </div>
+        <div className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-4">
+          <p className="text-xs font-medium text-muted">Свободны сейчас</p>
+          <p className="mt-1.5 text-2xl font-semibold tracking-tight text-ink tabular-nums">{freeExecutors.length}</p>
+          <p className="mt-1 truncate text-xs text-muted">
+            {freeExecutors.length > 0 ? freeExecutors[0].full_name : "Все исполнители загружены"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-4">
+          <p className="text-xs font-medium text-muted">Заявки на доступ</p>
+          <p className={`mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${data.applications.length > 0 ? "text-amber-200" : "text-ink"}`}>
+            {data.applications.length}
+          </p>
+          <p className="mt-1 text-xs text-muted">
+            {data.applications.length > 0 ? "Ожидают подтверждения" : "Новых заявок нет"}
+          </p>
+        </div>
+      </div>
+    )}
+
+    {sections.length>1 && !member && (
+      <div role="tablist" aria-label="Раздел команды" className="inline-flex flex-wrap gap-1.5 rounded-xl border border-[#1a2a31] bg-[#101c22] p-1">
+        {sections.map(([key,title])=>(
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={area===key}
+            disabled={busy}
+            onClick={()=>navigateSection(key)}
+            className={`rounded-lg px-3.5 py-2 text-xs font-medium transition ${
+              area===key
+                ? "border border-accent/40 bg-accent/15 text-accent"
+                : "border border-transparent text-muted hover:text-ink"
+            }`}
+          >
+            {title}
+          </button>
+        ))}
+      </div>
+    )}
+
     <div hidden={area!=="staff"} className="space-y-5">
     {member ? <>
       <Button type="button" variant="ghost" onClick={()=>navigateSection("staff")}><Icon name="back" size={15}/>Все сотрудники</Button>
       <Employee key={`${member.user_id}:${refresh}`} person={member} data={data} tasks={allTasks} isAdmin={isAdmin} managesAccess={managesAccess} mayEdit={mayEdit} today={today} busy={busy} run={run}/>
     </> : <StaffDirectory staff={data.staff} tasks={allTasks} search={search} onSearch={setSearch} onSelect={id=>navigateSection("staff",id)}
         managesAccess={managesAccess} busy={busy} run={run}/>}
-    </div><div hidden={area!=="crews"}><CrewSettings key={`crews:${refresh}`} data={data} today={today} mayEdit={mayEdit} busy={busy} run={run}/></div>
-    <div hidden={area!=="skills"} className="space-y-4"><Card className="p-5"><h2>Виды допусков</h2>{data.skills.length ? <ul>{data.skills.map(skill=><li key={skill.id} className="border-b border-line py-3">{skill.name} · {skill.validity_required ? "Требуется срок действия" : "Без обязательного срока действия"}</li>)}</ul> : <p>Виды допусков ещё не заданы.</p>}</Card>{mayEdit&&<SkillCreate busy={busy} run={run}/>}</div>
+    </div>
+
     {area==="access"&&<Enrollment data={data} today={today} busy={busy} run={run}/>}
+
+    {area==="settings"&&(
+      <div className="grid gap-5 lg:grid-cols-2">
+        <CrewSettings key={`crews:${refresh}`} data={data} today={today} mayEdit={mayEdit} busy={busy} run={run}/>
+        <div className="space-y-4">
+          <Card className="space-y-3 p-5">
+            <div>
+              <h2 className="text-lg font-semibold">Виды допусков</h2>
+              <p className="mt-0.5 text-xs text-muted">Справочник квалификаций и обязательных сроков проверки.</p>
+            </div>
+            {data.skills.length ? (
+              <ul className="divide-y divide-line/60 text-sm">
+                {data.skills.map(skill=>(
+                  <li key={skill.id} className="flex items-center justify-between gap-3 py-2.5">
+                    <span className="font-medium text-ink">{skill.name}</span>
+                    <span className="text-xs text-muted">{skill.validity_required ? "Со сроком действия" : "Бессрочный"}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted">Виды допусков ещё не заданы.</p>
+            )}
+          </Card>
+          {mayEdit&&<SkillCreate busy={busy} run={run}/>}
+        </div>
+      </div>
+    )}
   </div>;
+}
+
+function initialsOf(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return name.slice(0, 2).toUpperCase() || "С";
 }
 
 function StaffDirectory({staff, tasks, search, onSearch, onSelect, managesAccess, busy, run}: {
@@ -85,11 +187,16 @@ function StaffDirectory({staff, tasks, search, onSearch, onSelect, managesAccess
   managesAccess: boolean; busy: boolean; run: Run;
 }) {
   const [createOpen,setCreateOpen]=useState(false);
+  const [roleFilter,setRoleFilter]=useState<"all"|"executor"|"management">("all");
   const [newName,setNewName]=useState("");const [newEmail,setNewEmail]=useState("");
   const [newPassword,setNewPassword]=useState("");const [newRole,setNewRole]=useState<Role>("executor");
   const [newActive,setNewActive]=useState(true);
   const term = search.trim().toLocaleLowerCase("ru");
-  const matches = staff.filter(person=>`${person.full_name} ${person.email} ${ROLE_LABELS[person.role]}`.toLocaleLowerCase("ru").includes(term));
+  const matches = staff.filter(person => {
+    if (roleFilter === "executor" && person.role !== "executor") return false;
+    if (roleFilter === "management" && person.role === "executor") return false;
+    return `${person.full_name} ${person.email} ${ROLE_LABELS[person.role]}`.toLocaleLowerCase("ru").includes(term);
+  });
   const [offset,setOffset] = useState(0);
   const pageStart = Math.min(offset, 25*Math.max(0,Math.ceil(matches.length/25)-1));
   async function createAccount(event: React.FormEvent<HTMLFormElement>){
@@ -105,15 +212,32 @@ function StaffDirectory({staff, tasks, search, onSearch, onSelect, managesAccess
       if(created)onSelect(created);
     }
   }
-  return <section className="e3-staff-directory">
+  return <section className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <h2>Сотрудники объекта</h2>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="w-64">
+          <Input leadingIcon={<Icon name="search" size={16}/>} value={search} placeholder="Имя, почта или роль…" onChange={event=>{onSearch(event.target.value);setOffset(0);}}/>
+        </div>
+        <div className="inline-flex rounded-lg border border-[#1a2a31] bg-[#101c22] p-0.5 text-xs">
+          {([["all","Все"],["executor","Исполнители"],["management","Управление"]] as const).map(([key,label])=>(
+            <button
+              key={key}
+              type="button"
+              onClick={()=>{setRoleFilter(key);setOffset(0);}}
+              className={`rounded-md px-2.5 py-1.5 font-medium transition ${roleFilter===key?"bg-[#113834] text-[#9bf0e4]":"text-muted hover:text-ink"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
       {managesAccess&&!createOpen&&<Button size="sm" onClick={()=>setCreateOpen(true)}>+ Добавить сотрудника</Button>}
     </div>
-    {managesAccess&&createOpen&&<Card className="space-y-4 p-5">
+
+    {managesAccess&&createOpen&&<Card className="space-y-4 border-accent/30 p-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div><h3 className="font-semibold">Новый сотрудник</h3>
-          <p className="text-sm text-muted">Главный инженер создаёт учётную запись и сразу выдаёт доступ к объекту с выбранной ролью. Пароль передайте сотруднику лично.</p></div>
+          <p className="text-xs text-muted">Создайте учётную запись и сразу выдайте доступ к объекту. Пароль передайте сотруднику лично.</p></div>
         <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={()=>setCreateOpen(false)}>Закрыть</Button>
       </div>
       <form className="space-y-4" onSubmit={e=>void createAccount(e)}>
@@ -135,52 +259,129 @@ function StaffDirectory({staff, tasks, search, onSearch, onSelect, managesAccess
         </div>
       </form>
     </Card>}
-    <label className="block max-w-md space-y-1"><FieldCaption>Поиск сотрудника</FieldCaption>
-      <Input leadingIcon={<Icon name="search" size={17}/>} value={search} placeholder="Имя, почта или роль" onChange={event=>{onSearch(event.target.value);setOffset(0);}}/>
-    </label>
+
     {matches.length>0 ? <>
-      <div className="e3-staff-row e3-staff-labels" aria-hidden="true"><span>Сотрудник</span><span>Роль</span><span>Задач</span><span>Доступ</span><span/></div>
-      <ul>{matches.slice(pageStart,pageStart+25).map(person => {
-        const assignedCount = tasks.filter(t => t.assignees.some(a => a.executorId === person.user_id)).length;
-        return <li key={person.user_id}>
-        <button type="button" className="e3-staff-row" onClick={()=>onSelect(person.user_id)} aria-label={`Открыть сотрудника: ${person.full_name}`}>
-          <strong>{person.full_name}</strong><span>{ROLE_LABELS[person.role]}</span>
-          <span className="tabular-nums">{assignedCount > 0 ? `${assignedCount} наряд.` : "—"}</span>
-          <span data-tone={person.is_active?"success":"muted"}>{person.is_active?"Доступ включён":"Доступ отключён"}</span>
-          <Icon name="chevron" size={14}/>
-        </button>
-      </li>;
-      })}</ul>
+      <div className="overflow-x-auto rounded-xl border border-[#1a2a31] bg-[#101c22]">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-[#1a2a31] bg-[#142329]/55 text-[11px] font-medium text-muted">
+            <tr>
+              <th className="px-4 py-3">Сотрудник</th>
+              <th className="px-4 py-3">Роль</th>
+              <th className="px-4 py-3">Загрузка</th>
+              <th className="px-4 py-3">Доступ</th>
+              <th className="px-4 py-3 text-right"></th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#1a2a31]">
+            {matches.slice(pageStart,pageStart+25).map(person => {
+              const personTasks = tasks.filter(t => t.assignees.some(a => a.executorId === person.user_id));
+              const personHours = personTasks.reduce((s, t) => s + Number(t.normHours || 0), 0);
+              return (
+                <tr
+                  key={person.user_id}
+                  onClick={()=>onSelect(person.user_id)}
+                  className="cursor-pointer transition hover:bg-[#142329]/70"
+                >
+                  <td className="px-4 py-3.5">
+                    <div className="flex items-center gap-3">
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#113834] text-xs font-semibold text-[#9bf0e4]">
+                        {initialsOf(person.full_name)}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-medium text-ink">{person.full_name}</p>
+                        <p className="truncate text-[11px] text-muted">{person.email}</p>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-3.5 whitespace-nowrap">
+                    <span className="rounded-md bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-ink-soft">
+                      {ROLE_LABELS[person.role]}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3.5 whitespace-nowrap tabular-nums">
+                    {personTasks.length > 0 ? (
+                      <span className="text-ink">
+                        <strong>{personTasks.length}</strong> наряд.{' '}
+                        <span className="text-muted">· {personHours.toFixed(0)} ч</span>
+                      </span>
+                    ) : (
+                      <span className="text-muted">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3.5 whitespace-nowrap">
+                    <span className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium ${
+                      person.is_active ? "bg-[#103228] text-[#9bf0cf]" : "bg-white/[0.06] text-muted"
+                    }`}>
+                      <span className={`h-1.5 w-1.5 rounded-full ${person.is_active ? "bg-[#4fd1a5]" : "bg-muted"}`} aria-hidden="true"/>
+                      {person.is_active ? "Активен" : "Отключён"}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3.5 text-right text-muted">
+                    <Icon name="chevron" size={14}/>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
       {matches.length>25&&<nav className="fr-pagination" aria-label="Страницы списка сотрудников">
         <Button variant="secondary" disabled={pageStart===0} onClick={()=>setOffset(pageStart-25)}>Предыдущая</Button>
         <span>{pageStart+1}–{Math.min(pageStart+25,matches.length)} из {matches.length}</span>
         <Button variant="secondary" disabled={pageStart+25>=matches.length} onClick={()=>setOffset(pageStart+25)}>Следующая</Button>
       </nav>}
-    </> : <p className="text-muted">{term?"По этому запросу сотрудников нет.":"В объекте пока нет сотрудников."}</p>}
+    </> : <p className="rounded-xl border border-[#1a2a31] bg-[#101c22] p-6 text-center text-sm text-muted">{term || roleFilter !== "all" ? "По этому фильтру сотрудников нет." : "В объекте пока нет сотрудников."}</p>}
   </section>;
 }
 
 function Enrollment({data,today,busy,run}: {data:Workforce;today:string;busy:boolean;run:Run}) {
   const query=useApiQuery(()=>managementApi.enrollment(),[]);
   const [role,setRole]=useState<Role>("executor");
+  const [copied,setCopied]=useState(false);
   const [rejection, setRejection]=useState<Workforce["applications"][number]>();
-  return <Card className="space-y-4 p-5"><h2 className="text-lg font-semibold">Регистрация и выдача роли</h2>
-    <p className="text-sm text-muted">Сотрудник регистрируется по коду компании на странице входа. До выдачи роли у него нет доступа к объекту.</p>
-    {query.status==="success"&&query.data.code&&<p className="break-all rounded-lg border border-line p-3 text-sm">Код компании: <code>{query.data.code}</code></p>}
-    {query.status==="success"&&!query.data.code&&<Button variant="secondary" disabled={busy} onClick={()=>run(()=>managementApi.createEnrollment(),"Код компании создан")}>Создать код регистрации</Button>}
-    {query.status==="error"&&<div role="alert">{query.error}</div>}
-    <h3 className="font-semibold">Ожидают доступа: {data.applications.length}</h3>
-    {!!data.applications.length&&<label className="block space-y-1 text-sm"><FieldCaption>Роль нового сотрудника</FieldCaption><RoleSelect value={role} onChange={setRole}/></label>}
-    {data.applications.map(person=><div key={person.application_id} className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3"><p className="min-w-0 break-words">{person.full_name}<span className="block text-xs text-muted">{person.email}</span></p><div className="flex flex-wrap gap-2"><Button disabled={busy} onClick={()=>run(()=>managementApi.decideApplication(person.application_id,person.revision,role,"accepted",today),"Доступ сотруднику выдан")}>Выдать роль</Button><Button variant="ghost" disabled={busy} onClick={()=>setRejection(person)}>Отклонить заявку</Button></div></div>)}
-    <Modal open={!!rejection} title="Отклонить заявку?" onClose={()=>setRejection(undefined)}
-      footer={<><Button variant="secondary" onClick={()=>setRejection(undefined)}>Отмена</Button>
-        <Button variant="danger" disabled={busy} onClick={async()=>{
-          if (rejection&&await run(()=>managementApi.decideApplication(rejection.application_id,rejection.revision,role,"rejected",today),"Заявка отклонена")) setRejection(undefined);
-        }}>Отклонить заявку</Button></>}>
-      <p className="font-semibold">{rejection?.full_name}</p>
-      <p className="mt-2 text-muted">У сотрудника не будет доступа к этому объекту.</p>
-    </Modal>
-  </Card>;
+  const copyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch { /* ignore */ }
+  };
+  return <div className="grid gap-5 lg:grid-cols-2">
+    <Card className="space-y-4 p-5">
+      <div>
+        <h2 className="text-base font-semibold">Код компании для регистрации</h2>
+        <p className="mt-1 text-xs text-muted">Передайте код сотруднику — он введёт его на странице регистрации, после чего заявка появится справа.</p>
+      </div>
+      {query.status==="success"&&query.data.code&&(
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#1a2a31] bg-canvas-soft/60 px-4 py-3">
+          <code className="break-all font-mono text-sm font-semibold text-accent">{query.data.code}</code>
+          <Button size="sm" variant="secondary" onClick={()=>void copyCode(query.data.code!)}>
+            {copied ? "Скопировано ✓" : "Скопировать код"}
+          </Button>
+        </div>
+      )}
+      {query.status==="success"&&!query.data.code&&<Button variant="secondary" disabled={busy} onClick={()=>run(()=>managementApi.createEnrollment(),"Код компании создан")}>Создать код регистрации</Button>}
+      {query.status==="error"&&<div role="alert">{query.error}</div>}
+    </Card>
+
+    <Card className="space-y-4 p-5">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-base font-semibold">Входящие заявки на доступ</h2>
+        <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-xs tabular-nums text-muted">{data.applications.length}</span>
+      </div>
+      {!data.applications.length && <p className="text-sm text-muted">Новых заявок на доступ сейчас нет.</p>}
+      {!!data.applications.length&&<label className="block space-y-1 text-sm"><FieldCaption>Роль для одобрения</FieldCaption><RoleSelect value={role} onChange={setRole}/></label>}
+      {data.applications.map(person=><div key={person.application_id} className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3"><p className="min-w-0 break-words text-sm font-medium">{person.full_name}<span className="block text-xs font-normal text-muted">{person.email}</span></p><div className="flex flex-wrap gap-2"><Button size="sm" disabled={busy} onClick={()=>run(()=>managementApi.decideApplication(person.application_id,person.revision,role,"accepted",today),"Доступ сотруднику выдан")}>Одобрить</Button><Button size="sm" variant="ghost" disabled={busy} onClick={()=>setRejection(person)}>Отклонить</Button></div></div>)}
+      <Modal open={!!rejection} title="Отклонить заявку?" onClose={()=>setRejection(undefined)}
+        footer={<><Button variant="secondary" onClick={()=>setRejection(undefined)}>Отмена</Button>
+          <Button variant="danger" disabled={busy} onClick={async()=>{
+            if (rejection&&await run(()=>managementApi.decideApplication(rejection.application_id,rejection.revision,role,"rejected",today),"Заявка отклонена")) setRejection(undefined);
+          }}>Отклонить заявку</Button></>}>
+        <p className="font-semibold">{rejection?.full_name}</p>
+        <p className="mt-2 text-muted">У сотрудника не будет доступа к этому объекту.</p>
+      </Modal>
+    </Card>
+  </div>;
 }
 
 const TARGET_ROLES: Role[] = ["executor", "chief_engineer", "director"];

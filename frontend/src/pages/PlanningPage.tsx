@@ -107,9 +107,8 @@ export function PlanningPage() {
           <DocumentAnalysis timezone={profile?.timezone}/></>:<div className="space-y-5">
           <PageHeader title="Планирование" description={profile?.siteName}/>
           <div className="flex flex-wrap gap-2">
-            <Link to="/documents" className={buttonClassName('primary')}>Документы и загрузка</Link>
-            <Link to="/planning?mode=requirements" className={buttonClassName('secondary')}>Рассчитать по регламентам</Link>
-            <Link to="/equipment?section=works" className={buttonClassName('secondary')}>Работы объекта</Link>
+            <Link to="/documents" className={buttonClassName('primary')}>Загрузить график Excel</Link>
+            <Link to="/equipment" className={buttonClassName('secondary')}>Оборудование объекта</Link>
           </div>
           <SavedTrainingPlans hub/>
         </div>}

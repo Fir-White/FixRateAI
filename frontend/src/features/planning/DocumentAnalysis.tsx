@@ -1,4 +1,4 @@
-import {lazy,Suspense,useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
 import {request} from '@/shared/api/request';
 import {useApiQuery} from '@/shared/lib/useApiQuery';
@@ -14,7 +14,6 @@ import {AnalysisExcelEditor} from './AnalysisExcelEditor';
 import type {Calendar} from './SourceCalendar';
 
 const base='/api/v1/maintenance/document-analyses';
-const DocumentMonth=lazy(()=>import('./DocumentMonth'));
 type Page<T>={items:T[];total:number};
 type Run={analysis_id:string;book_id?:string;filename:string;version:number;state:string;revision:number;error_code?:string;batch_pending?:boolean;
   training_revision?:number;training_state?:string;created_at?:string;updated_at?:string;external_consent?:boolean;deletable?:boolean;delete_token?:string|null;
@@ -268,7 +267,7 @@ function PlanTab({calendar,id,bookId,bookVersion,onScenarioChanged,onSynced}:{
   </div>;
 }
 
-function AnalysisResult({id,timezone,onChanged,onRequestDelete}:{id:string;timezone?:string;onChanged:()=>void;onRequestDelete?:(run:Run)=>void}){
+function AnalysisResult({id,onChanged,onRequestDelete}:{id:string;onChanged:()=>void;onRequestDelete?:(run:Run)=>void}){
   const {profile}=useSession();
   const [params,setParams]=useSearchParams();
   const [opened,remember]=useState({plan:false,excel:false});
@@ -459,15 +458,11 @@ function AnalysisResult({id,timezone,onChanged,onRequestDelete}:{id:string;timez
         {run.error_code&&<p className="text-muted">Код ошибки: {run.error_code}</p>}
         {!pending(run)&&<ImportActions run={run} key={run.revision} onChanged={onChanged}/>}
       </section>
-      {timezone&&!pending(run)&&!m.undone&&<details className="rounded-xl border border-line p-3">
-        <summary className="cursor-pointer font-semibold">Дополнительно: расчёт по утверждённым регламентам</summary>
-        <div className="mt-3"><Suspense fallback={<p>Загрузка подготовки…</p>}><DocumentMonth path={`${base}/${encodeURIComponent(id)}`} timezone={timezone}/></Suspense></div>
-      </details>}
     </div>}
   </section>;
 }
 
-export default function DocumentAnalysis({timezone}:{timezone?:string;school?:boolean}){
+export default function DocumentAnalysis(_props:{timezone?:string;school?:boolean}){
   const {profile}=useSession();
   const [params,setParams]=useSearchParams();
   const selected=params.get('analysis')??'';
@@ -772,7 +767,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
       {!uploadOpen&&<Button variant="secondary" onClick={()=>setUploadOpen(true)}>+ Загрузить документы</Button>}
     </div>}
     {uploadForm}
-    {selected?<AnalysisResult key={`${selected}:${refresh}`} id={selected} timezone={timezone} onChanged={()=>setRefresh(n=>n+1)} onRequestDelete={requestDelete}/>:library}
+    {selected?<AnalysisResult key={`${selected}:${refresh}`} id={selected} onChanged={()=>setRefresh(n=>n+1)} onRequestDelete={requestDelete}/>:library}
     <Modal open={!!deleteTarget} title="Удалить документ навсегда?" tone="danger" onClose={closeDelete}
       description={deleteTarget?`Файл «${deleteTarget.filename}» (версия ${deleteTarget.version}) и все связанные с ним данные будут удалены.`:'Удаление документа и связанных данных.'}
       footer={<>

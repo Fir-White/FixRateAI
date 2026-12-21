@@ -364,8 +364,6 @@ function Board({
   const dayJobs = plan.jobs.filter(j => j.day === selected);
   const filteredDayJobs = selectedTaskRow ? dayJobs.filter(j => j.row === selectedTaskRow) : dayJobs;
   const month = new Date(`${source.month}-01T12:00:00`);
-  const nextStart=new Date(Date.UTC(month.getFullYear(),month.getMonth()+1,1)).toISOString().slice(0,10);
-  const nextEnd=new Date(Date.UTC(month.getFullYear(),month.getMonth()+2,0)).toISOString().slice(0,10);
   const dateName = month.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
   const tasks = useMemo(() => new Map(source.tasks.map(t => [t.row, t])), [source.tasks]);
   const discoveredSlots = (plan.workers?.length ? plan.workers : source.workers?.map(w => w.slot)) ??
@@ -1129,7 +1127,6 @@ function Board({
             )}
           </div>
         </div>}
-        {plan.revision>0&&nextEnd<='2200-12-31'&&<Link className="text-xs text-accent hover:underline" to={`/planning?mode=requirements&requirements_start=${nextStart}&requirements_end=${nextEnd}`}>Подготовить следующий месяц →</Link>}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1a2a31] pt-3">
           <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Разделы планирования">
             {([
