@@ -431,9 +431,10 @@ async def invoke(app,tool,args,headers):
     # Filter secret output BEFORE any projection/text slicing or persistence.
     payload=protected_result(tool.name,payload)
     if tool.name=='training_plan_read':
-        for job in payload.get("jobs",[]):
-            job.pop("title",None)
-            job.pop("kind",None)
+        for key in ("jobs","unplaced"):
+            for job in payload.get(key) or []:
+                job.pop("title",None)
+                job.pop("kind",None)
     if tool.name=='document_source_calendar':
         plan=payload.get("calendar")
         payload=dict(calendar=None if not plan else {
@@ -453,7 +454,7 @@ async def invoke(app,tool,args,headers):
         )
     if tool.name=='document_clarification_resolve':
         payload=dict(clarification_id=payload.get("clarification_id"),status=payload.get("status"),
-                     revision=payload.get("revision"),rule_id=payload.get("rule_id"))
+                     state=payload.get("state"),revision=payload.get("revision"),rule_id=payload.get("rule_id"))
     if tool.name=='document_staffing':
         current=payload.get("current") or {}
         payload=dict(month=payload.get("month"),workers=payload.get("workers"),
@@ -469,12 +470,17 @@ async def invoke(app,tool,args,headers):
                          "overloaded_days","deficit_minutes","sufficient_known")} for item in payload.get("scenarios") or []],
                      lower_bound_note=payload.get("lower_bound_note"))
     if tool.name=='document_analysis_candidates':
-        payload=dict(total=payload.get('total',0),offset=payload.get('offset',0))
+        payload=dict(total=payload.get('total',0),offset=payload.get('offset',0),
+            items=[dict(id=row.get('id'),kind=row.get('kind'),status=row.get('status'),
+                        effect=row.get('effect'),waiting=bool(row.get('awaiting_system')),
+                        foreign_site=bool(row.get('foreign_site')),registry_conflict=bool(row.get('registry_conflict')),
+                        calendar_issue=bool(row.get('calendar_issue')))
+                   for row in (payload.get('items') or []) if isinstance(row,dict)])
     if tool.name=='document_candidate_matches':
         payload=dict(state=payload.get('state','unknown'),preview_sha256=payload.get('preview_sha256'),
                      matches=[{key:item[key] for key in ('equipment_id','revision') if key in item}
                               for item in payload.get('matches',[])])
-    if tool.name in ('document_analysis_list','document_analysis_read','document_analysis_cancel','document_analysis_retry','document_analysis_undo'):
+    if tool.name in ('document_analysis_list','document_analysis_read','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_analysis_delete'):
         if tool.name=='document_analysis_list' and isinstance(payload,dict):
             payload.pop('external_available',None)
         records = payload.get('items',[]) if tool.name=='document_analysis_list' and isinstance(payload,dict) else [payload]

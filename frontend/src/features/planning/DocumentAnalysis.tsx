@@ -491,11 +491,12 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
   const mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
   useEffect(()=>{setUploadOpen(!selected);},[selected]);
-  const runs=useApiQuery(()=>request<Page<Run>&{external_available:boolean;external_release_sha256:string[]}>(`${base}?group_books=true&offset=${offset}`),
+  const runs=useApiQuery(()=>request<Page<Run>&{external_available:boolean;external_release_sha256:string[];external_release_all?:boolean}>(`${base}?group_books=true&offset=${offset}`),
     [profile?.siteId,offset,refresh,selected!==''?0:1],page=>page.items.some(pending));
   const releases=runs.data?.external_release_sha256??[];
+  const releaseAll=runs.data?.external_release_all===true;
   const checked=fingerprints?.files===files?fingerprints.values:undefined;
-  const canSend=!!runs.data?.external_available&&!!checked?.length&&checked.every(checksum=>releases.includes(checksum));
+  const canSend=!!runs.data?.external_available&&!!checked?.length&&(releaseAll||checked.every(checksum=>releases.includes(checksum)));
   const external=processing??false;
   const checking=!!profile?.trainingSite&&processing===undefined&&files.length>0&&!runs.error&&
     (!runs.data||(runs.data.external_available&&checked===undefined));
@@ -600,11 +601,29 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
     </div>
     {files.length>0&&<ul className="space-y-1">{files.map((file,i)=><li key={`${file.name}:${file.size}:${i}`} className="flex flex-wrap items-center justify-between gap-2 text-sm">
       <span className="break-words font-medium">{file.name} · {Math.ceil(file.size/1024)} КиБ</span>
+      {checked&&runs.data&&<span className="text-xs text-muted">
+        {releaseAll||releases.includes(checked[i])?'Допуск GigaChat есть':'Нет допуска GigaChat для этой версии на объекте'}
+      </span>}
       <Button size="sm" variant="ghost" disabled={busy} onClick={()=>{const next=files.filter((_,at)=>at!==i);setFiles(next);key.current='';if(!next.length)setError('');}}>Убрать</Button>
     </li>)}</ul>}
+    <details className="rounded-xl border border-line p-3 text-sm">
+      <summary className="cursor-pointer font-medium">Как обработать документ{checking?' · Проверяем допуск':external?' · GigaChat · Возможна оплата':files.length?' · Локально':''}</summary>
+      <div className="mt-3 space-y-2">
+        <label className="flex items-start gap-2"><input type="radio" name="document-processing" checked={!external} disabled={busy}
+          onChange={()=>{key.current='';setExternal(false);}}/><span>Локально, без передачи данных во внешний ИИ. Доступны уже сейчас распознанные работы и поля.</span></label>
+        <label className={`flex items-start gap-2 ${canSend?'':'opacity-60'}`}><input type="radio" name="document-processing" checked={external}
+          disabled={busy||!canSend} onChange={()=>{key.current='';setExternal(true);}}/>
+          <span>С помощью GigaChat: смысловая проверка заголовков и связей. Запросы могут быть платными; передаются только разрешённые технические ячейки.</span></label>
+        {!canSend&&<p className="text-xs text-muted">
+          {!files.length?'Выберите файлы, чтобы проверить допуск GigaChat.':
+            checked===undefined&&!runs.error?'Проверяем допуск выбранных файлов.':
+            'Для отправки в GigaChat нужен допуск каждой версии на этом объекте и настроенное подключение. Локальный анализ доступен.'}
+        </p>}
+      </div>
+    </details>
     {error&&<p role="alert" className="text-sm text-rose-200">{error}</p>}
     <div className="flex flex-wrap gap-2">
-      <Button disabled={busy||checking||!files.length||(external&&!canSend)} onClick={()=>void upload()}>{busy?'Загрузка…':files.length>1?`Загрузить документы · ${files.length}`:'Загрузить документ'}</Button>
+      <Button disabled={busy||checking||!files.length||(external&&!canSend)} onClick={()=>void upload()}>{busy?'Загрузка…':external?(files.length>1?`Загрузить в GigaChat · ${files.length}`:'Загрузить и проверить в GigaChat'):files.length>1?`Загрузить документы · ${files.length}`:'Загрузить документ'}</Button>
       {selected&&<Button variant="ghost" disabled={busy} onClick={()=>{setUploadOpen(false);setFiles([]);setError('');}}>Отмена</Button>}
     </div>
   </section>;

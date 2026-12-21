@@ -48,9 +48,28 @@ def _technical_cells(scope):
     return frozenset()
 
 
+def auto_release_enabled():
+    return os.getenv("DOCUMENT_AI_AUTO_RELEASE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def released_cells(site, checksum):
     """Operator-approved non-personal technical cells of exactly one immutable source."""
     return _technical_cells(_site_releases(site).get(checksum))
+
+
+def release_available(site, checksum):
+    return auto_release_enabled() or bool(released_cells(site, checksum))
+
+
+def technical_cells(document):
+    """All safe non-personal cells of the current workbook for automatic release mode."""
+    from .semantics import _technical_cell
+    cells = set()
+    for index, (_, sheet) in enumerate(document.sheets.items(), 1):
+        for address, cell in sheet.cells.items():
+            if cell.text and _technical_cell(sheet, address, cell):
+                cells.add(f"{index}:{address}")
+    return frozenset(cells)
 
 
 def released_checksums(site):
@@ -61,7 +80,10 @@ def released_checksums(site):
 def analysis_digest(site, checksum, role, external):
     mode = "local"
     if external:
-        mode = "external:technical:" + ",".join(sorted(released_cells(site, checksum)))
+        if auto_release_enabled():
+            mode = "external:auto"
+        else:
+            mode = "external:technical:" + ",".join(sorted(released_cells(site, checksum)))
     return sha256(f"{mode}:v1:{role}:{checksum}".encode()).hexdigest()
 
 

@@ -265,6 +265,62 @@ def test_scoped_upload_runs_gigachat_and_persists_verified_edges(registration,mo
     assert not replay.get("external_requests") and "TEST-PUMP" not in str(replay)
 
 
+def test_auto_release_allows_gigachat_without_manual_policy(registration,monkeypatch):
+    import json
+    import httpx
+    from time import time
+    from hashlib import sha256
+    from io import BytesIO
+    from openpyxl import Workbook
+    from app.integration import document_worker as worker
+    from app.document_analysis.gigachat import GigaChat
+    from tests.backend.test_document_analysis_api import BASE,MIME
+    _,engine,admin,ids=registration
+    book=Workbook()
+    sheet=book.active
+    sheet.title="private-sheet"
+    sheet.append(["TEST-PUMP","Фильтр","private-column","private@example.test","=1+1","private-other"])
+    sheet.append(["private-row"])
+    sheet.column_dimensions["C"].hidden=True
+    sheet.row_dimensions[2].hidden=True
+    output=BytesIO()
+    book.save(output)
+    data=output.getvalue()
+    monkeypatch.delenv("DOCUMENT_AI_RELEASES",raising=False)
+    monkeypatch.setenv("DOCUMENT_AI_AUTO_RELEASE","1")
+    monkeypatch.setenv("GIGACHAT_CREDENTIALS","synthetic-only")
+    monkeypatch.setenv("FIXRATE_LLM_LOCAL_ONLY","0")
+    monkeypatch.setenv("DOCUMENT_AI_PROVIDER","gigachat")
+    monkeypatch.setenv("GIGACHAT_MAX_RETRIES","0")
+    meta=admin.chief.get(BASE).json()
+    assert meta["external_available"] is True and meta["external_release_all"] is True
+    calls=[]
+    def respond(request):
+        if request.url.path.endswith("/oauth"):
+            return httpx.Response(200,json=dict(access_token="synthetic",expires_at=int(time()+3600)*1000))
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200,json={"data":[{"id":"GigaChat-2-Max"}]})
+        anchors=json.loads(json.loads(request.content)["messages"][1]["content"])
+        calls.append(anchors)
+        content=dict(entities=[dict(id="p",anchor="1:A1",quote="TEST-PUMP",kind="equipment",fields=[])],
+                     relations=[],rules=[],ambiguities=[])
+        return httpx.Response(200,json=dict(usage=dict(total_tokens=100),choices=[
+            dict(finish_reason="stop",message=dict(content=json.dumps(content)))]))
+    monkeypatch.setattr(worker,"GigaChat",lambda settings:GigaChat(settings,transport=httpx.MockTransport(respond)))
+    response=admin.chief.post(BASE,data=dict(request_id=str(uuid4()),external_consent="true"),
+                              files={"file":("source.xlsx",data,MIME)})
+    assert response.status_code==202,response.text
+    path=BASE+"/"+response.json()["items"][0]["analysis_id"]
+    assert worker.process(engine,worker.claim(engine,site_id=ids["site"],external=True))
+    manifest=admin.chief.get(path).json()["manifest"]
+    assert manifest["provider"]=="gigachat" and calls==[{"1:A1":"TEST-PUMP","1:B1":"Фильтр","1:F1":"private-other"}]
+    assert admin.chief.get(BASE+"?group_books=true").json()["external_release_all"] is True
+    with engine.connect() as conn:
+        assert conn.scalar(text("""SELECT count(*) FROM workbook_analysis_runs
+            WHERE site_id=:site AND source_sha256=:sha AND external_consent"""),
+            dict(ids,sha=sha256(data).hexdigest()))==1
+
+
 def test_scoped_header_rules_rebuild_changed_rows_and_recheck_old_release(registration,monkeypatch):
     import json
     from hashlib import sha256

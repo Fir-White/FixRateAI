@@ -95,11 +95,12 @@ it('uploads one package, opens evidence and confirms only a reviewed exact match
   wrap();
   fireEvent.change(screen.getByLabelText('Выбрать файлы Excel'),{target:{files:[
     new File(['1'],'one.xlsx'),new File(['2'],'two.xlsx')]}});
-  fireEvent.click(screen.getByRole('button',{name:/Загрузить и проверить/}));
+  fireEvent.click(screen.getByRole('button',{name:/Загрузить документы/}));
   expect(await screen.findByRole('tab',{name:'Проверка'})).toBeInTheDocument();
   fireEvent.click(screen.getByRole('tab',{name:'Проверка'}));
   expect(await screen.findByText(/Лист1!A2/)).toBeInTheDocument();
   expect(screen.getByText(/Код системы: SYS-002/)).toHaveTextContent('Лист1!B2');
+  fireEvent.click(screen.getByText('Сводка автоматического разбора'));
   expect(screen.getByText(/Строк по правилам: 1/)).toBeVisible();
   expect(screen.getByText(/Отклонено предложений: 2/)).toBeVisible();
   const body=posts[0].body as FormData;

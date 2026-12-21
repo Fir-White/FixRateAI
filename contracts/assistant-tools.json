@@ -6904,8 +6904,8 @@
           }
         }
       },
-      "before_read": null,
-      "operator": "unavailable"
+      "before_read": "workforce_read",
+      "operator": "confirmation"
     },
     {
       "name": "staff_edit",
@@ -7044,7 +7044,7 @@
         }
       },
       "before_read": "staff_read",
-      "operator": "unavailable"
+      "operator": "confirmation"
     },
     {
       "name": "staff_credentials_reset",
@@ -8851,7 +8851,7 @@
           }
         }
       },
-      "before_read": null,
+      "before_read": "training_plan_read",
       "operator": "confirmation"
     },
     {
@@ -8904,7 +8904,7 @@
     },
     {
       "name": "document_analysis_candidates",
-      "title": "Показать число кандидатов анализа и ссылку на проверку",
+      "title": "Показать кандидатов анализа: идентификаторы блоков, вид, статус и эффект без текста исходных ячеек",
       "method": "GET",
       "path": "/api/v1/maintenance/document-analyses/{analysis_id}/candidates",
       "roles": [
@@ -9042,7 +9042,7 @@
           }
         }
       },
-      "before_read": null,
+      "before_read": "document_candidate_matches",
       "operator": "confirmation"
     },
     {
@@ -9186,8 +9186,8 @@
           }
         }
       },
-      "before_read": null,
-      "operator": "unavailable"
+      "before_read": "document_clarifications",
+      "operator": "confirmation"
     },
     {
       "name": "document_staffing",
@@ -9277,7 +9277,7 @@
           }
         }
       },
-      "before_read": null,
+      "before_read": "document_analysis_read",
       "operator": "confirmation"
     },
     {
@@ -9319,7 +9319,7 @@
           }
         }
       },
-      "before_read": null,
+      "before_read": "document_analysis_read",
       "operator": "confirmation"
     },
     {
@@ -9363,7 +9363,7 @@
           }
         }
       },
-      "before_read": null,
+      "before_read": "document_analysis_read",
       "operator": "confirmation"
     },
     {

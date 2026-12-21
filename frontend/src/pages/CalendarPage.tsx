@@ -73,7 +73,12 @@ function OperationsCalendar() {
  const shift=(delta:number)=>{setSelectedId(null);if(weekPeriod){const next=shiftDay(anchor,delta*7);if(isDateKey(next))setAnchor(next);}else{const date=new Date(Date.UTC(year,month-1+delta,1));const next=date.toISOString().slice(0,10);if(isDateKey(next))setAnchor(next);}};
  const stats={overdue:items.filter(item=>item.isOverdue || ("deadlinePassed" in item && item.deadlinePassed)).length,fulfilled:items.filter(item=>item.status==="fulfilled").length,unknown:data?.preview?data.preview.diagnostics.filter(item=>item.status==="needs_input"||item.status==="manual_review").length:items.filter(item=>item.requiresInput).length};
  const pageTitle=workspaceView==="workload"?"Ресурсы":workspaceView==="matrix"?"Матрица работ":"Календарь ППР";
- return <div className="space-y-6 fr-calendar-page"><PageHeader title={pageTitle}/>
+ const previewAction=!DEMO_MODE&&canOperate(profile?.role)&&workspaceView==="calendar"?
+   <Button variant="secondary" disabled={pending||year>2100}
+     onClick={()=>{setMode("preview");setCalculation(v=>v+1);setSelectedId(null);}}>
+     {mode==="preview"?"Пересчитать график":"Рассчитать по регламентам"}
+   </Button>:undefined;
+ return <div className="space-y-6 fr-calendar-page"><PageHeader title={pageTitle} actions={previewAction}/>
  {mode==="preview"&&<Callout tone="warning"><strong>Предварительный расчёт · не сохранён</strong><p>Результаты ниже относятся к расчёту. График не сохранён, сотрудники не назначены.</p><Button variant="secondary" onClick={()=>setMode("saved")}>Сохранённый график</Button></Callout>}
  {data?.preview&&canOperate(profile?.role)&&!DEMO_MODE&&<PlanningRunPanel key={`${scope}:${data.preview.generationToken}`} preview={data.preview} onRecalculate={()=>setCalculation(v=>v+1)}/>}
   <div className="fr-calendar-toolbar"><div className="fr-calendar-period"><IconButton label={weekPeriod?"Предыдущая неделя":"Предыдущий месяц"} onClick={()=>shift(-1)} disabled={year<=2000&&month===1}><Icon name="back" size={16}/></IconButton><h2>{weekPeriod?`${dateLabel(weekFor(anchor)[0],{day:"numeric",month:"short"})} — ${dateLabel(weekFor(anchor)[6],{day:"numeric",month:"short"})}`:formatMonth(year,month)}</h2><IconButton label={weekPeriod?"Следующая неделя":"Следующий месяц"} onClick={()=>shift(1)} disabled={year>=(mode==="preview"?2100:2200)&&month===12}><Icon name="back" size={16} className="rotate-180"/></IconButton></div>

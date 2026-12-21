@@ -489,7 +489,8 @@ async def confirm(app,session,principal,row,headers,secret_values=None):
             value['operation_id']=before['operation_id']
         if tool.name=='workbook_operation_apply':
             value=_workbook_operation_result(value,before)
-        status='uncertain' if tool.name in ('document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_candidate_confirm','training_plan_change',
+        status='uncertain' if tool.name in ('document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_candidate_confirm','document_clarification_resolve','training_plan_change',
+             'staff_create','staff_account_edit','staff_credentials_reset','application_decide',
              'catalog_decision','instruction_generate','workbook_instruction_apply',
             'workbook_operation_apply','task_instruction_change_confirm','started_instruction_propose',
              'started_instruction_confirm','workbook_delete','workbook_row_links_save','workbook_norm_decide','portfolio_monthly_assembly',
@@ -608,9 +609,13 @@ def reconcile_document_action(v,row,request):
     if name=="training_plan_change":
         from app.integration.training_plans import TrainingCommand,receipt
         cmd=TrainingCommand.model_validate(command)
-        intent=dict(analysis_id=str(row["arguments"]["path"]["analysis_id"]),**cmd.model_dump(mode="json"))
-        if not cmd.roster_key:
-            intent.pop("roster_key")
+        intent=dict(analysis_id=str(row["arguments"]["path"]["analysis_id"]),
+                    **cmd.model_dump(mode="json",exclude_none=True))
+        for required_key in ("action","expected_revision","request_id","job_id","day","time"):
+            if required_key not in intent:
+                intent[required_key]=getattr(cmd,required_key)
+                if isinstance(intent[required_key],UUID):
+                    intent[required_key]=str(intent[required_key])
         saved=v.session.scalar(text("""SELECT snapshot FROM training_plan_versions t
             JOIN workbook_analysis_runs r USING(site_id,analysis_id)
             WHERE site_id=:site AND actor_id=:actor AND request_id=:key AND intent=CAST(:intent AS jsonb)
@@ -621,6 +626,55 @@ def reconcile_document_action(v,row,request):
         value=receipt(saved)
         return _complete_reconciliation(v,row,dict(data=value,verification=_outcome(
             "confirmed","training_plan_readback",None,value,value,[True])))
+    if name=="document_clarification_resolve":
+        from app.integration.document_clarifications import ClarificationCommand
+        cmd=ClarificationCommand.model_validate(command)
+        path=row['arguments']['path']
+        identity=uuid5(principal.site_id,f"document-clarification:{principal.user_id}:{cmd.request_id}")
+        saved=v.session.scalar(text("""SELECT after_snapshot FROM audit_events WHERE site_id=:site
+            AND actor_user_id=:actor AND entity_type='document_clarifications' AND entity_id=:receipt
+            AND action='clarify'"""),dict(site=principal.site_id,actor=principal.user_id,receipt=identity))
+        intent=dict(analysis_id=str(UUID(path['analysis_id'])),clarification_id=path['clarification_id'],
+                    **cmd.model_dump(mode='json'))
+        if not saved or saved.get('intent')!=intent:
+            return public_action(row)
+        receipt=saved['response']
+        if cmd.action=='reset':
+            matched=bool(v.session.scalar(text("""SELECT 1 FROM document_clarification_events
+                WHERE site_id=:site AND analysis_id=:id AND clarification_id=:clar
+                  AND action='reset' AND revision=:rev LIMIT 1"""),
+                dict(site=principal.site_id,id=UUID(path['analysis_id']),clar=path['clarification_id'],
+                     rev=receipt.get('revision'))))
+        else:
+            matched=bool(v.session.scalar(text("""SELECT 1 FROM document_clarifications
+                WHERE site_id=:site AND analysis_id=:id AND clarification_id=:clar
+                  AND scope_key=:scope AND status=:status AND revision=:rev LIMIT 1"""),
+                dict(site=principal.site_id,id=UUID(path['analysis_id']),clar=path['clarification_id'],
+                     scope=receipt.get('scope_key'),status=receipt.get('status'),rev=receipt.get('revision'))))
+        if not matched:
+            return public_action(row)
+        verification=_outcome('confirmed','document_clarification_receipt',None,receipt,
+                              {'revision':receipt.get('revision')},[True])
+        return _complete_reconciliation(v,row,dict(data=receipt,verification=verification))
+    if name=="document_analysis_delete":
+        path,body=row['arguments']['path'],row['arguments']['body']
+        identity=uuid5(principal.site_id,f"document-permanent-delete:{principal.user_id}:{UUID(body['request_id'])}")
+        saved=v.session.scalar(text("""SELECT after_snapshot FROM audit_events WHERE site_id=:site
+            AND actor_user_id=:actor AND entity_type='workbook_analysis_runs' AND entity_id=:receipt
+            AND action='permanent_delete'"""),dict(site=principal.site_id,actor=principal.user_id,receipt=identity))
+        intent=dict(analysis_id=str(UUID(path['analysis_id'])),expected_revision=body['expected_revision'],
+                    acknowledge_permanent=True,delete_token=body.get('delete_token'))
+        if not saved or saved.get('intent')!=intent:
+            return public_action(row)
+        receipt=saved['response']
+        exists=v.session.scalar(text("""SELECT 1 FROM workbook_analysis_runs
+            WHERE site_id=:site AND analysis_id=:id LIMIT 1"""),
+            dict(site=principal.site_id,id=UUID(path['analysis_id'])))
+        if exists:
+            return public_action(row)
+        verification=_outcome('confirmed','document_removed',None,receipt,
+                              {'deleted':True,'analysis_id':receipt.get('analysis_id')},[True])
+        return _complete_reconciliation(v,row,dict(data=receipt,verification=verification))
     action={'document_analysis_create':'register_batch','document_analysis_existing':'register_existing',
             'document_analysis_cancel':'cancel','document_analysis_retry':'retry','document_analysis_undo':'undo'}[name]
     prefix={'register_batch':'document-analysis','register_existing':'document-existing',
@@ -640,6 +694,8 @@ def reconcile_document_action(v,row,request):
         intent=dict(analysis_id=str(UUID(row['arguments']['path']['analysis_id'])),expected_revision=command['expected_revision'])
         if action=='retry' and command.get('external_consent'):
             intent['external_consent']=True
+        if action=='retry' and command.get('accept_duplicate_charge'):
+            intent['accept_duplicate_charge']=True
         matching=bool(saved and saved.get('intent')==intent)
     if not matching:
         return public_action(row)
@@ -660,6 +716,160 @@ def reconcile_document_action(v,row,request):
     value=dict(items=receipt) if action=='register_batch' else receipt
     verification=_outcome('confirmed','document_receipt_readback',None,value,{'count':len(entries)},checks)
     return _complete_reconciliation(v,row,dict(data=value,verification=verification))
+
+
+def reconcile_management_action(v,row,request):
+    from app.security.sessions import SITE_ACCESS_MANAGERS,authenticate
+    from app.integration.management import _edit
+    from .action_outcomes import _outcome
+
+    principal=v.principal
+    name=row['tool_name']
+    arguments=row['arguments']
+    path=arguments.get('path',{})
+    body=arguments.get('body',{})
+    workers=set()
+    if name in ('staff_account_edit','staff_credentials_reset'):
+        workers.add(UUID(path['user_id']))
+    elif name=='application_decide':
+        applicant=v.session.scalar(text("""SELECT user_id FROM employment_applications
+            WHERE site_id=:site AND application_id=:id"""),
+            dict(site=principal.site_id,id=UUID(path['application_id'])))
+        if applicant is not None:
+            workers.add(applicant)
+    with _edit(v,workers=workers,roles=SITE_ACCESS_MANAGERS,permission='site_access',_owns_transaction=False):
+        current=authenticate(request,v.session,lock=True)
+    if (current.user_id,current.site_id,current.role)!=(principal.user_id,principal.site_id,principal.role):
+        raise HTTPException(403,'Контекст доступа изменился')
+    if not v.session.scalar(text("SELECT is_active FROM sites WHERE site_id=:site FOR SHARE"),
+                            dict(site=principal.site_id)):
+        raise HTTPException(403,'Объект недоступен')
+    common=dict(site=principal.site_id,actor=principal.user_id,actor_role=principal.role)
+
+    def finish(receipt,value,reason,checks):
+        if not all(checks):
+            return public_action(row)
+        verification=_outcome('confirmed',reason,None,receipt,value,checks)
+        return _complete_reconciliation(v,row,dict(data=receipt,verification=verification))
+
+    if name=='staff_create':
+        email=str(body.get('email','')).lower()
+        active=bool(body.get('is_active',True))
+        saved=v.session.execute(text("""SELECT entity_id,after_snapshot FROM audit_events
+            WHERE site_id=:site AND actor_type='user' AND actor_user_id=:actor
+              AND entity_type='site_memberships' AND action='create'
+              AND after_snapshot->>'actor_role'=:actor_role
+              AND after_snapshot->>'email'=:email AND after_snapshot->>'full_name'=:full_name
+              AND after_snapshot->>'role'=:role AND (after_snapshot->>'is_active')::boolean=:active
+            ORDER BY occurred_at DESC,audit_event_id DESC LIMIT 1"""),
+            dict(common,email=email,full_name=body.get('full_name'),role=body.get('role'),active=active)
+            ).mappings().first()
+        if not saved:
+            return public_action(row)
+        identity=saved['entity_id']
+        revision=(saved['after_snapshot'] or {}).get('revision')
+        member=v.session.execute(text("""SELECT m.role,m.is_active AS membership_is_active,
+              m.revision AS membership_revision,m.employed_from,m.employed_until,
+              u.full_name,u.email,u.is_active AS account_is_active
+            FROM site_memberships m JOIN users u USING(user_id)
+            WHERE m.site_id=:site AND m.user_id=:id FOR SHARE OF m,u"""),
+            dict(site=principal.site_id,id=identity)).mappings().first()
+        date_text=lambda value: None if value is None else str(value)
+        receipt=dict(user_id=str(identity),revision=revision)
+        checks=[member is not None,
+            bool(member and member['role']==body.get('role')),
+            bool(member and member['full_name']==body.get('full_name')),
+            bool(member and member['email']==email),
+            bool(member and member['membership_is_active']==active),
+            bool(member and member['account_is_active']==active),
+            bool(member and member['membership_revision']==revision),
+            bool(member and date_text(member['employed_from'])==body.get('employed_from')),
+            bool(member and date_text(member['employed_until'])==body.get('employed_until'))]
+        return finish(receipt,{'user_id':str(identity)},'staff_create_reconciled',checks)
+    if name=='staff_account_edit':
+        identity=UUID(path['user_id'])
+        email=str(body.get('email','')).lower()
+        active=bool(body.get('is_active'))
+        expected=body.get('expected_revision')
+        saved=v.session.execute(text("""SELECT after_snapshot FROM audit_events
+            WHERE site_id=:site AND actor_type='user' AND actor_user_id=:actor
+              AND entity_type='users' AND action='account_update' AND entity_id=:id
+              AND after_snapshot->>'actor_role'=:actor_role
+              AND after_snapshot->>'full_name'=:full_name AND after_snapshot->>'email'=:email
+              AND (after_snapshot->>'is_active')::boolean=:active
+              AND (after_snapshot->>'revision')::int=:revision
+            ORDER BY occurred_at DESC,audit_event_id DESC LIMIT 1"""),
+            dict(common,id=identity,full_name=body.get('full_name'),email=email,active=active,
+                 revision=int(expected)+1)).mappings().first()
+        if not saved:
+            return public_action(row)
+        receipt={key:saved['after_snapshot'].get(key) for key in ('revision','full_name','email','is_active')}
+        account=v.session.execute(text("""SELECT u.full_name,u.email,u.is_active,u.revision
+            FROM users u JOIN site_memberships m ON m.user_id=u.user_id AND m.site_id=:site
+            WHERE u.user_id=:id FOR SHARE OF u,m"""),
+            dict(site=principal.site_id,id=identity)).mappings().first()
+        checks=[account is not None,
+            bool(account and account['revision']==receipt['revision']==int(expected)+1),
+            bool(account and account['full_name']==receipt['full_name']==body.get('full_name')),
+            bool(account and account['email']==receipt['email']==email),
+            bool(account and account['is_active']==receipt['is_active']==active)]
+        return finish(receipt,{'user_id':str(identity)},'staff_account_reconciled',checks)
+    if name=='staff_credentials_reset':
+        identity=UUID(path['user_id'])
+        expected=body.get('expected_revision')
+        saved=v.session.execute(text("""SELECT after_snapshot FROM audit_events
+            WHERE site_id=:site AND actor_type='user' AND actor_user_id=:actor
+              AND entity_type='users' AND action='credentials_reset' AND entity_id=:id
+              AND after_snapshot->>'actor_role'=:actor_role
+              AND (after_snapshot->>'revision')::int=:revision
+            ORDER BY occurred_at DESC,audit_event_id DESC LIMIT 1"""),
+            dict(common,id=identity,revision=int(expected)+1)).mappings().first()
+        if not saved:
+            return public_action(row)
+        revision=saved['after_snapshot'].get('revision')
+        account=v.session.execute(text("""SELECT u.revision FROM users u
+            JOIN site_memberships m ON m.user_id=u.user_id AND m.site_id=:site
+            WHERE u.user_id=:id FOR SHARE OF u,m"""),
+            dict(site=principal.site_id,id=identity)).mappings().first()
+        receipt=dict(revision=revision)
+        checks=[account is not None,
+            bool(account and account['revision']==revision==int(expected)+1)]
+        return finish(receipt,{'user_id':str(identity),'revision':revision},
+                      'staff_credentials_reconciled',checks)
+    if name=='application_decide':
+        identity=UUID(path['application_id'])
+        expected=body.get('expected_revision')
+        decision=body.get('decision')
+        saved=v.session.execute(text("""SELECT after_snapshot FROM audit_events
+            WHERE site_id=:site AND actor_type='user' AND actor_user_id=:actor
+              AND entity_type='employment_applications' AND action='decide' AND entity_id=:id
+              AND after_snapshot->>'actor_role'=:actor_role
+              AND after_snapshot->>'status'=:status
+            ORDER BY occurred_at DESC,audit_event_id DESC LIMIT 1"""),
+            dict(common,id=identity,status=decision)).mappings().first()
+        if not saved:
+            return public_action(row)
+        expected_role=body.get('role') if decision=='accepted' else None
+        application=v.session.execute(text("""SELECT user_id,status,revision FROM employment_applications
+            WHERE site_id=:site AND application_id=:id FOR SHARE"""),
+            dict(site=principal.site_id,id=identity)).mappings().first()
+        member=v.session.execute(text("""SELECT role,is_active FROM site_memberships
+            WHERE site_id=:site AND user_id=:user FOR SHARE"""),
+            dict(site=principal.site_id,user=application['user_id'] if application else None)
+            ).mappings().first() if application else None
+        checks=[application is not None,
+            bool(application and application['status']==decision),
+            bool(application and application['revision']==int(expected)+1),
+            (saved['after_snapshot'] or {}).get('role')==expected_role]
+        if decision=='accepted':
+            checks.extend([member is not None,
+                bool(member and member['role']==expected_role),
+                bool(member and member['is_active']==bool(body.get('is_active',True)))])
+        else:
+            checks.append(member is None)
+        receipt=dict(status=decision)
+        return finish(receipt,{'status':decision},'application_decision_reconciled',checks)
+    return public_action(row)
 
 
 def reconcile_workbook_operation(v,row,request):

@@ -30,7 +30,7 @@ describe("reports", () => {
     vi.spyOn(maintenanceApi, "listTasks").mockResolvedValue(tasks);
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     expect(await screen.findByText("1.1 · Проверка")).toBeInTheDocument();
-    expect(screen.getByText("Количество доступных заданий, включая завершённые и отменённые.")).toBeInTheDocument();
+    expect(screen.getByText(/В графиках учтены наряды с указанной нормой времени \(без нормы: 2\)\./)).toBeInTheDocument();
     expect(screen.getByRole("button", {name:"Выгрузить задания CSV"})).toBeEnabled();
   });
 });

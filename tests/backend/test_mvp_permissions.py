@@ -55,6 +55,14 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "preview_started_instruction_change", "propose_started_instruction_change",
             "preview_workbook_replacement", "find_workbook_row_links", "preview_workbook_row_links",
             "propose_workbook_row_links", "inspect_workbook_norm", "propose_workbook_norm_decision",
+            "find_document_analyses", "read_document_analysis", "read_document_source_calendar",
+            "read_document_clarifications", "propose_document_clarification", "read_document_staffing",
+            "read_document_candidates", "read_document_candidate_matches", "propose_document_candidate_confirm",
+            "read_training_plan", "propose_training_plan_change", "download_training_plan",
+            "propose_document_analysis", "propose_document_delete",
+            "propose_staff_create", "propose_staff_edit", "propose_staff_account_edit",
+            "propose_staff_credentials_reset", "propose_staff_application",
+            "read_enrollment", "propose_enrollment_create",
         }
         assert chief_api - engineer_api == {
             "ai_model_settings","ai_model_select",
