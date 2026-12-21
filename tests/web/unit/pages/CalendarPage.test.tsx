@@ -46,7 +46,6 @@ describe("calendar generator integration", () => {
     const user = userEvent.setup();
     mount();
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-    await user.click(screen.getByText("Дополнительно",{selector:"summary"}));
     await user.click(screen.getByRole("button", {name: "Рассчитать по регламентам"}));
     expect(await screen.findByRole("heading", {name: "Результат по оборудованию и операциям"})).toBeInTheDocument();
     expect(mocks.preview).toHaveBeenCalledTimes(1);
@@ -69,7 +68,6 @@ describe("calendar generator integration", () => {
     const user = userEvent.setup();
     mount();
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-    await user.click(screen.getByText("Дополнительно",{selector:"summary"}));
     await user.click(screen.getByRole("button", {name: "Рассчитать по регламентам"}));
     await screen.findByRole("heading", {name: "Результат по оборудованию и операциям"});
     const [year, month] = mocks.preview.mock.calls[0] as [number, number];
@@ -90,10 +88,8 @@ describe("calendar generator integration", () => {
     const user = userEvent.setup();
     mount();
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-    await user.click(screen.getByText("Дополнительно",{selector:"summary"}));
     await user.click(screen.getByRole("button", {name: "Рассчитать по регламентам"}));
     await screen.findByText("База данных недоступна");
-    await user.click(screen.getByText("Дополнительно",{selector:"summary"}));
     await user.click(screen.getByRole("button", {name: "Пересчитать график"}));
     await screen.findByRole("heading", {name: "Результат по оборудованию и операциям"});
   });

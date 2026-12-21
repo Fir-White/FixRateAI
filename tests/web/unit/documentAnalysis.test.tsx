@@ -100,6 +100,7 @@ it('uploads one package, opens evidence and confirms only a reviewed exact match
   fireEvent.click(screen.getByRole('tab',{name:'Проверка'}));
   expect(await screen.findByText(/Лист1!A2/)).toBeInTheDocument();
   expect(screen.getByText(/Код системы: SYS-002/)).toHaveTextContent('Лист1!B2');
+  fireEvent.click(screen.getByText('Сводка автоматического разбора'));
   expect(screen.getByText(/Строк по правилам: 1/)).toBeVisible();
   expect(screen.getByText(/Отклонено предложений: 2/)).toBeVisible();
   const body=posts[0].body as FormData;
