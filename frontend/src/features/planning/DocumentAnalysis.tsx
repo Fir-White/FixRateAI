@@ -13,7 +13,6 @@ import {ClarificationsPanel,RowClarification} from './ClarificationsPanel';
 const DocumentImportReview=lazy(()=>import('./DocumentImportReview').then(m=>({default:m.DocumentImportReview})));
 import {AnalysisExcelEditor} from './AnalysisExcelEditor';
 import type {Calendar} from './SourceCalendar';
-import {OperationReview,PendingWindows} from './OperationReview';
 
 const base='/api/v1/maintenance/document-analyses';
 const DocumentMonth=lazy(()=>import('./DocumentMonth'));
@@ -325,7 +324,7 @@ const categoryNames:Record<string,string>={round:'Обход',inspection:'Осм
 const assignmentNames:Record<string,string>={blocked:'Назначение недоступно',needs_plan:'Нужен расчёт плана',
   needs_release:'Назначение после выпуска',needs_roster:'Нужна смена',available:'Можно назначить исполнителя',assigned:'Исполнитель назначен'};
 
-function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysisPath,onClarified,onPreparePlan,prepareBusy,prepareError}:{calendar:Calendar|null;source?:Run;meaning?:Run['manifest']['engineering'];notice?:string;onSwitchTab:(tab:string)=>void;onOpenRow:(row:number,sheet?:string,column?:string)=>void;analysisPath:string;onClarified:()=>void;onPreparePlan:()=>void;prepareBusy:boolean;prepareError:string}){
+function WorksTab({calendar,meaning,notice,onSwitchTab,onOpenRow,analysisPath,onClarified,onPreparePlan,prepareBusy,prepareError}:{calendar:Calendar|null;source?:Run;meaning?:Run['manifest']['engineering'];notice?:string;onSwitchTab:(tab:string)=>void;onOpenRow:(row:number,sheet?:string,column?:string)=>void;analysisPath:string;onClarified:()=>void;onPreparePlan:()=>void;prepareBusy:boolean;prepareError:string}){
   const [showAllTasks,setShowAllTasks]=useState(false);
   const [showAllExcluded,setShowAllExcluded]=useState(false);
   if(!calendar)return <div className="space-y-3 rounded-xl border border-line p-4">
@@ -387,7 +386,6 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysis
       </p>}
     </section>
 
-    {calendar.fields&&<OperationReview plan={calendar} source={source?.book_id?{book_id:source.book_id,version:source.version}:undefined} open={onOpenRow} path={analysisPath} onClarified={onClarified}/>}
     {tasks.length>0&&<section className="space-y-2">
       <h3 className="font-semibold">Готово к планированию · {tasks.length}</h3>
       <div className="divide-y divide-line rounded-2xl border border-line">
@@ -448,13 +446,16 @@ function WorksTab({calendar,source,meaning,notice,onSwitchTab,onOpenRow,analysis
   </div>;
 }
 
-function PlanTab({calendar,id,onScenarioChanged}:{calendar:Calendar|null;id:string;onScenarioChanged:()=>void}){
+function PlanTab({calendar,id,bookId,bookVersion,onScenarioChanged,onSynced}:{
+  calendar:Calendar|null;id:string;bookId?:string|null;bookVersion?:number;
+  onScenarioChanged:()=>void;
+  onSynced?:(nextAnalysisId:string,newVersion:number,sheet:string,openPlan?:boolean)=>void;
+}){
   const usable=!!calendar&&!!calendar.source&&!!calendar.days?.length&&(calendar.tasks?.length??0)>0;
   const hasSourceMarks=!!calendar?.excluded?.some(o=>o.marks?.length&&o.windows?.length&&!o.minutes);
   const analysisPath=`${base}/${encodeURIComponent(id)}`;
   if(!usable)return <div className="space-y-3">
     <div className="space-y-3 rounded-xl border border-line p-4">
-      {calendar&&<PendingWindows plan={calendar}/>}
       <h3 className="font-semibold">{hasSourceMarks?'Исходный календарь отметок':'График по документу'}</h3>
       {hasSourceMarks?<p className="text-sm text-muted" role="status">
         Отметки книги сохранены и показаны выше. Для расчёта по сменам не хватает длительности или других обязательных данных;
@@ -466,8 +467,7 @@ function PlanTab({calendar,id,onScenarioChanged}:{calendar:Calendar|null;id:stri
     </div>
   </div>;
   return <div className="space-y-4">
-    <PendingWindows plan={calendar}/>
-    <TrainingBoard source={calendar} works={<WorkList plan={calendar}/>} path={analysisPath+"/training-plan"} onScenarioChanged={onScenarioChanged}/>
+    <TrainingBoard source={calendar} works={<WorkList plan={calendar}/>} path={analysisPath+"/training-plan"} bookId={bookId} bookVersion={bookVersion} onScenarioChanged={onScenarioChanged} onSynced={onSynced}/>
   </div>;
 }
 
@@ -648,10 +648,19 @@ function AnalysisResult({id,timezone,onChanged,onRequestDelete}:{id:string;timez
 
     {(activeTab==='plan'||opened.plan)&&<div hidden={activeTab!=='plan'} inert={activeTab!=='plan'}>{pending(run)&&!result
       ? <p role="status">Читаем график…</p>
-      : <PlanTab calendar={result?.calendar??null} id={id} onScenarioChanged={onChanged}/>}</div>}
+      : <PlanTab calendar={result?.calendar??null} id={id} bookId={run.book_id} bookVersion={run.version} onScenarioChanged={onChanged}
+          onSynced={(nextAnalysisId,_newVersion,_sheet,openPlan)=>{
+            setParams(prev=>{
+              const p=new URLSearchParams(prev);
+              p.set('mode','documents');p.set('analysis',nextAnalysisId);
+              if(openPlan){p.set('tab','plan');clearExcelParams(p);}
+              p.delete('trainingVersion');
+              return p;
+            });
+            onChanged();
+          }}/>}</div>}
 
     {activeTab==='review'&&<div className="space-y-3">
-      <Callout>Здесь собраны нерешённые вопросы. Исходные ячейки графика доступны в фильтре «Все распознанные значения».</Callout>
       {calendarQuery.data?.calendar?.review?.filter(note=>note.includes('требует подтверждения')||note.includes('интервалы отличаются')).map(note=>
         <p key={note} className="text-sm text-amber-200">{note}</p>)}
       {calendarQuery.data?.calendar&&<ClarificationsPanel calendar={calendarQuery.data.calendar} path={`${base}/${encodeURIComponent(id)}`} onResolved={onClarified} onOpenPlan={()=>switchTab('plan')}/>}
@@ -826,29 +835,11 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
     </div>
     {files.length>0&&<ul className="space-y-1">{files.map((file,i)=><li key={`${file.name}:${file.size}:${i}`} className="flex flex-wrap items-center justify-between gap-2 text-sm">
       <span className="break-words font-medium">{file.name} · {Math.ceil(file.size/1024)} КиБ</span>
-      {checked&&runs.data&&<span className="text-xs text-muted">
-        {releases.includes(checked[i])?'Допуск GigaChat есть':'Нет допуска GigaChat для этой версии на объекте'}
-      </span>}
       <Button size="sm" variant="ghost" disabled={busy} onClick={()=>{const next=files.filter((_,at)=>at!==i);setFiles(next);key.current='';if(!next.length)setError('');}}>Убрать</Button>
     </li>)}</ul>}
-    <details className="rounded-xl border border-line p-3 text-sm">
-      <summary className="cursor-pointer font-medium">Как обработать документ{checking?' · Проверяем допуск':external?' · GigaChat · Возможна оплата':files.length?' · Локально':''}</summary>
-      <div className="mt-3 space-y-2">
-        <label className="flex items-start gap-2"><input type="radio" name="document-processing" checked={!external} disabled={busy}
-          onChange={()=>{key.current='';setExternal(false);}}/><span>Локально, без передачи данных во внешний ИИ. Доступны уже сейчас распознанные работы и поля.</span></label>
-        <label className={`flex items-start gap-2 ${canSend?'':'opacity-60'}`}><input type="radio" name="document-processing" checked={external}
-          disabled={busy||!canSend} onChange={()=>{key.current='';setExternal(true);}}/>
-          <span>С помощью GigaChat: смысловая проверка заголовков и связей. Запросы могут быть платными; передаются только разрешённые технические ячейки.</span></label>
-        {!canSend&&<p className="text-xs text-muted">
-          {!files.length?'Выберите файлы, чтобы проверить допуск GigaChat.':
-            checked===undefined&&!runs.error?'Проверяем допуск выбранных файлов.':
-            'Для отправки в GigaChat нужен допуск каждой версии на этом объекте и настроенное подключение. Локальный анализ доступен.'}
-        </p>}
-      </div>
-    </details>
     {error&&<p role="alert" className="text-sm text-rose-200">{error}</p>}
     <div className="flex flex-wrap gap-2">
-      <Button disabled={busy||checking||!files.length||(external&&!canSend)} onClick={()=>void upload()}>{busy?'Загрузка…':external?'Загрузить и проверить в GigaChat':files.length>1?`Загрузить и проверить · ${files.length}`:'Загрузить и проверить'}</Button>
+      <Button disabled={busy||checking||!files.length||(external&&!canSend)} onClick={()=>void upload()}>{busy?'Загрузка…':files.length>1?`Загрузить документы · ${files.length}`:'Загрузить документ'}</Button>
       {selected&&<Button variant="ghost" disabled={busy} onClick={()=>{setUploadOpen(false);setFiles([]);setError('');}}>Отмена</Button>}
     </div>
   </section>;
