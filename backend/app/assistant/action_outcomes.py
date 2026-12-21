@@ -18,8 +18,8 @@ from sqlalchemy import text
 
 EQUIPMENT = {'equipment_create', 'equipment_edit'}
 TASKS = {'task_assign', 'task_cancel', 'task_start', 'report_save', 'report_submit', 'report_review', 'report_attach_and_submit'}
-SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'component_edit', 'component_install', 'component_replace', 'procurement_line_save', 'procurement_reminder_save', 'component_reminder_save', 'catalog_decision', 'instruction_generate',
-                                 'document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_analysis_delete','document_candidate_confirm','training_plan_change',
+SUPPORTED = EQUIPMENT | TASKS | {'staff_edit', 'staff_create', 'staff_account_edit', 'staff_credentials_reset', 'application_decide', 'component_edit', 'component_install', 'component_replace', 'procurement_line_save', 'procurement_reminder_save', 'component_reminder_save', 'catalog_decision', 'instruction_generate',
+                                 'document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_analysis_delete','document_candidate_confirm','document_clarification_resolve','training_plan_change',
                                  'workbook_instruction_apply', 'workbook_operation_apply', 'task_instruction_change_confirm',
                                   'started_instruction_propose', 'started_instruction_confirm', 'workbook_delete',
                                     'workbook_row_links_save','workbook_norm_decide','portfolio_monthly_assembly',
@@ -775,6 +775,128 @@ async def verify_action(app, tool, arguments, receipt, headers, before=None):
                 return _outcome('confirmed','document_removed',before,receipt,
                                 {'analysis_id':identity,'deleted':True},checks+[True])
             return _outcome('unverified','document_still_readable',before,receipt,after,checks+[False])
+        if tool.name=='document_clarification_resolve':
+            value=_unwrap(receipt) or {}
+            path=arguments.get('path',{})
+            identity=path.get('clarification_id')
+            body=arguments.get('body',{})
+            analysis=_uuid(path.get('analysis_id'))
+            revision=value.get('revision')
+            action=body.get('action')
+            checks=[bool(identity),analysis is not None,value.get('clarification_id')==identity,
+                    isinstance(revision,int) and not isinstance(revision,bool) and revision>=0]
+            if not all(checks):
+                return _outcome('unverified','document_clarification_receipt_missing',before,receipt,value,checks)
+            from .tools import EXPECTED_PRINCIPAL
+            principal=EXPECTED_PRINCIPAL.get()
+            factory=getattr(getattr(app,'state',None),'factory',None)
+            if not isinstance(principal,tuple) or len(principal)!=3 or factory is None:
+                return _outcome('unverified','document_clarification_readback_unavailable',before,receipt,value,checks+[False])
+            site=principal[1]
+            with factory() as session:
+                if action in ('confirm','defer'):
+                    expected='confirmed' if action=='confirm' else 'deferred'
+                    event=session.execute(text("""SELECT scope_key,revision,action FROM document_clarification_events
+                        WHERE site_id=:site AND analysis_id=:analysis AND clarification_id=:clarification
+                          AND revision=:revision AND action=:action LIMIT 1"""),
+                        dict(site=site,analysis=analysis,clarification=identity,revision=revision,action=action)
+                        ).mappings().first()
+                    stored=None
+                    if event and event['scope_key']:
+                        stored=session.scalar(text("""SELECT 1 FROM document_clarifications
+                            WHERE site_id=:site AND analysis_id=:analysis AND clarification_id=:clarification
+                              AND scope_key=:scope AND revision=:revision AND status=:status LIMIT 1"""),
+                            dict(site=site,analysis=analysis,clarification=identity,
+                                 scope=event['scope_key'],revision=revision,status=expected))
+                    checks.extend((value.get('status')==expected,event is not None,
+                        bool(event and event['scope_key']),
+                        bool(event and event['action']==action),
+                        bool(event and event['revision']==revision),
+                        stored is not None))
+                else:
+                    event=session.execute(text("""SELECT scope_key,revision,action FROM document_clarification_events
+                        WHERE site_id=:site AND analysis_id=:analysis AND clarification_id=:clarification
+                          AND revision=:revision AND action='reset' LIMIT 1"""),
+                        dict(site=site,analysis=analysis,clarification=identity,revision=revision)
+                        ).mappings().first()
+                    leftover=session.scalar(text("""SELECT 1 FROM document_clarifications
+                        WHERE site_id=:site AND analysis_id=:analysis AND clarification_id=:clarification
+                          AND revision<=:revision LIMIT 1"""),
+                        dict(site=site,analysis=analysis,clarification=identity,revision=revision))
+                    checks.extend((value.get('state')=='open',event is not None,
+                        bool(event and event['action']=='reset'),
+                        bool(event and event['scope_key']=='all'),
+                        leftover is None))
+            return _outcome('confirmed' if all(checks) else 'unverified','document_clarification_readback',
+                            before,receipt,{'clarification_id':identity,'revision':revision},checks)
+        if tool.name=='staff_create':
+            value=_unwrap(receipt) or {}
+            identity=_uuid(value.get('user_id'))
+            body=arguments['body']
+            if not identity:
+                return _outcome('unverified','staff_create_receipt_missing',before,receipt,value,[False])
+            read=next(item for item in TOOLS if item.name=='staff_read')
+            after=await invoke(app,read,validate_arguments(app,read,{'path':{'user_id':identity}}),headers)
+            checks=[_uuid(after.get('user_id'))==identity,
+                    after.get('role')==body.get('role'),
+                    after.get('full_name')==body.get('full_name'),
+                    after.get('email')==str(body.get('email','')).lower(),
+                    after.get('membership_is_active')==body.get('is_active',True),
+                    after.get('account_is_active')==body.get('is_active',True),
+                    _revision(after.get('membership_revision',after.get('revision')))==_revision(value.get('revision')),
+                    _equal(after.get('employed_from'),body.get('employed_from'),'employed_from'),
+                    _equal(after.get('employed_until'),body.get('employed_until'),'employed_until')]
+            return _outcome('confirmed' if all(checks) else 'unverified','staff_create_readback',
+                            before,receipt,{'user_id':identity},checks)
+        if tool.name=='staff_account_edit':
+            value=_unwrap(receipt) or {}
+            identity=_uuid(arguments.get('path',{}).get('user_id'))
+            body=arguments['body']
+            if not identity or not isinstance(before,dict) or _uuid(before.get('user_id'))!=identity:
+                return _outcome('unverified','staff_account_readback_missing',before,receipt,value,[False])
+            read=next(item for item in TOOLS if item.name=='staff_read')
+            after=await invoke(app,read,validate_arguments(app,read,{'path':{'user_id':identity}}),headers)
+            checks=[_uuid(after.get('user_id'))==identity,
+                    _revision(after.get('account_revision'))==_revision(value.get('revision')),
+                    after.get('full_name')==body.get('full_name'),
+                    after.get('email')==str(body.get('email','')).lower(),
+                    after.get('account_is_active')==body.get('is_active'),
+                    after.get('membership_revision',after.get('revision'))==before.get('membership_revision',before.get('revision')),
+                    after.get('membership_is_active')==before.get('membership_is_active'),
+                    after.get('role')==before.get('role')]
+            return _outcome('confirmed' if all(checks) else 'unverified','staff_account_readback',
+                            before,receipt,{'user_id':identity},checks)
+        if tool.name=='staff_credentials_reset':
+            value=_unwrap(receipt) or {}
+            identity=_uuid(arguments.get('path',{}).get('user_id'))
+            if not identity or not isinstance(before,dict) or _uuid(before.get('user_id'))!=identity:
+                return _outcome('unverified','staff_credentials_readback_missing',before,receipt,value,[False])
+            read=next(item for item in TOOLS if item.name=='staff_read')
+            after=await invoke(app,read,validate_arguments(app,read,{'path':{'user_id':identity}}),headers)
+            expected=_revision(body.get('expected_revision')) if isinstance(body:=arguments.get('body',{}),dict) else None
+            checks=[_uuid(after.get('user_id'))==identity,
+                    expected is not None and _revision(value.get('revision'))==expected+1,
+                    _revision(after.get('account_revision'))==expected+1]
+            return _outcome('confirmed' if all(checks) else 'unverified','staff_credentials_readback',
+                            before,receipt,{'user_id':identity,'revision':value.get('revision')},checks)
+        if tool.name=='application_decide':
+            value=_unwrap(receipt) or {}
+            body=arguments['body']
+            read=next(item for item in TOOLS if item.name=='workforce_read')
+            after=await invoke(app,read,validate_arguments(app,read,{}),headers)
+            pending=next((row for row in after.get('applications',[]) if str(row.get('application_id'))==str(arguments.get('path',{}).get('application_id'))),None)
+            checks=[pending is None,value.get('status')==body.get('decision')]
+            if isinstance(before,dict):
+                application=next((row for row in before.get('applications',[]) if str(row.get('application_id'))==str(arguments.get('path',{}).get('application_id'))),None)
+                checks.append(application is not None and _revision(application.get('revision'))==_revision(body.get('expected_revision')))
+                if application and body.get('decision')=='accepted':
+                    member=next((row for row in after.get('staff',[]) if str(row.get('user_id'))==str(application.get('user_id'))),None)
+                    checks.extend((member is not None, bool(member and member.get('role')==body.get('role')),
+                                   bool(member and member.get('membership_is_active')==body.get('is_active',True))))
+                elif application and body.get('decision')=='rejected':
+                    checks.append(next((row for row in after.get('staff',[]) if str(row.get('user_id'))==str(application.get('user_id'))),None) is None)
+            return _outcome('confirmed' if all(checks) else 'unverified','application_readback',
+                            before,receipt,{'status':value.get('status')},checks)
         if tool.name=='document_candidate_confirm':
             value=_unwrap(receipt) or {}
             identity=_uuid(value.get('decision_id'))

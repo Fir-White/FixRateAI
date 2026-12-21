@@ -524,8 +524,11 @@ def register_routes(app,views):
     def person(user_id:UUID,v=Depends(views)):
         if not has_role(v.principal.role,('director','admin','dispatcher','engineer')):raise HTTPException(403,'Нет доступа к сотруднику')
         member=v.one('site_memberships',user_id=user_id);user=v.one('users',user_id=user_id)
+        training_slot=v.session.scalar(text("""SELECT slot FROM training_site_workers
+            WHERE site_id=:site AND user_id=:user"""),dict(site=v.principal.site_id,user=user_id))
         return dict(user_id=user_id,full_name=user.full_name,email=user.email,role=SQL_ROLES.get(member.role,member.role),is_active=member.is_active and user.is_active,
             membership_is_active=member.is_active,account_is_active=user.is_active,revision=member.revision,
+            membership_revision=member.revision,account_revision=getattr(user,'revision',1),training_slot=training_slot,
             employed_from=member.employed_from,employed_until=member.employed_until,
             qualifications=[dict(skill_id=r.skill_id,verified_at=r.verified_at,valid_until=r.valid_until,revision=r.revision) for r in v.rows('user_skills',user_id=user_id)],
             shifts=[dict(shift_rule_id=r.shift_rule_id,label=r.label,pattern=r.calendar_pattern,valid_from=r.valid_from,valid_until=r.valid_until,starts_local=r.starts_local,ends_local=r.ends_local,status=r.status,is_active=r.is_active,revision=r.revision) for r in v.rows('employee_shift_rules',user_id=user_id)],

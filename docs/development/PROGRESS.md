@@ -1,5 +1,19 @@
 # Текущий прогресс FixRate AI
 
+## Единый контур предметных операций чата v4 · 21.12.2026
+
+Ветка `feat/pilot-planning-procurement-20261219`, база `086d7dd`, без push. Операции документов, уточнений, кандидатов, учебного плана, постоянного удаления, сотрудников, заявок на доступ и кода присоединения доступны в чате v4 через те же серверные capability, что UI/API: с проверкой прав, обязательным подтверждением человеком, защищёнными полями секретов, preflight-снимками, постпроверками и идемпотентностью. Пароли и кодовые значения не попадают в предложения, историю, аудит, JSON-детали и вход модели.
+
+- v4-словарь и инструменты в `tool_agent_tools.py` охватывают чтение/подготовку документов, уточнений, кандидатов, учебного плана и удаления, а также сотрудников, заявок и кода присоединения; записи проходят через общий `service.propose`/`confirm` и capability-контракт. `contracts/assistant-tools.json` содержит 300 инструментов и покрывает пользовательские маршруты API.
+- `document_clarification_resolve` передаёт `expected_revision` при ревизии `0`; устаревшее подтверждение получает 409 от endpoint и сохраняет `status='failed'`, `result.status_code=409`. Для частичного уточнения по строкам постпроверка сверяет фактические `document_clarifications`/`document_clarification_events` по `scope_key`, ревизии и действию, не полагаясь на агрегированный статус вопроса.
+- `training_plan_change` сверяет `intent` с точной формой endpoint (включая отсутствующие обязательные ключи и `UUID`→строку), а `document_analysis_retry` учитывает `accept_duplicate_charge`. `training_plan_read` скрывает `title`/`kind` также у `unplaced`; `resync`/`resync_preview` убраны из v4-инструмента; ссылка после `retry` открывает новый `analysis_id` из результата.
+- `staff_create`, `staff_account_edit`, `staff_credentials_reset` и `application_decide` переведены в `uncertain` при неподтверждённой постпроверке; повторное подтверждение сверяет БД и audit-события (`site_memberships/create`, `users/account_update`, `users/credentials_reset`, `employment_applications/decide`) без повторного выполнения. В карточке действия появилась кнопка сверки для этих операций.
+- `ActionCard.tsx` редактирует `delete_token` в технических JSON-деталях (аргументы, снимок до, результат), пароль удаления использует `autoComplete="current-password"`; защищённые значения не выводятся в карточке.
+
+Проверки: backend `verify-20261221-161312-a65b5962` — **7 passed** (`test_assistant_unified_operations.py`: права/секреты, ревизия 0 и 409, частичное уточнение, потеря квитанции плана и управленческих операций, сбой readback 503, проекция `unplaced`); расширенный прогон `verify-20261221-161506-3a5b638e` — **204 passed** (`test_assistant_unified_operations`, `test_mvp_permissions`, `test_assistant`, `test_assistant_capabilities`, `test_assistant_tool_agent`, `test_assistant_staff_postconditions`, `test_assistant_action_outcomes`, `test_assistant_protected_outputs`, `test_management`, `test_document_delete`, `test_document_clarifications`), fresh/upgrade до 068, architecture, orchestration_scenarios, compileall, pip_check — exit 0. Frontend: `npm run typecheck`, `npm run build`, Vitest по ассистенту — 9 файлов / **114 тестов** (включая `ActionCard.test.tsx` — 17 passed).
+
+Ограничения: после финальных правок ревьюера production-сборка и Playwright не перезапускались (предыдущие кадры и прогон относятся к версии до исправлений); полный набор Vitest не перезапускался, проверены typecheck, build и unit-тесты ассистента. Внешних платных запросов GigaChat, production-изменений и push нет; учебный стенд остаётся на образе `086d7dd`.
+
 ## Полное удаление Excel-документа · 21.12.2026
 
 Ветка `feat/pilot-planning-procurement-20261219`, база `7113048`, без push. Главный инженер может безвозвратно удалить загруженный в «Документы объекта» Excel-документ вместе со всеми связанными данными объекта; операция требует явного подтверждения, актуальной ревизии и повторного ввода пароля.
