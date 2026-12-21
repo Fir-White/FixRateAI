@@ -11,7 +11,8 @@ from sqlalchemy.exc import OperationalError
 
 from app.catalog_excel import MAX_FILE
 from app.config import RuntimeSettings
-from app.document_analysis.gigachat import analysis_digest, released_cells, released_checksums
+from app.document_analysis.gigachat import (analysis_digest, auto_release_enabled, release_available,
+                                                released_checksums)
 from app.workbooks import workbook_filename
 from .management import _audit, _edit
 from .source_operations import backfill_school_registry, bind_registry, register_school_source
@@ -243,7 +244,7 @@ def register_routes(app, views):
         content = []
         for entry in file:
             data = entry.file.read(MAX_FILE+1)
-            if external_consent and not released_cells(v.principal.site_id,sha256(data).hexdigest()):
+            if external_consent and not release_available(v.principal.site_id,sha256(data).hexdigest()):
                 raise HTTPException(409,"Нет допуска на внешнюю обработку технических ячеек этой версии.")
             size += len(data)
             if len(data)>MAX_FILE or size>4*MAX_FILE:
@@ -255,7 +256,7 @@ def register_routes(app, views):
     @app.post(BASE+"/existing",status_code=202)
     def create_existing(command: ExistingAnalysis,response: Response,v=Depends(views)):
         require_editor(v)
-        if command.external_consent and not released_cells(v.principal.site_id,command.source_sha256):
+        if command.external_consent and not release_available(v.principal.site_id,command.source_sha256):
             raise HTTPException(409,"Внешний анализ временно недоступен: не настроен допуск и фильтрация содержимого.")
         response.headers["Cache-Control"]="private, no-store"
         return register_existing(v,command.request_id,command.book_id,command.version,command.source_sha256,
@@ -319,10 +320,12 @@ def register_routes(app, views):
                 WHERE t.site_id=page.site_id AND t.analysis_id=page.analysis_id ORDER BY t.revision DESC LIMIT 1)
                 training ON true ORDER BY page.created_at DESC,page.analysis_id"""),params).mappings()
         total = v.session.scalar(text("SELECT count(*) FROM ("+selection+") selected"),params)
+        external_auto = auto_release_enabled()
         external_releases = released_checksums(v.principal.site_id)
         summary = {
-            "external_available": bool(external_releases) and _external_ai_available(v.principal.site_id),
+            "external_available": (external_auto or bool(external_releases)) and _external_ai_available(v.principal.site_id),
             "external_release_sha256": external_releases,
+            "external_release_all": external_auto,
         }
         if overview and not offset and v.principal.role=="chief_engineer":
             summary["overview"]=dict(v.session.execute(text("""SELECT
@@ -803,7 +806,7 @@ def register_routes(app, views):
                 _check_billing(v,row["source_sha256"])
             if row["external_consent"] and not command.external_consent:
                 raise HTTPException(422,"Повторная отправка в GigaChat требует отдельного подтверждения.")
-            if row["external_consent"] and (not released_cells(site,row["source_sha256"]) or
+            if row["external_consent"] and (not release_available(site,row["source_sha256"]) or
                     row["input_digest"]!=analysis_digest(site,row["source_sha256"],v.principal.role,True)):
                 raise HTTPException(409,"Внешний анализ временно недоступен: не настроен допуск и фильтрация содержимого.")
             if command.external_consent and not row["external_consent"]:

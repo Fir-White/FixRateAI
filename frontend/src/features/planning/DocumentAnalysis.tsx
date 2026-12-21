@@ -717,11 +717,12 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
   const mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
   useEffect(()=>{setUploadOpen(!selected);},[selected]);
-  const runs=useApiQuery(()=>request<Page<Run>&{external_available:boolean;external_release_sha256:string[]}>(`${base}?group_books=true&offset=${offset}`),
+  const runs=useApiQuery(()=>request<Page<Run>&{external_available:boolean;external_release_sha256:string[];external_release_all?:boolean}>(`${base}?group_books=true&offset=${offset}`),
     [profile?.siteId,offset,refresh,selected!==''?0:1],page=>page.items.some(pending));
   const releases=runs.data?.external_release_sha256??[];
+  const releaseAll=runs.data?.external_release_all===true;
   const checked=fingerprints?.files===files?fingerprints.values:undefined;
-  const canSend=!!runs.data?.external_available&&!!checked?.length&&checked.every(checksum=>releases.includes(checksum));
+  const canSend=!!runs.data?.external_available&&!!checked?.length&&(releaseAll||checked.every(checksum=>releases.includes(checksum)));
   const external=processing??canSend;
   const checking=!!profile?.trainingSite&&processing===undefined&&files.length>0&&!runs.error&&
     (!runs.data||(runs.data.external_available&&checked===undefined));
@@ -827,7 +828,7 @@ export default function DocumentAnalysis({timezone}:{timezone?:string;school?:bo
     {files.length>0&&<ul className="space-y-1">{files.map((file,i)=><li key={`${file.name}:${file.size}:${i}`} className="flex flex-wrap items-center justify-between gap-2 text-sm">
       <span className="break-words font-medium">{file.name} · {Math.ceil(file.size/1024)} КиБ</span>
       {checked&&runs.data&&<span className="text-xs text-muted">
-        {releases.includes(checked[i])?'Допуск GigaChat есть':'Нет допуска GigaChat для этой версии на объекте'}
+        {releaseAll||releases.includes(checked[i])?'Допуск GigaChat есть':'Нет допуска GigaChat для этой версии на объекте'}
       </span>}
       <Button size="sm" variant="ghost" disabled={busy} onClick={()=>{const next=files.filter((_,at)=>at!==i);setFiles(next);key.current='';if(!next.length)setError('');}}>Убрать</Button>
     </li>)}</ul>}

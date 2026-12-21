@@ -15,7 +15,7 @@ from app.document_analysis.engineering import interpret_document
 from app.workbook_cells import CELL
 from app.document_analysis.semantics import analyze_local, AnalysisLimit
 from app.document_analysis.gigachat import GigaChat, DocumentBudget, ProviderError
-from app.document_analysis.gigachat import Claim, analysis_digest, released_cells
+from app.document_analysis.gigachat import Claim, analysis_digest, auto_release_enabled, released_cells, technical_cells
 from app.document_analysis.ir import build_ir, bind_material_rows
 from app.config import RuntimeSettings
 from app.security.permissions import permits
@@ -296,7 +296,10 @@ def process(engine, job, models=None, shutdown=None):
             settings=replace(settings,credentials=stored_ai_credentials)
             if source["single_request"]:
                 settings=replace(settings,max_requests=1,retries=0)
-        release=released_cells(job["site_id"],document.sha256) if settings else None
+        release=None
+        if settings:
+            release=(technical_cells(document) if auto_release_enabled()
+                     else released_cells(job["site_id"],document.sha256))
         local_reason = None
         if settings and (settings.local_only or settings.provider == "local"):
             local_reason = "EXTERNAL_DISABLED"
