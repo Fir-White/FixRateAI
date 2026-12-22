@@ -22,6 +22,7 @@ const access: Record<string, Role[]> = {
   director:["director"], "chief-engineer":["chief_engineer"], engineer:["engineer"], admin:["admin"],
   planning:["director","chief_engineer","admin","dispatcher","engineer"],
   dispatcher: ["director", "chief_engineer", "admin", "dispatcher","engineer"], equipment: roles,
+  procurement: ["director", "chief_engineer", "admin", "dispatcher", "engineer"],
   calendar: ["director", "chief_engineer", "dispatcher", "engineer", "executor"], tasks: ["director", "chief_engineer", "dispatcher", "engineer"],
   comparisons: ["director", "chief_engineer", "dispatcher", "engineer"], reports: ["director", "chief_engineer", "dispatcher", "engineer"], quality: ["chief_engineer", "engineer"], executor: ["executor"],
   settings: ["chief_engineer","admin","dispatcher","engineer"], "my-shifts": ["executor"], profile: roles,
@@ -36,6 +37,7 @@ const routes = [
   ["/admin", "Рабочее пространство"],
   ["/dispatcher", "Рабочий день диспетчера"],
   ["/equipment", "Оборудование"],
+  ["/procurement", "Закупки"],
   ["/equipment/e1000000-0000-4000-8000-000000000001", "Тепловой пункт №1"],
   ["/calendar", "График ТО и ППР"],
   ["/tasks", "Наряды и назначения"],
@@ -84,9 +86,9 @@ describe("role access and links on every screen", () => {
 
 
 const businessMenus: [Role, string[]][] = [
-  ["director", ["/assistant","/director","/planning","/tasks","/equipment","/reports"]],
-  ["chief_engineer", ["/assistant","/chief-engineer","/planning","/tasks","/quality","/equipment","/settings/workforce","/reports"]],
-  ["engineer", ["/assistant","/engineer","/planning","/tasks","/quality","/equipment","/settings/workforce","/reports"]],
+  ["director", ["/assistant","/director","/planning","/tasks","/equipment","/procurement","/reports"]],
+  ["chief_engineer", ["/assistant","/chief-engineer","/planning","/tasks","/quality","/equipment","/procurement","/settings/workforce","/reports"]],
+  ["engineer", ["/assistant","/engineer","/planning","/tasks","/quality","/equipment","/procurement","/settings/workforce","/reports"]],
   ["executor", ["/assistant","/executor","/executor/tasks","/equipment","/executor/reports"]],
 ];
 

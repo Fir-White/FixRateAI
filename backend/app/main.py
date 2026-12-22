@@ -1127,6 +1127,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_draft_undo(app, views)
     from app.integration.plan_load import register_routes as register_plan_load
     register_plan_load(app, views)
+    from app.integration.procurement import register_routes as register_procurement
+    register_procurement(app, views)
     from app.integration.requirements import register_routes as register_requirements
     register_requirements(app, views)
     from app.integration.portfolio_plans import register_routes as register_portfolio_plans

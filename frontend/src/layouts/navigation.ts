@@ -22,6 +22,7 @@ export const NAVIGATION_ITEMS: readonly NavigationItem[] = [
   { to: "/tasks", label: "Задания", icon: "tasks", roles: SECTION_ROLES.tasks, group: "Работа" },
   { to: "/quality", label: "Приёмка работ", icon: "quality", roles: SECTION_ROLES.quality, group: "Работа" },
   { to: "/equipment", label: "Оборудование", icon: "equipment", roles: SECTION_ROLES.equipment, group: "Подготовка", activePaths: ["/settings/equipment"] },
+  { to: "/procurement", label: "Закупки", icon: "equipment", roles: SECTION_ROLES.procurement, group: "Подготовка" },
   { to: "/settings/workforce", label: "Команда и смены", icon: "workforce", roles: SECTION_ROLES.workforce_settings, group: "Подготовка" },
   { to: "/executor/reports", label: "Мои отчёты", icon: "report", roles: SECTION_ROLES.executor, group: "Моя работа" },
   { to: "/reports", label: "Отчёты", icon: "report", roles: SECTION_ROLES.reports, group: "Аналитика" },

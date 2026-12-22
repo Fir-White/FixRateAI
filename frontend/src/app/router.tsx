@@ -20,6 +20,7 @@ const DispatcherPage = lazyPage(pageLoaders.DispatcherPage);
 const AssistantPage = lazyPage(pageLoaders.AssistantPage);
 const PlanningPage = lazyPage(pageLoaders.PlanningPage);
 const EquipmentPage = lazyPage(pageLoaders.EquipmentPage);
+const ProcurementPage = lazyPage(pageLoaders.ProcurementPage);
 const EquipmentDetailPage = lazyPage(pageLoaders.EquipmentDetailPage);
 const CalendarPage = lazyPage(pageLoaders.CalendarPage);
 const TasksPage = lazyPage(pageLoaders.TasksPage);
@@ -75,6 +76,7 @@ const routes = createRoutesFromElements(
           <Route path="/admin" handle={{ roles: ["admin"] }} element={<DispatcherPage />} />
           <Route path="/dispatcher" handle={{ roles: SECTION_ROLES.dispatcher }} element={<DispatcherPage />} />
           <Route path="/equipment" element={<EquipmentPage />} />
+          <Route path="/procurement" handle={{ roles: SECTION_ROLES.procurement }} element={<ProcurementPage />} />
           <Route path="/planning" handle={{ roles: SECTION_ROLES.planning }} element={<PlanningPage />} />
           <Route path="/equipment/:equipmentId" element={<EquipmentDetailPage />} />
           <Route path="/settings/equipment" handle={{ roles: SECTION_ROLES.service_settings }} element={<ServiceSettingsPage />} />

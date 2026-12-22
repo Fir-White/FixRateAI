@@ -3,6 +3,7 @@ import type { Role, SessionProfile } from "@/shared/types/domain";
 export const SECTION_ROLES: Record<string, Role[]> = {
   dispatcher: ["director", "chief_engineer", "engineer", "admin", "dispatcher"],
   equipment: ["director", "chief_engineer", "admin", "dispatcher", "engineer", "executor"],
+  procurement: ["director", "chief_engineer", "admin", "dispatcher", "engineer"],
   calendar: ["director", "chief_engineer", "dispatcher", "engineer", "executor"],
   planning: ["director", "chief_engineer", "dispatcher", "engineer", "admin"],
   tasks: ["director", "chief_engineer", "dispatcher", "engineer"],
@@ -24,6 +25,7 @@ const legacyPermissions = {
   review_report: ["chief_engineer"],
   edit_plan: ["chief_engineer","dispatcher","admin"],
   edit_equipment: ["chief_engineer","admin"],
+  edit_procurement: ["chief_engineer","admin"],
   edit_service: ["chief_engineer","admin"],
   manage_instructions: ["chief_engineer"],
   prepare_catalog: ["chief_engineer","admin"],

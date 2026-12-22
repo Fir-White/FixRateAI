@@ -1,5 +1,6 @@
 import { maintenanceApi } from "./maintenance";
 import { managementApi } from "./management";
+import { procurementApi } from "./procurement";
 import { request } from "./request";
 import { registryApi } from "./registry";
 import type { ApiQueryCache } from "@/shared/lib/apiQueryCache";
@@ -20,6 +21,7 @@ export const readQueries = {
     return { registry, sites };
   } },
   calendarMonth: (year: number, month: number) => ({ key: `calendar-month:${year}:${month}`, load: () => maintenanceApi.listCalendar(year, month) }),
+  procurement: (year: number) => ({ key: `procurement:${year}`, load: () => procurementApi.plan(year) }),
   serviceIndex: { key: "service-index", load: (cache?: ApiQueryCache | null) => Promise.all([managementApi.catalog(),
     cache ? cache.load(readQueries.equipment.key, readQueries.equipment.load) : maintenanceApi.listEquipment()]) },
 };

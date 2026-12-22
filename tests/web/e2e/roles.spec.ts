@@ -11,6 +11,7 @@ const allowed: Record<string, string[]> = {
   director:["director"], "chief-engineer":["chief_engineer"], engineer:["engineer"], admin:["admin"], profile:roles,
   planning:["director","chief_engineer","admin","dispatcher","engineer"],
   dispatcher: ["director","chief_engineer","engineer","admin", "dispatcher"], equipment: roles,
+  procurement: ["director","chief_engineer","admin","dispatcher","engineer"],
   calendar: ["director","chief_engineer","dispatcher", "engineer", "executor"], tasks: ["director","chief_engineer","dispatcher", "engineer"],
   comparisons: ["director","chief_engineer","dispatcher", "engineer"], reports: ["director","chief_engineer","dispatcher", "engineer"], quality: ["chief_engineer","engineer"], executor: ["executor"],
   settings: ["chief_engineer","admin","dispatcher","engineer"], "my-shifts": ["executor"], assistant: roles,
@@ -31,9 +32,9 @@ for (const role of roles) {
     await page.getByRole("button", {name: "Войти", exact: true}).click();
     await expect(page).toHaveURL(new URL(homes[role], process.env.FIXRATE_BASE_URL!).href);
     const businessMenus:Record<string,string[]>={
-      director:["/director","/planning","/tasks","/equipment","/reports"],
-      chief_engineer:["/chief-engineer","/planning","/tasks","/quality","/equipment","/settings/workforce","/reports"],
-      engineer:["/engineer","/planning","/tasks","/quality","/equipment","/settings/workforce","/reports"],
+      director:["/director","/planning","/tasks","/equipment","/procurement","/reports"],
+      chief_engineer:["/chief-engineer","/planning","/tasks","/quality","/equipment","/procurement","/settings/workforce","/reports"],
+      engineer:["/engineer","/planning","/tasks","/quality","/equipment","/procurement","/settings/workforce","/reports"],
       executor:["/executor","/executor/tasks","/equipment","/executor/reports"],
     };
     if (businessMenus[role]) {
@@ -41,7 +42,7 @@ for (const role of roles) {
       await expect(links).toHaveCount(businessMenus[role].length);
       expect(await links.evaluateAll(items => items.map(link => link.getAttribute("href")))).toEqual(businessMenus[role]);
     }
-    const routes = ["/planning","/director","/chief-engineer","/engineer","/admin","/profile","/dispatcher", "/equipment", `/equipment/${demoId("equipment-2")}`, "/calendar", "/tasks",
+    const routes = ["/planning","/director","/chief-engineer","/engineer","/admin","/profile","/dispatcher", "/equipment", "/procurement", `/equipment/${demoId("equipment-2")}`, "/calendar", "/tasks",
       `/tasks/${demoId("runtime-order")}`, "/comparisons", "/reports", "/quality", `/quality/${demoId("runtime-order")}`,
       "/executor", "/executor/tasks", "/executor/reports", `/executor/tasks/${demoId("runtime-order")}`,"/settings/equipment","/settings/workforce","/my-shifts"];
     for (const route of routes) {
