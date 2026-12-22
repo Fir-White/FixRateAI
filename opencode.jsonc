@@ -76,7 +76,7 @@
     { "action": "shell", "resource": "git --no-optional-locks --no-pager diff --no-ext-diff --no-textconv --cached", "effect": "allow" }
   ],
   "policies": [
-    { "action": "tool.use", "resource": "shell:git push *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git push *", "effect": "allow" },
     { "action": "tool.use", "resource": "shell:git reset --hard *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:git clean *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:git worktree remove *", "effect": "deny" },
