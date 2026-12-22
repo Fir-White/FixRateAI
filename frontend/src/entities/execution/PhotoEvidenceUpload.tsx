@@ -123,7 +123,7 @@ function PhotoItem({ item, number, photos, localPhotos, queue, disabled, directC
       const onDevice = saved.filter(photo => photo.viewKey === viewKey && photo.phase === phase);
       const pending = queue.filter(row => row.itemId === item.id && row.viewKey === viewKey && row.phase === phase);
       return <div key={phase} className="fr-photo-phase">
-        <div className="fr-photo-phase-heading"><span>{phase === "before" ? "01 / До выполнения" : "02 / После выполнения"}</span>{uploaded.length > 0 && <span><Icon name="check" size={14} />{uploaded.length} загружено</span>}</div>
+        <div className="fr-photo-phase-heading"><span>{phase === "before" ? "01 / До выполнения" : "02 / После выполнения"}{policy && policy[phase] === 0 ? " · не требуется" : ""}</span>{uploaded.length > 0 && <span><Icon name="check" size={14} />{uploaded.length} загружено</span>}</div>
         {uploaded.map((photo, index) => <EvidencePhotoView key={photo.id} photo={photo} label={phase === "before" ? "До выполнения" : "После выполнения"}>
           {advice && photo.status === "uploaded" && photo.viewKey && <FrameAdvice photo={photo} controls={advice}
             description={`фото ${phaseLabel(phase)} ${index + 1} · ${item.text} · ${viewLabel(viewKey)}`} />}
@@ -148,9 +148,14 @@ function PhotoItem({ item, number, photos, localPhotos, queue, disabled, directC
   return <section id={`execution-photo-${item.id}`} tabIndex={-1} className="fr-photo-item" aria-label={`Фотографии: ${item.text}`}>
     <header><span className="fr-photo-item-number">{String(number).padStart(2, "0")}</span><h3>{item.text}</h3><span className={complete ? "fr-photo-item-complete" : "fr-photo-item-requirement"}>{policy ? photoPolicyLabel(policy) : item.photoRequired ? complete ? uploadedPair || result?.ready ? "Пара загружена" : "Пара на телефоне" : "Нужны фото до и после" : "Необязательно"}</span></header>
     {policy?.view_note && <p className="text-sm [overflow-wrap:anywhere]">{policy.view_note}</p>}
-    {result?.mode === "minimums" && <div className="flex flex-wrap gap-x-4 text-sm" aria-live="polite">
-      {result.minimums.before > 0 && <span>До: {result.counts.before} из {result.minimums.before} засчитано</span>}
-      {result.minimums.after > 0 && <span>После: {result.counts.after} из {result.minimums.after} засчитано</span>}
+    {result?.mode === "minimums" && <div className="space-y-1 text-sm" aria-live="polite">
+      <div className="flex flex-wrap gap-x-4">
+        {result.minimums.before > 0 && <span>До: {result.counts.before} из {result.minimums.before} засчитано</span>}
+        {result.minimums.after > 0 && <span>После: {result.counts.after} из {result.minimums.after} засчитано</span>}
+      </div>
+      {!result.ready && result.phase_conflicts.length > 0 && <p className="text-muted">Одинаковый файл отмечен и «до», и «после» — переснимите отдельные кадры.</p>}
+      {!result.ready && result.item_conflict && <p className="text-muted">Один и тот же файл отмечен в разных пунктах — нужны отдельные кадры.</p>}
+      {!result.ready && (result.duplicate_phases?.some(phase => result.counts[phase] < result.minimums[phase])) && <p className="text-muted">Повторяющийся файл засчитан один раз; добавьте отдельный снимок.</p>}
     </div>}
     {viewKeys.map(viewKey => renderView(viewKey))}
     <details className="fr-photo-extra" onToggle={event => setExtraOpen(event.currentTarget.open)}><summary>Дополнительный ракурс</summary>{extraOpen && <>

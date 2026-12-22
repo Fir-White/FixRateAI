@@ -88,14 +88,20 @@ def test_configured_photo_policy_survives_legacy_edit_and_calendar_generation(ma
     policy = dict(before=2, after=1, view_key='front', view_note='Виден шильдик')
     original = [dict(text='Inspect pump', photo_required=True, photo_policy=policy),
                 dict(text='Inspect motor', photo_policy={'before': 0, 'after': 0})]
-    for invalid in ({'before': True, 'after': 0}, {'before': -1, 'after': 0}, {'before': 1},
-                    {'before': 1, 'after': 0, 'view_key': ' '}):
+    for invalid in ({'before': True, 'after': 0}, {'before': -1, 'after': 0}, {'before': 0, 'after': -1},
+                    {'before': 1.5, 'after': 0}, {'before': 1.0, 'after': 0}, {'before': 0, 'after': 0.5},
+                    {'before': 1}, {'before': 1, 'after': 0, 'view_key': ' '}):
         bad = admin.chief.post(path, json=config(day, checklist=[dict(original[0], photo_policy=invalid)]))
         assert bad.status_code == 422, bad.text
+    _, worker_email = join(managed, 'executor')
+    with closing(login(worker_email)) as executor:
+        assert executor.post(path, json=config(day, checklist=original)).status_code == 403
     created = admin.chief.post(path, json=config(day, checklist=original))
     assert created.status_code == 201, created.text
     assert created.json()['checklist'][0]['photo_policy'] == policy
     first = created.json()
+    with closing(login(worker_email)) as executor:
+        assert executor.put(f"{path}/{first['binding_id']}", json=config(day, expected_revision=first['revision'], checklist=original)).status_code == 403
     legacy = [{key: value for key, value in item.items() if key != 'photo_policy'} for item in reversed(original)]
     edit = config(day, expected_revision=first['revision'], instructions='Дополнено без изменения фото', checklist=legacy)
     changed = admin.chief.put(f"{path}/{first['binding_id']}", json=edit)
@@ -137,6 +143,12 @@ def test_configured_photo_policy_survives_legacy_edit_and_calendar_generation(ma
     cleared = admin.chief.put(f"{path}/{configured['binding_id']}", json=clear)
     assert cleared.status_code == 200, cleared.text
     assert all('photo_policy' not in item for item in cleared.json()['checklist'])
+    # Previously issued work order retains its frozen photo_policy snapshot after a new rule version is saved
+    with closing(login(address)) as dispatcher:
+        preserved = dispatcher.get(f"{PREFIX}/ui/tasks/{order['taskId']}").json()
+        assert [item['photoPolicy'] for item in preserved['plannedChecklist']] == [
+            {'before': 0, 'after': 0}, policy,
+        ]
 
 
 @pytest.mark.parametrize("manager_role", ["admin", "chief_engineer"])

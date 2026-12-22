@@ -42,15 +42,17 @@ function ChecklistRow({
 }) {
   const note =
     item.photoPolicy
-      ? `${mode === "task" ? `${item.required ? "Обязательный" : "Необязательный"} · ` : ""}${photoPolicyLabel(item.photoPolicy)}${item.photoPolicy.view_key ? ` · Ракурс: ${item.photoPolicy.view_key}` : ""}`
+      ? `${mode === "task" ? `${item.required ? "Обязательный" : "Необязательный"} · ` : ""}${photoPolicyLabel(item.photoPolicy)}${item.photoPolicy.view_key ? ` · Ракурс: ${item.photoPolicy.view_key}` : ""}${item.photoPolicy.view_note ? ` · ${item.photoPolicy.view_note}` : ""}`
     : mode === "quality"
       ? item.visualVerifiability === "not_verifiable"
-        ? "Не проверяется по фото"
+        ? item.photoRequired
+          ? "Не проверяется по фото · требуется фото до и после"
+          : "Не проверяется по фото"
         : item.photoRequired
-          ? "Требуется фото"
+          ? "Требуется фото до и после"
           : "Без обязательного фото"
       : `${item.required ? "Обязательный" : "Необязательный"}${
-          item.photoRequired ? " · нужен фотофиксатор" : ""
+          item.photoRequired ? " · фото до и после с одного ракурса" : ""
         }`;
 
   return (

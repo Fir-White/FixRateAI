@@ -266,3 +266,27 @@ it("checks only the chosen saved photo and drops a late result after a new revis
   expect(screen.getByLabelText("Что выполнено и какие замечания остались")).toHaveValue("Сохранённый текст");
   expect(screen.getByRole("button", { name: "Сдать работу" })).toBeDisabled();
 });
+
+it("explains same-phase duplicate photo frames inline alongside server counts", async () => {
+  const task = { ...demoTasks[0], id: "task", revision: 9, state: "in_progress" as const,
+    assignees: [{ executorId: "executor", name: "Исполнитель", qualifications: [] }] };
+  const bundle: TaskBundle = { task, execution: { id: "attempt", taskId: task.id, attemptNumber: 1, state: "draft",
+    narrative: "Черновик", submittedAt: null, photos: [],
+    checklist: [{ id: "item", text: "Маркировка", answerKind: "boolean", answer: "done", unit: null, required: true,
+      visualVerifiability: "visible", photoRequired: true, photoPolicy: { before: 2, after: 1, view_key: "front" } }] },
+    review: null, decision: null, allowedActions: ["edit_report", "upload_photo", "submit"] };
+  vi.mocked(maintenanceApi.getExecutorTask).mockResolvedValue(bundle);
+  vi.mocked(maintenanceApi.photoReadiness).mockReset().mockResolvedValue({
+    revision: 9, execution_id: "attempt",
+    photo_issues: ["Пункт 1 — не хватает уникальных фото: «до» 1/2, «после» 0/1 (ракурс «front»). Повторяющийся файл засчитан один раз; добавьте отдельный снимок"],
+    photo_requirements: [{ checklist_item_id: "item", mode: "minimums", ready: false,
+      counts: { before: 1, after: 0 }, minimums: { before: 2, after: 1 },
+      phase_conflicts: [], duplicate_phases: ["before"], view_key: "front" }],
+  });
+  render(<MemoryRouter initialEntries={["/executor/tasks/task"]}><Routes><Route path="/executor/tasks/:taskId" element={<ExecutorTaskPage />} /></Routes></MemoryRouter>);
+  expect(await screen.findByText(/Ракурс: front/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Добавить фотографии" }));
+  expect(await screen.findByText("До: 1 из 2 засчитано")).toBeVisible();
+  expect(screen.getByText("После: 0 из 1 засчитано")).toBeVisible();
+  expect(screen.getByText("Повторяющийся файл засчитан один раз; добавьте отдельный снимок.")).toBeVisible();
+});

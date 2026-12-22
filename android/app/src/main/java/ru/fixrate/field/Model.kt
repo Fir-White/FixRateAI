@@ -142,6 +142,17 @@ fun submissionIssues(bundle: Bundle, draft: Draft): List<String> = buildList {
     val report = bundle.execution.takeUnless { draft.start }
     val checks = bundle.checklist(draft)
     if (checks.isEmpty()) add("Чек-лист недоступен. Обновите задание при связи.")
+    val checksById = checks.associateBy { it.id }
+    val localEvidence = draft.photos.filter { it.actKind == null && it.phase in setOf("before", "after") && it.sha256.isNotBlank() }
+    val localPhasesBySha = localEvidence.groupBy { it.sha256 }.mapValues { (_, list) -> list.map { it.phase }.toSet() }
+    val localSlotsBySha = mutableMapOf<String, MutableSet<Pair<String, String>>>()
+    for (photo in localEvidence) {
+        val policy = checksById[photo.itemId]?.photoPolicy ?: continue
+        val requiredCount = if (photo.phase == "before") policy.before else policy.after
+        if (requiredCount > 0 && (policy.viewKey == null || photo.viewKey == policy.viewKey)) {
+            localSlotsBySha.getOrPut(photo.sha256) { mutableSetOf() }.add(photo.itemId to photo.phase)
+        }
+    }
     for (check in checks) {
         val answer = if (check.id in draft.answers) draft.answers[check.id] else check.answer
         if (check.required && (answer.isNullOrBlank() || check.answerKind == "boolean" && answer != "done")) {
@@ -152,11 +163,35 @@ fun submissionIssues(bundle: Bundle, draft: Draft): List<String> = buildList {
             val local = draft.photos.filter { it.actKind == null && it.itemId == check.id }
             val policy = check.photoPolicy
             if (policy != null) {
-                val phases = server.filter { policy.viewKey == null || it.viewKey == policy.viewKey }.map { it.phase } +
-                    local.filter { policy.viewKey == null || it.viewKey == policy.viewKey }
-                        .distinctBy { it.phase to it.sha256 }.map { it.phase }
-                if (phases.count { it == "before" } < policy.before || phases.count { it == "after" } < policy.after) {
-                    add("Не хватает фото по регламенту: ${check.text} (до — ${policy.before}, после — ${policy.after}).")
+                val matchingServer = server.filter { policy.viewKey == null || it.viewKey == policy.viewKey }
+                val matchingLocal = local.filter { policy.viewKey == null || it.viewKey == policy.viewKey }
+                val phaseConflict = matchingLocal.any { (localPhasesBySha[it.sha256]?.size ?: 0) > 1 }
+                val itemConflict = matchingLocal.any { (localSlotsBySha[it.sha256]?.size ?: 0) > 1 }
+                val validLocal = matchingLocal.filter {
+                    (localPhasesBySha[it.sha256]?.size ?: 0) <= 1 && (localSlotsBySha[it.sha256]?.size ?: 0) <= 1
+                }
+                val uniqueLocal = validLocal.distinctBy { it.phase to it.sha256 }
+                val duplicatedPhases = validLocal.groupBy { it.phase }
+                    .filterValues { list -> list.size > list.distinctBy { it.sha256 }.size }.keys
+                val beforeCount = matchingServer.count { it.phase == "before" } + uniqueLocal.count { it.phase == "before" }
+                val afterCount = matchingServer.count { it.phase == "after" } + uniqueLocal.count { it.phase == "after" }
+                val deficits = buildList {
+                    if (beforeCount < policy.before) add("«до» $beforeCount/${policy.before}")
+                    if (afterCount < policy.after) add("«после» $afterCount/${policy.after}")
+                }
+                if (deficits.isNotEmpty()) {
+                    val details = buildString {
+                        append("Не хватает уникальных фото: ${check.text} — ${deficits.joinToString(", ")}")
+                        policy.viewKey?.let { append(" (ракурс «$it»)") }
+                        if (phaseConflict) append(". Переснимите фото «до» и «после»: одинаковый файл отмечен обеими фазами")
+                        if (itemConflict) append(". Один и тот же файл отмечен в разных пунктах; нужны отдельные кадры")
+                        if (("before" in duplicatedPhases && beforeCount < policy.before) ||
+                            ("after" in duplicatedPhases && afterCount < policy.after)) {
+                            append(". Повторяющийся файл засчитан один раз; добавьте отдельный снимок")
+                        }
+                        append(".")
+                    }
+                    add(details)
                 }
             } else {
                 val angles = server.map { it.phase to it.viewKey } + local.map { it.phase to it.viewKey }

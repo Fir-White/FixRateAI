@@ -18,6 +18,7 @@ import { Icon } from "@/shared/ui/Icon";
 import { AnalysisTimerBadge, PhotoReviewCard } from "@/entities/execution/PhotoReviewCard";
 import { EvidenceComparison } from "@/entities/execution/EvidenceComparison";
 import { ChecklistSummary } from "@/entities/execution/ChecklistSummary";
+import { photoPolicyLabel } from "@/shared/lib/evidence";
 import { Callout } from "@/shared/ui/Callout";
 import { FormField, Textarea } from "@/shared/ui/Form";
 import { InfoItem, InfoList } from "@/shared/ui/InfoList";
@@ -150,7 +151,26 @@ export function QualityTaskPage() {
               title="Фотографии исполнителя"
               description="Сравнение по пункту чек-листа и одинаковому ракурсу"
             />
-            <div className="p-5 sm:p-6">
+            <div className="space-y-4 p-5 sm:p-6">
+              {execution?.checklist.some(item => item.photoPolicy != null || item.photoRequired) && (
+                <div className="rounded-xl border border-line px-4 py-3 text-xs text-muted space-y-1" aria-label="Сохранённые требования к фотографиям">
+                  <p className="font-semibold text-ink-soft">Сохранённые требования наряда к фото</p>
+                  <ul className="space-y-1">
+                    {execution.checklist.filter(item => item.photoPolicy != null || item.photoRequired).map(item => {
+                      const beforeCount = execution.photos.filter(p => p.checklistItemId === item.id && p.phase === "before").length;
+                      const afterCount = execution.photos.filter(p => p.checklistItemId === item.id && p.phase === "after").length;
+                      const rule = item.photoPolicy
+                        ? `${photoPolicyLabel(item.photoPolicy)}${item.photoPolicy.view_key ? ` · Ракурс: ${item.photoPolicy.view_key}` : ""}${item.photoPolicy.view_note ? ` · ${item.photoPolicy.view_note}` : ""}`
+                        : "По прежнему правилу: фото до и после с одного ракурса";
+                      return (
+                        <li key={item.id} className="[overflow-wrap:anywhere]">
+                          <span className="text-ink">{item.text}</span> — {rule} (приложено: до — {beforeCount}, после — {afterCount})
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
               <EvidenceComparison photos={execution?.photos ?? []} checklist={execution?.checklist ?? []} />
             </div>
           </Card>

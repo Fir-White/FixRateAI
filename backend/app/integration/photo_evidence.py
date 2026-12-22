@@ -63,6 +63,7 @@ def photo_requirements(checklist, photos, order_equipment_ids):
     pairs = defaultdict(set)
     phase_by_sha = defaultdict(set)
     slots_by_sha = defaultdict(set)
+    uploads_per_slot_sha = defaultdict(int)
     errors = []
     quantitative = any(
         item.get("photoPolicy") is not None and any(item["photoPolicy"][phase] for phase in PHOTO_PHASES)
@@ -90,12 +91,15 @@ def photo_requirements(checklist, photos, order_equipment_ids):
         phase_by_sha[sha].add(photo.stage)
         policy = items[item_id].get("photoPolicy")
         if policy and policy[photo.stage] > 0 and (not policy.get("view_key") or policy["view_key"] == view):
-            slots_by_sha[sha].add((item_id, photo.stage))
+            slot = (item_id, photo.stage)
+            slots_by_sha[sha].add(slot)
+            uploads_per_slot_sha[slot, sha] += 1
 
     paired_items = {item_id for (item_id, _, _), phases in pairs.items() if set(PHOTO_PHASES) <= phases}
     counts = defaultdict(int)
     phase_conflicts = defaultdict(set)
     item_conflicts = set()
+    duplicate_phases = defaultdict(set)
     for sha, slots in slots_by_sha.items():
         if len(phase_by_sha[sha]) > 1:
             for item_id, _ in slots:
@@ -103,7 +107,10 @@ def photo_requirements(checklist, photos, order_equipment_ids):
         elif len(slots) > 1:
             item_conflicts.update(item_id for item_id, _ in slots)
         else:
-            counts[next(iter(slots))] += 1
+            slot = next(iter(slots))
+            counts[slot] += 1
+            if uploads_per_slot_sha[slot, sha] > 1:
+                duplicate_phases[slot[0]].add(slot[1])
 
     results = []
     for index, item in enumerate(checklist, 1):
@@ -124,8 +131,10 @@ def photo_requirements(checklist, photos, order_equipment_ids):
             deficits = [f"«{label}» {actual[phase]}/{minimums[phase]}"
                         for phase, label in zip(PHOTO_PHASES, ("до", "после")) if actual[phase] < minimums[phase]]
             conflicts = [phase for phase in PHOTO_PHASES if phase in phase_conflicts[item_id]]
+            duplicates = [phase for phase in PHOTO_PHASES if phase in duplicate_phases[item_id]]
             result = dict(mode="minimums", ready=not deficits, counts=actual, minimums=minimums,
-                          view_key=view, phase_conflicts=conflicts, item_conflict=item_id in item_conflicts)
+                          view_key=view, phase_conflicts=conflicts, item_conflict=item_id in item_conflicts,
+                          duplicate_phases=duplicates)
             if deficits:
                 explanation = f"Пункт {index} — не хватает уникальных фото: {', '.join(deficits)}"
                 if view:
@@ -134,6 +143,8 @@ def photo_requirements(checklist, photos, order_equipment_ids):
                     explanation += ". Переснимите фото «до» и «после»: одинаковый файл отмечен обеими фазами"
                 if item_id in item_conflicts:
                     explanation += ". Один и тот же файл отмечен в разных пунктах; нужны отдельные кадры"
+                if duplicates and any(actual[phase] < minimums[phase] for phase in duplicates):
+                    explanation += ". Повторяющийся файл засчитан один раз; добавьте отдельный снимок"
                 errors.append(explanation)
         results.append(dict(checklist_item_id=item_id, **result))
     return results, errors

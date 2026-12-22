@@ -216,6 +216,24 @@ internal fun EngineerScreen(model: FieldViewModel, bundle: Bundle, ui: FieldUi) 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(check.text, style = MaterialTheme.typography.titleSmall)
                     Text(answerLabel(check), style = MaterialTheme.typography.bodyMedium)
+                    val policy = check.photoPolicy
+                    val itemPhotos = report.photos.filter { it.checklistItemId == check.id }
+                    val beforeCount = itemPhotos.count { it.phase == "before" }
+                    val afterCount = itemPhotos.count { it.phase == "after" }
+                    if (policy != null) {
+                        val rule = if (check.requiresPhoto) {
+                            buildString {
+                                append("Минимум фото: до — ${policy.before}, после — ${policy.after}")
+                                policy.viewKey?.let { append(" · Ракурс: $it") }
+                                policy.viewNote?.let { append(" · $it") }
+                                append(" (приложено: до — $beforeCount, после — $afterCount)")
+                            }
+                        } else "Фото не требуются"
+                        Text(rule, style = MaterialTheme.typography.bodySmall)
+                    } else if (check.requiresPhoto) {
+                        Text("Фото до и после с одного ракурса (приложено: до — $beforeCount, после — $afterCount)",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
             if ("review" in bundle.allowedActions) item {
@@ -339,6 +357,9 @@ private fun CheckInput(check: Check, answer: String?, editable: Boolean, update:
         if (policy != null && check.requiresPhoto) {
             Text("Минимум фото: до — ${policy.before}, после — ${policy.after}.", style = MaterialTheme.typography.bodySmall)
             policy.viewKey?.let { Text("Ракурс: $it", style = MaterialTheme.typography.bodySmall) }
+            policy.viewNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        } else if (policy != null) {
+            Text("Фото не требуются.", style = MaterialTheme.typography.bodySmall)
         } else if (check.requiresPhoto) {
             Text("Два фото: до и после с одного ракурса.", style = MaterialTheme.typography.bodySmall)
         }

@@ -227,7 +227,7 @@ export type PhotoPhase = "before" | "after";
 export type PhotoRequirement = { checklist_item_id: string; ready: boolean } & (
   | { mode: "legacy" | "unconfigured" | "none" }
   | { mode: "minimums"; counts: Record<PhotoPhase, number>; minimums: Record<PhotoPhase, number>;
-      view_key: string | null; phase_conflicts: PhotoPhase[]; item_conflict?: boolean }
+      view_key: string | null; phase_conflicts: PhotoPhase[]; item_conflict?: boolean; duplicate_phases?: PhotoPhase[] }
 );
 
 export interface PhotoReadiness {
