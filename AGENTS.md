@@ -21,7 +21,7 @@
 
 - **Доска:** GitHub Project `Fir-White/projects/1` (обязательна). Поля/статусы и правила RB-001…RB-007 — `rules/github-board.md`. Скрипт `scripts/gh-project.ps1`, конфиг `.env` (`GH_PROJECT_ORG`, `GH_PROJECT_NUM`; токен — локально). Статусы: `Backlog → Ready → In progress → In review → Rework → Done`.
 - **Задача:** каждая работа — по issue на доске. Если задачи нет, а работа поручена — сначала создать issue (assignee + метка `priority: high|normal|low`) и change в `openspec/changes/`, затем перевести карточку в `In progress` (RB-005, RB-007). Задачи в `Backlog`/`Ready` заказывает владелец продукта.
-- **Ветка/коммит/PR:** `rules/git-workflow.md` (RG-001…RG-010): ветка `<type>/<номер>-<slug>`, заголовок коммита `<type>: <english summary>` + подробное русское тело, PR в `main` с `Closes #N` и описанием на русском. В `main` только через PR.
+- **Ветка/коммит/PR:** `rules/git-workflow.md` (RG-001…RG-010): ветка `<type>/<номер>-<slug>` от `dev`, заголовок коммита `<type>: <english summary>` + подробное русское тело, PR в `dev` с `Closes #N` и описанием на русском. В `dev` только через PR. `main` — релизный срез: обновляется отдельно финальным merge/коммитом владельца после готовности этапа.
 - **Ревью:** независимый ревьюер (не автор; допускается `fixrate-independent-reviewer`) берёт PR, записывает себя в поле `Ревьюер` (`gh-project.ps1 -Issue N -Reviewer <login>`), проверяет чек-лист `rules/review.md` (RR-001…RR-004). Замечания → `Rework` + правило в `rules/`; approve → merge → `Done`, поле `Ревьюер` очищается.
 - **Security/тесты:** `rules/security.md` (RSec-001…007) и `rules/testing.md` (RT-001…RT-010) обязательны наравне с разделами ниже. Перед коммитом установлен и пройден pre-commit (`.pre-commit-config.yaml`).
 
