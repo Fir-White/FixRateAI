@@ -500,7 +500,7 @@ def _sync_schedule_rule_equipment(v, analysis, plan, system_id, recognized, rows
     if not recognized or not bindings:
         return 0
     eq_rows = db.execute(text("""
-        SELECT equipment_id, properties->>'source_row' AS source_row
+        SELECT equipment_id, name, properties->>'source_row' AS source_row
         FROM equipment
         WHERE site_id=:site AND system_id=:system AND status<>'retired'
     """), dict(site=site, system=system_id)).mappings().all()
@@ -509,7 +509,12 @@ def _sync_schedule_rule_equipment(v, analysis, plan, system_id, recognized, rows
         for r in eq_rows
         if r["source_row"] and str(r["source_row"]).isdigit()
     }
-    if not eq_by_row:
+    eq_by_name = {
+        re.sub(r"\s+", " ", (r["name"] or "").lower().replace("ё", "е")).strip(): r["equipment_id"]
+        for r in eq_rows
+        if r["name"]
+    }
+    if not eq_by_row and not eq_by_name:
         return 0
     op_ids = list({str(binding[0]) for binding in bindings.values()})
     rule_rows = db.execute(text("""
@@ -539,6 +544,10 @@ def _sync_schedule_rule_equipment(v, analysis, plan, system_id, recognized, rows
                 target_eq_ids.add(eq_by_row[int(prow)])
         if row in eq_by_row:
             target_eq_ids.add(eq_by_row[row])
+        if not target_eq_ids and op.get("section"):
+            sec_key = re.sub(r"\s+", " ", str(op["section"]).lower().replace("ё", "е")).strip()
+            if sec_key in eq_by_name:
+                target_eq_ids.add(eq_by_name[sec_key])
         for rule in rules_by_op.get(str(binding[0]), ()):
             for eq_id in target_eq_ids:
                 res = db.execute(text("""
@@ -558,7 +567,7 @@ def _sync_schedule_components(v, analysis, checksum, plan, system_id, recognized
     if not recognized:
         return 0
     eq_rows = db.execute(text("""
-        SELECT equipment_id, properties->>'source_row' AS source_row
+        SELECT equipment_id, name, properties->>'source_row' AS source_row
         FROM equipment
         WHERE site_id=:site AND system_id=:system AND status<>'retired'
     """), dict(site=site, system=system_id)).mappings().all()
@@ -567,7 +576,12 @@ def _sync_schedule_components(v, analysis, checksum, plan, system_id, recognized
         for r in eq_rows
         if r["source_row"] and str(r["source_row"]).isdigit()
     }
-    if not eq_by_row:
+    eq_by_name = {
+        re.sub(r"\s+", " ", (r["name"] or "").lower().replace("ё", "е")).strip(): r["equipment_id"]
+        for r in eq_rows
+        if r["name"]
+    }
+    if not eq_by_row and not eq_by_name:
         return 0
     existing_rows = db.execute(text("""
         SELECT equipment_id, lower(trim(name)) AS norm_name
@@ -584,6 +598,9 @@ def _sync_schedule_components(v, analysis, checksum, plan, system_id, recognized
             if prow is not None and int(prow) in eq_by_row:
                 fallback_eq = eq_by_row[int(prow)]
                 break
+        if not fallback_eq and op.get("section"):
+            sec_key = re.sub(r"\s+", " ", str(op["section"]).lower().replace("ё", "е")).strip()
+            fallback_eq = eq_by_name.get(sec_key)
         for comp in op.get("components") or []:
             comp_row = comp.get("row")
             eq_id = eq_by_row.get(int(comp_row)) if comp_row is not None else None
@@ -639,8 +656,11 @@ def sync_draft_rules(v, analysis, checksum, plan):
         code = f"clarification-row-{op['row']}"
         bindings[code] = (op["operation_id"], 1)
         rows.append((op["row"], code))
-    return _create_draft_rules(v, analysis, checksum, plan, plan["system_id"],
-                               operations, rows, bindings)
+    created_rules = _create_draft_rules(v, analysis, checksum, plan, plan["system_id"],
+                                        operations, rows, bindings)
+    _sync_schedule_rule_equipment(v, analysis, plan, plan["system_id"], operations, rows, bindings)
+    _sync_schedule_components(v, analysis, checksum, plan, plan["system_id"], operations)
+    return created_rules
 
 
 def register_school_source(v, analysis, content, checksum, *, _locked=False):

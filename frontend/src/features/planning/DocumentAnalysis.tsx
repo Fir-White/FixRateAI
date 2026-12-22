@@ -9,7 +9,7 @@ import {useSession} from '@/shared/session/SessionContext';
 import {hasPermission} from '@/shared/lib/roles';
 import {TrainingBoard} from './TrainingBoard';
 import {WorkList} from './SourceCalendar';
-import {ClarificationsPanel} from './ClarificationsPanel';
+import {ClarificationsPanel,RowClarification} from './ClarificationsPanel';
 import {AnalysisExcelEditor} from './AnalysisExcelEditor';
 import type {Calendar} from './SourceCalendar';
 
@@ -29,6 +29,32 @@ type Run={analysis_id:string;book_id?:string;filename:string;version:number;stat
       done?:number;steps?:number;stage?:string;cells?:number;checked?:number};mapped?:number;reused_blocks?:number;
     blocks_finished?:number;blocks_total?:number;external_requests?:number;issues?:(string|{code:string})[]}};
 type CalendarResponse={calendar:Calendar|null;notice?:string};
+type Candidate={id:string;kind:string;value:string;evidence:{sheet:string;address:string};
+  effect?:string;attributes?:Record<string,{sheet:string;address:string;text:string}>;
+  registry?:{equipment_id:string};reason?:string;calendar_issue?:string;
+  verified_row?:{fields:Record<string,{sheet:string;address:string;text:string}>};
+  measurement?:{amount:string;unit:string}|null;
+  material?:{modification:string;unit:string;asset_code?:string;state:string;price?:string;currency?:string;price_analysis_id?:string};
+  relations?:{id:string;kind:string;target_id:string}[]};
+type Match={state:string;preview_sha256?:string;previous_analysis_id?:string;matches:{equipment_id:string;name:string;revision:number}[]};
+const fieldLabels:Record<string,string>={name:'Название',system_code:'Код системы',system_name:'Система',
+  asset_code:'Инвентарный номер',serial_number:'Серийный номер',quantity:'Количество'};
+const kinds:Record<string,string>={equipment:'Оборудование',component:'Комплектующее',system:'Система',location:'Место',
+  operation:'Работа',norm:'Регламент',periodicity:'Периодичность',route:'Маршрут',point:'Точка обхода',time_window:'Окно',
+  mark:'Отметка',shift:'Смена',price:'Цена',resource:'Ресурс',duration:'Длительность',labor:'Трудозатраты',
+  ambiguity:'Неоднозначность',conflict:'Противоречие',duplicate:'Возможный дубль',item_code:'Артикул',
+  modification:'Модификация',unit:'Единица измерения',currency:'Валюта'};
+const effects:Record<string,string>={create:'Оборудование добавлено в реестр',fill_serial:'Серийный номер дополнен',
+  calendar:'Распознано в составе графика.',system_create:'Система добавлена',system_support:'Система уже есть в реестре',
+  support:'Подтверждено источником без изменения полей',changed:'Запись изменилась после импорта',
+  conflict:'Противоречие в источниках',waiting:'Ожидается система',confirmed:'Связь подтверждена инженером'};
+const reasons:Record<string,string>={identity:'Уточните объект обслуживания',conflict:'Противоречие в источнике',
+  unit:'Уточните единицу измерения',missing:'Не хватает данных',scope:'Уточните область действия',
+  meaning:'Уточните значение',relation:'Проверьте связь'};
+const links:Record<string,string>={belongs_to:'относится к',installed_in:'возможная установка в',requires:'требует',
+  serviced_by:'обслуживается по',part_of:'часть',priced_at:'цена',located_at:'расположение',references:'ссылка'};
+const units:Record<string,string>={person_minute:'чел.-мин',minute:'мин',day:'сут.',week:'нед.',month:'мес.',year:'г.'};
+const cellColumn=(cell?:string)=>cell?.match(/^[A-Za-z]+/)?.[0]?.toUpperCase();
 const states:Record<string,string>={queued:'В очереди',running:'Обрабатывается',partial:'Нужна проверка',
   completed:'Готово',failed:'Ошибка обработки',cancelled:'Остановлено'};
 const stateTone:Record<string,string>={queued:'bg-white/[0.06] text-ink-soft',running:'bg-accent/15 text-accent',
@@ -49,6 +75,104 @@ const pending=(run:Run)=>!!run.batch_pending||['queued','running'].includes(run.
 const message=(e:unknown)=>e instanceof Error?e.message:'Нет ответа от сервера';
 const errorText=(code?:string)=>code?(errorLabels[code]??'Не удалось завершить обработку документа. Файл сохранён.'):'';
 const sessionStates:Record<string,string>={draft:'Черновик',approved:'Согласован',released:'Наряды сформированы'};
+
+function EvidenceMatch({path}:{path:string}){
+  const [match,setMatch]=useState<Match>();
+  const [reason,setReason]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const key=useRef('');
+  async function check(confirm=false){
+    setBusy(true);setError('');
+    try{
+      if(confirm&&match?.state==='exact'){
+        const target=match.matches[0];
+        key.current ||= crypto.randomUUID();
+        await request(path+'/confirm',{method:'POST',body:JSON.stringify({request_id:key.current,
+          equipment_id:target.equipment_id,equipment_revision:target.revision,preview_sha256:match.preview_sha256,
+          reason:reason.trim()})});
+        setMatch({state:'confirmed',matches:[target]});
+      }else{
+        const result=await request<Match>(path);
+        setMatch(result);
+        if(result.previous_analysis_id&&!reason)setReason('Повторная сверка той же ячейки и неизменённой ревизии оборудования');
+        key.current='';
+      }
+    }catch(e){setError(message(e));}finally{setBusy(false);}
+  }
+  return <div className="space-y-2">
+    {(!match||error)&&<Button size="sm" variant="secondary" disabled={busy} onClick={()=>void check()}>Сверить с реестром</Button>}
+    {match?.state==='exact'&&<div className="space-y-2 text-xs">
+      {match.previous_analysis_id&&<Link className="text-accent underline" to={`?mode=documents&analysis=${match.previous_analysis_id}`}>
+        Вы подтверждали эту связь ранее. Открыть основание</Link>}
+      <p>{match.matches[0].name} · ревизия {match.matches[0].revision}. Подтверждается только ссылка на источник.</p>
+      <label className="block">Основание связи<input className="mt-1 block w-full rounded-lg border border-line bg-canvas-soft px-3 py-1.5 text-ink" maxLength={1000}
+        disabled={busy} value={reason} onChange={e=>{key.current='';setReason(e.target.value);}}/></label>
+      <Button size="sm" disabled={busy||!reason.trim()} onClick={()=>void check(true)}>Подтвердить связь</Button>
+    </div>}
+    {match&&match.state!=='exact'&&<p role="status" className="text-xs text-muted">{match.state==='confirmed'?'Связь подтверждена':
+      match.state==='historical'?'Это архивная версия':match.state==='conflict'?'Оборудование изменилось после подтверждения':
+        'Нет однозначного совпадения по коду'}</p>}
+    {error&&<p role="alert" className="text-xs text-rose-300">{error}</p>}
+  </div>;
+}
+
+function Candidates({id,waiting,onOpenRow,calendar,onClarified}:{
+  id:string;waiting:boolean;onOpenRow:(row:number,sheet?:string,column?:string)=>void;
+  calendar:Calendar|null;onClarified:()=>void;
+}){
+  const [offset,setOffset]=useState(0);
+  const [view,setView]=useState('review');
+  const path=`${base}/${encodeURIComponent(id)}/candidates`;
+  const clarificationsPath=`${base}/${encodeURIComponent(id)}`;
+  const query=useApiQuery(()=>request<Page<Candidate>>(`${path}?offset=${offset}&limit=25&view=${view}`),[path,offset,waiting,view]);
+  if(!query.data)return <p role="status" className="text-sm text-muted">{query.error||'Загружаем распознанные записи…'}</p>;
+  const {items,total}=query.data;
+  const names=new Map(items.map(n=>[n.id,n.value]));
+  return <div className="space-y-3">
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <label className="text-sm">Показать <select className="ml-2 rounded-lg border border-line bg-canvas-soft px-3 py-1.5 text-ink" value={view} onChange={e=>{setOffset(0);setView(e.target.value);}}>
+        <option value="review">Требуют проверки</option><option value="applied">Применённые и подтверждённые</option>
+        <option value="all">Все распознанные записи</option>
+      </select></label>
+      <p className="text-sm text-muted">Найдено: {total}</p>
+    </div>
+    {!total&&<p className="text-sm text-muted">{view==='all'?'Нет распознанных записей реестра. Исходная книга сохранена.':view==='review'?'Нет записей реестра, требующих проверки.':'Нет записей по этому фильтру.'}</p>}
+    {items.map(n=>{
+      const evidenceRow=Number(n.evidence.address.match(/\d+$/)?.[0]);
+      const evidenceColumn=cellColumn(n.evidence.address);
+      return <article key={n.id} className="space-y-2 rounded-xl border border-line bg-surface p-3.5 text-sm [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+          <span>{kinds[n.kind]??n.kind} · {n.evidence.sheet}!{n.evidence.address}</span>
+          {Number.isFinite(evidenceRow)&&evidenceRow>0&&<button type="button" className="font-mono font-medium text-accent hover:underline"
+            onClick={()=>onOpenRow(evidenceRow,n.evidence.sheet,evidenceColumn)}>Открыть в Excel →</button>}
+        </div>
+        <strong className="block break-words text-ink">{n.value}</strong>
+        {n.calendar_issue&&<div className="space-y-1.5 text-xs">
+          <p className="text-amber-200">{n.calendar_issue}. Работа сохранена вне графика.</p>
+          <button type="button" className="text-accent underline" onClick={()=>onOpenRow(evidenceRow,n.evidence.sheet,evidenceColumn)}>Открыть строку в таблице</button>
+        </div>}
+        {calendar&&Number.isFinite(evidenceRow)&&evidenceRow>0&&<RowClarification calendar={calendar} path={clarificationsPath}
+          row={evidenceRow} sheet={n.evidence.sheet} onResolved={onClarified}/>}
+        {n.effect&&effects[n.effect]&&<p className="text-xs text-ink-soft">{effects[n.effect]}</p>}
+        {n.reason&&<p className="text-xs text-amber-200">{reasons[n.reason]??n.reason}</p>}
+        {Object.entries(n.attributes??{}).map(([field,ref])=>
+          <p key={field} className="break-words text-xs text-ink-soft">{fieldLabels[field]??kinds[field]??field}: {ref.text} · {ref.sheet}!{ref.address}</p>)}
+        {n.registry?.equipment_id&&['create','support','fill_serial'].includes(n.effect??'')&&
+          <Link className="inline-block text-xs text-accent underline" to={`/equipment/${n.registry.equipment_id}`}>Открыть карточку оборудования →</Link>}
+        {n.verified_row&&<details className="text-xs text-muted">
+          <summary className="cursor-pointer">Исходные ячейки строки</summary>
+          {Object.values(n.verified_row.fields).map(f=><p key={f.address}>{f.sheet}!{f.address} · {f.text}</p>)}
+        </details>}
+        {n.measurement?<p className="text-xs text-muted">В единицах расчёта: {n.measurement.amount} {units[n.measurement.unit]??n.measurement.unit}. Норма не утверждена.</p>:
+          n.measurement===null&&<p className="text-xs text-amber-200">Значение или единица требуют уточнения. В расчёт не включено.</p>}
+        {n.relations?.map(r=><p key={r.id} className="text-xs text-muted">Связь: {links[r.kind]??r.kind} → {names.get(r.target_id)??'связанная запись'}</p>)}
+        {n.kind==='equipment'&&<EvidenceMatch path={`${path}/${n.id}/matches`}/>}
+      </article>;
+    })}
+    <Pager offset={offset} total={total} size={25} onChange={setOffset}/>
+  </div>;
+}
 
 function BookHistory({book,current,mayEdit,onRestored}:{
   book:string;current:string;mayEdit?:boolean;
@@ -332,6 +456,19 @@ function AnalysisResult({id,onChanged,onRequestDelete}:{id:string;onChanged:()=>
   const dismissExcelHint=()=>{
     setParams(prev=>{const p=new URLSearchParams(prev);clearExcelParams(p);return p;});
   };
+  const openExcelRow=(row:number,sheet?:string,column?:string)=>{
+    setParams(prev=>{
+      const p=new URLSearchParams(prev);
+      p.set('tab','excel');
+      clearExcelParams(p);
+      p.set('excelRow',String(row));
+      p.set('excelNonce',crypto.randomUUID());
+      if(sheet)p.set('sheet',sheet);else p.delete('sheet');
+      const cell=cellColumn(column);
+      if(cell)p.set('excelColumn',cell);else p.delete('excelColumn');
+      return p;
+    });
+  };
   const backToDocuments=()=>{
     setParams(prev=>{
       const p=new URLSearchParams(prev);
@@ -364,6 +501,16 @@ function AnalysisResult({id,onChanged,onRequestDelete}:{id:string;onChanged:()=>
     {run.state==='cancelled'&&!m.undone&&<Callout>Анализ остановлен. Сохранённые ранее версии плана остаются доступными.</Callout>}
     <BackgroundStatus run={run}/>
     {['queued','running'].includes(run.state)&&<ImportActions run={run} key={run.revision} onChanged={onChanged}/>}
+    {m.engineering&&!m.undone&&<details className="text-xs text-muted">
+      <summary className="cursor-pointer hover:text-ink">Сводка автоматического разбора</summary>
+      <div className="mt-1.5 space-y-1">
+        <p>Извлечено напрямую: {m.engineering.entities}. Строк по правилам: {m.engineering.rows} · правил: {m.engineering.rules}. Неоднозначностей: {m.engineering.ambiguities}.</p>
+        <p>Разрешённых ячеек в контексте: {m.engineering.context_cells}. Предложено связей: {m.relation_count??0}.</p>
+        {!!m.engineering.local_facts&&<p>Дополнительно подтверждено по столбцам Excel: {m.engineering.local_facts}.</p>}
+        {!!m.engineering.rejected_links&&<p>Связей без подтверждения в строке работы: {m.engineering.rejected_links}. Они исключены из результата.</p>}
+        {!!m.engineering.rejected&&<p>Отклонено предложений: {m.engineering.rejected}.</p>}
+      </div>
+    </details>}
     {m.engineering&&!m.undone&&!!m.engineering.rejected&&<Callout tone="warning">Отклонено предложений ИИ: {m.engineering.rejected}. Сверьте данные с таблицей Excel.</Callout>}
     {!m.undone&&!!(m.created_equipment||m.updated_equipment||m.unchanged_equipment)&&<p className="text-sm text-muted">
       Оборудование объекта: добавлено — {m.created_equipment??0}, обновлено — {m.updated_equipment??0}, без изменений — {m.unchanged_equipment??0}.{' '}
@@ -406,19 +553,36 @@ function AnalysisResult({id,onChanged,onRequestDelete}:{id:string;onChanged:()=>
           }}/>}</div>}
 
     {activeTab==='review'&&(()=>{
-      const notes=(calendarQuery.data?.calendar?.review??[]).filter(
+      const cal=calendarQuery.data?.calendar??null;
+      const notes=(cal?.review??[]).filter(
         note=>note.includes('интервалы отличаются')||note.includes('ожидалось')||note.includes('отсутствует длительность')
       );
+      const hasCandidates=(m.candidate_count??0)>0||((m.registry_review??0)+(m.registry_conflicts??0)+(m.registry_waiting??0))>0;
       return <div className="space-y-4">
-        {calendarQuery.data?.calendar
-          ? <ClarificationsPanel
-              calendar={calendarQuery.data.calendar}
+        {cal ? (
+          <>
+            <ClarificationsPanel
+              calendar={cal}
               path={`${base}/${encodeURIComponent(id)}`}
               onResolved={onClarified}
               onOpenPlan={()=>switchTab('plan')}
+              onOpenRow={openExcelRow}
               extraNotes={notes}
             />
-          : <p className="text-sm text-muted">Загружаем результаты проверки…</p>}
+            {hasCandidates&&<details className="rounded-xl border border-[#1a2a31] bg-[#101c22]/80 px-5 py-3.5 text-sm">
+              <summary className="cursor-pointer font-medium text-ink-soft hover:text-ink">
+                Сверка оборудования и систем с реестром ({m.candidate_count??0})
+              </summary>
+              <div className="mt-3 border-t border-[#1a2a31] pt-3">
+                <Candidates id={id} waiting={pending(run)} onOpenRow={openExcelRow} calendar={cal} onClarified={onClarified}/>
+              </div>
+            </details>}
+          </>
+        ) : calendarQuery.status==='loading' ? (
+          <p className="text-sm text-muted">Загружаем результаты проверки…</p>
+        ) : (
+          <Candidates id={id} waiting={pending(run)} onOpenRow={openExcelRow} calendar={null} onClarified={onClarified}/>
+        )}
       </div>;
     })()}
 

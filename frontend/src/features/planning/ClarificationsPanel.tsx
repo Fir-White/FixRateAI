@@ -11,6 +11,7 @@ const statusLabel:Record<string,string>={
   partially_resolved:'Частично заполнено',
 };
 const errorMessage=(e:unknown)=>e instanceof Error?e.message:'Не удалось сохранить решение';
+const cellCol=(cell?:string)=>cell?.match(/^[A-Za-z]+/)?.[0]?.toUpperCase();
 
 function defaultSelected(item:Clarification){
   const rows=item.affected_rows??[];
@@ -199,8 +200,9 @@ function formatDiffSummary(kind:string, rows:number[], value:string, unit:'minut
   return null;
 }
 
-export function ClarificationsPanel({calendar,path,onResolved,onOpenPlan,compact=false,extraNotes=[]}:{
-  calendar:Calendar;path:string;onResolved:()=>void;onOpenPlan?:()=>void;compact?:boolean;extraNotes?:string[];
+export function ClarificationsPanel({calendar,path,onResolved,onOpenPlan,onOpenRow,compact=false,extraNotes=[]}:{
+  calendar:Calendar;path:string;onResolved:()=>void;onOpenPlan?:()=>void;
+  onOpenRow?:(row:number,sheet?:string,column?:string)=>void;compact?:boolean;extraNotes?:string[];
 }){
   const items=calendar.clarifications??[];
   const [busy,setBusy]=useState('');
@@ -363,7 +365,7 @@ export function ClarificationsPanel({calendar,path,onResolved,onOpenPlan,compact
       <div className="space-y-3">
         {blockingEntries.map(({item,kind,status,rows,suggestion})=>(
           <ClarificationCard key={item.id} item={item} kind={kind} status={status} locked={false} rows={rows}
-            suggestion={suggestion} priority="blocking"
+            suggestion={suggestion} priority="blocking" defaultSheet={calendar.source} onOpenRow={onOpenRow}
             busy={busy===item.id||!!batchProgress} onSend={(action,body)=>void send(item,action,body)}
             onReset={()=>void send(item,'reset')}/>
         ))}
@@ -379,7 +381,7 @@ export function ClarificationsPanel({calendar,path,onResolved,onOpenPlan,compact
       <div className="space-y-3">
         {interpretationEntries.map(({item,kind,status,rows,suggestion})=>(
           <ClarificationCard key={item.id} item={item} kind={kind} status={status} locked={false} rows={rows}
-            suggestion={suggestion} priority="interpretation"
+            suggestion={suggestion} priority="interpretation" defaultSheet={calendar.source} onOpenRow={onOpenRow}
             busy={busy===item.id||!!batchProgress} onSend={(action,body)=>void send(item,action,body)}
             onReset={()=>void send(item,'reset')}/>
         ))}
@@ -397,7 +399,14 @@ export function ClarificationsPanel({calendar,path,onResolved,onOpenPlan,compact
           <div className="mt-3 space-y-2 border-t border-[#1a2a31] pt-3 text-xs text-ink-soft">
             <p>В исходной таблице на выбранный месяц для этих строк нет отметок — они не включены в нагрузку.</p>
             {rows.length>0&&<ul className="max-h-40 space-y-1 overflow-auto rounded-lg border border-line/60 bg-canvas-soft/40 p-2.5">
-              {rows.map(({row,op})=><li key={row}><strong className="text-ink">стр. {row}</strong> · {op?.title||'строка'}{op?.frequency?` · ${op.frequency}`:''}</li>)}
+              {rows.map(({row,op})=>{
+                const col=cellCol(item.source_column)||cellCol(op?.title_cell)||'B';
+                return <li key={row} className="flex flex-wrap items-center justify-between gap-2">
+                  <span><strong className="text-ink">стр. {row}</strong> · {op?.title||'строка'}{op?.frequency?` · ${op.frequency}`:''}</span>
+                  {onOpenRow&&<button type="button" className="font-mono text-[11px] font-medium text-accent hover:underline"
+                    onClick={()=>onOpenRow(row,item.sheet??op?.sheet??calendar.source,col)}>{col}{row} →</button>}
+                </li>;
+              })}
             </ul>}
           </div>
         </details>
@@ -411,7 +420,7 @@ export function ClarificationsPanel({calendar,path,onResolved,onOpenPlan,compact
         <div className="mt-3 space-y-2.5 border-t border-[#1a2a31] pt-3">
           {resolvedEntries.map(({item,kind,status,rows,suggestion})=>(
             <ClarificationCard key={item.id} item={item} kind={kind} status={status} locked={status==='confirmed'} rows={rows}
-              suggestion={suggestion} priority="resolved"
+              suggestion={suggestion} priority="resolved" defaultSheet={calendar.source} onOpenRow={onOpenRow}
               busy={busy===item.id||!!batchProgress} onSend={(action,body)=>void send(item,action,body)}
               onReset={()=>void send(item,'reset')}/>
           ))}
@@ -431,7 +440,7 @@ export function ClarificationsPanel({calendar,path,onResolved,onOpenPlan,compact
   </section>;
 }
 
-function ClarificationCard({item,kind,status,locked,rows,suggestion,priority,busy,onSend,onReset,onlyRows}:{
+function ClarificationCard({item,kind,status,locked,rows,suggestion,priority,busy,onSend,onReset,onlyRows,defaultSheet,onOpenRow}:{
   item:Clarification;kind:string;status:string;locked:boolean;
   rows:{row:number;op?:Work}[];
   suggestion?:Suggestion|null;
@@ -440,6 +449,8 @@ function ClarificationCard({item,kind,status,locked,rows,suggestion,priority,bus
   onSend:(action:'confirm'|'defer',body:Record<string,unknown>)=>void;
   onReset:()=>void;
   onlyRows?:number[];
+  defaultSheet?:string;
+  onOpenRow?:(row:number,sheet?:string,column?:string)=>void;
 }){
   const [selected,select]=useState<number[]>(()=>onlyRows??defaultSelected(item));
   const [value,setValue]=useState(()=>
@@ -504,6 +515,14 @@ function ClarificationCard({item,kind,status,locked,rows,suggestion,priority,bus
       <div className="min-w-0">
         <strong className="break-words text-ink">{item.title}</strong>
         {item.sheet&&<span className="ml-2 text-xs text-muted">лист «{item.sheet}»</span>}
+        {onOpenRow&&rows.length===1&&(()=>{
+          const r0=rows[0];
+          const col=cellCol(item.source_column)||cellCol(r0.op?.source)||cellCol(r0.op?.title_cell)||'B';
+          return <button type="button" className="ml-2 font-mono text-xs font-medium text-accent hover:underline"
+            onClick={()=>onOpenRow(r0.row,item.sheet??r0.op?.sheet??defaultSheet,col)}>
+            Ячейка {col}{r0.row} →
+          </button>;
+        })()}
       </div>
       <span className={`rounded px-2 py-0.5 text-xs font-medium ${
         status==='confirmed'||status==='inherited'?'bg-emerald-400/15 text-emerald-200':
@@ -548,15 +567,24 @@ function ClarificationCard({item,kind,status,locked,rows,suggestion,priority,bus
           </button>)}
         </div>
         <div className="max-h-40 space-y-1 overflow-auto rounded-lg border border-line/60 bg-canvas-soft/50 p-2 text-xs">
-          {rows.map(({row,op})=><label key={row} className="flex items-start gap-2 cursor-pointer">
-            <input type="checkbox" className="mt-0.5" checked={selected.includes(row)} disabled={busy}
-              onChange={e=>select(e.target.checked?[...selected,row]:selected.filter(r=>r!==row))}/>
-            <span className="text-ink-soft">
-              <strong className="text-ink">стр. {row}</strong> · {op?.title||'строка'}
-              {op?.kind?` · ${op.kind}`:''}{op?.frequency?` · ${op.frequency}`:''}
-              {op?.minutes?` · ${op.minutes} мин`:''}
-            </span>
-          </label>)}
+          {rows.map(({row,op})=>{
+            const col=cellCol(item.source_column)||cellCol(op?.source)||cellCol(op?.title_cell)||'B';
+            return <div key={row} className="flex items-start justify-between gap-2">
+              <label className="flex min-w-0 items-start gap-2 cursor-pointer">
+                <input type="checkbox" className="mt-0.5" checked={selected.includes(row)} disabled={busy}
+                  onChange={e=>select(e.target.checked?[...selected,row]:selected.filter(r=>r!==row))}/>
+                <span className="text-ink-soft">
+                  <strong className="text-ink">стр. {row}</strong> · {op?.title||'строка'}
+                  {op?.kind?` · ${op.kind}`:''}{op?.frequency?` · ${op.frequency}`:''}
+                  {op?.minutes?` · ${op.minutes} мин`:''}
+                </span>
+              </label>
+              {onOpenRow&&<button type="button" className="shrink-0 font-mono text-[11px] font-medium text-accent hover:underline"
+                onClick={()=>onOpenRow(row,item.sheet??op?.sheet??defaultSheet,col)}>
+                {col}{row} →
+              </button>}
+            </div>;
+          })}
         </div>
       </div>)}
 
