@@ -59,6 +59,6 @@ FixRate AI помогает главному инженеру службы эк�
 ## Процесс
 
 - Доска: GitHub Projects `Fir-White/projects/1`, правила `rules/github-board.md` (RB-001…RB-007).
-- Ветки/коммиты/PR: `rules/git-workflow.md` (RG-001…RG-010): `<type>/<issue>-<slug>`, PR в `main` с `Closes #N`, независимое ревью.
+- Ветки/коммиты/PR: `rules/git-workflow.md` (RG-001…RG-010): ветка `<type>/<issue>-<slug>` от `dev`, PR в `dev` с `Closes #N`, независимое ревью. `main` — релизный срез и обновляется отдельно финальным merge/коммитом владельца.
 - Спецификации: OpenSpec, путь change → code → test → review → merge → archive.
 - Знания: актуальные решения и контекст — `llm-wiki/` (без переноса устаревшей истории).

@@ -22,3 +22,8 @@
 - Затрагивает спецификации `openspec/specs/document-analysis/spec.md`, `openspec/specs/source-workbook/spec.md`, `openspec/specs/workload-planning/spec.md`.
 - Не нарушает `PRODUCT_BOUNDARIES.md`: оригинал `.xlsx` неизменяем, формулы/макросы не исполняются, внешние ИИ-вызовы отключены по умолчанию (`TL04`), автоприёмка отсутствует.
 - Открытые вопросы заказчика (`Q-01`, `Q-06`, `Q-18`, `Q-19`) сохраняются в `docs/product/OPEN_QUESTIONS.md` и не подменяются допущениями в коде.
+
+### Публикация и доска
+
+- Открыт PR #41 в `dev`: https://github.com/Fir-White/FixRateAI/pull/41 (`Closes #29`), ревьюер запрошен: `krangras`.
+- Примечание по `RB-002`: у локального GitHub-токена отсутствуют права `read:project` / `project`, поэтому карточка `#29` на доске `Fir-White/projects/1` требует ручного перевода в `In review` через веб-интерфейс GitHub Projects.
