@@ -238,7 +238,8 @@ def _delete_created_equipment(session, site, book_id, created, counts):
             OR EXISTS(SELECT 1 FROM work_consumptions w WHERE w.site_id=:site AND w.equipment_id=e.equipment_id)
             OR EXISTS(SELECT 1 FROM published_catalog_obligations p WHERE p.site_id=:site AND p.equipment_id=e.equipment_id)
             OR EXISTS(SELECT 1 FROM evidence_files v WHERE v.site_id=:site AND v.equipment_id=e.equipment_id)
-            OR EXISTS(SELECT 1 FROM equipment_components ec WHERE ec.site_id=:site AND ec.equipment_id=e.equipment_id)
+            OR EXISTS(SELECT 1 FROM equipment_components ec WHERE ec.site_id=:site AND ec.equipment_id=e.equipment_id
+                AND ec.position_code NOT LIKE 'EXCEL-R%')
             OR EXISTS(SELECT 1 FROM component_lifecycle_commands c WHERE c.site_id=:site
                 AND (c.equipment_id=e.equipment_id OR EXISTS (
                     SELECT 1 FROM equipment_components ec WHERE ec.site_id=:site

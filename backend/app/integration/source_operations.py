@@ -343,6 +343,8 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
             AND sheet=:sheet AND source_row=:row AND operation_template_id IS NULL"""), links)
     draft_rules = _create_draft_rules(v, analysis, checksum, plan, system, recognized, rows, bindings)
     synced_equipment = _sync_schedule_equipment(v, analysis, checksum, plan, system, inferred_group)
+    linked_rule_eq = _sync_schedule_rule_equipment(v, analysis, plan, system, recognized, rows, bindings)
+    created_components = _sync_schedule_components(v, analysis, checksum, plan, system, recognized)
     summary = dict(
         school_operations=len(links),
         school_created_operations=len(create),
@@ -351,6 +353,8 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
         source_tasks=len(plan.get("tasks", [])),
         draft_rules_created=draft_rules,
         created_equipment=synced_equipment,
+        rule_equipment_links=linked_rule_eq,
+        created_components=created_components,
         school_groups=sum(1 for op in recognized if op.get("group")),
         school_points=sum(len(op.get("parts") or []) - 1 for op in recognized if op.get("parts")),
         school_components=sum(len(op.get("components") or []) for op in recognized),
@@ -464,6 +468,161 @@ def _create_draft_rules(v, analysis, checksum, plan, system_id, recognized, rows
                    dict(analysis_id=str(analysis), source_sha256=checksum,
                         operation_template_id=str(item["operation_template_id"]),
                         source_row=item["row"], publication_status="draft"))
+    return created
+
+
+def _parse_positive_decimal(raw) -> Decimal | None:
+    if raw is None:
+        return None
+    cleaned = re.sub(r"\s+", "", str(raw)).replace(",", ".")
+    match = re.search(r"(\d+(?:\.\d+)?)", cleaned)
+    if not match:
+        return None
+    try:
+        val = Decimal(match.group(1))
+    except (InvalidOperation, ValueError):
+        return None
+    return val if val > 0 else None
+
+
+def _plan_first_day(plan) -> date:
+    if plan.get("days"):
+        return date.fromisoformat(plan["days"][0]["date"])
+    month = plan.get("month")
+    if month:
+        return date.fromisoformat(month + "-01")
+    return date(int(plan.get("candidate_year") or 2027), 1, 1)
+
+
+def _sync_schedule_rule_equipment(v, analysis, plan, system_id, recognized, rows, bindings):
+    """Idempotently link draft maintenance_rules to equipment rows created from the same Excel schedule."""
+    db, site = v.session, v.principal.site_id
+    if not recognized or not bindings:
+        return 0
+    eq_rows = db.execute(text("""
+        SELECT equipment_id, properties->>'source_row' AS source_row
+        FROM equipment
+        WHERE site_id=:site AND system_id=:system AND status<>'retired'
+    """), dict(site=site, system=system_id)).mappings().all()
+    eq_by_row = {
+        int(r["source_row"]): r["equipment_id"]
+        for r in eq_rows
+        if r["source_row"] and str(r["source_row"]).isdigit()
+    }
+    if not eq_by_row:
+        return 0
+    op_ids = list({str(binding[0]) for binding in bindings.values()})
+    rule_rows = db.execute(text("""
+        SELECT maintenance_rule_id, operation_template_id, active_from
+        FROM maintenance_rules
+        WHERE site_id=:site AND system_id=:system
+          AND operation_template_id=ANY(CAST(:ops AS uuid[]))
+    """), dict(site=site, system=system_id, ops=op_ids)).mappings().all()
+    rules_by_op = {}
+    for r in rule_rows:
+        rules_by_op.setdefault(str(r["operation_template_id"]), []).append(r)
+    if not rules_by_op:
+        return 0
+    op_by_row = {(op.get("sheet") or plan.get("source"), op.get("row")): op for op in recognized}
+    linked = 0
+    for row, code in rows:
+        binding = bindings.get(code)
+        if not binding:
+            continue
+        op = op_by_row.get((plan.get("source"), row))
+        if not op:
+            continue
+        target_eq_ids = set()
+        for part in op.get("parts") or []:
+            prow = part.get("row")
+            if prow is not None and int(prow) in eq_by_row:
+                target_eq_ids.add(eq_by_row[int(prow)])
+        if row in eq_by_row:
+            target_eq_ids.add(eq_by_row[row])
+        for rule in rules_by_op.get(str(binding[0]), ()):
+            for eq_id in target_eq_ids:
+                res = db.execute(text("""
+                    INSERT INTO rule_equipment(site_id, system_id, maintenance_rule_id, equipment_id, valid_from)
+                    VALUES (:site, :system, :rule, :eq, :valid_from)
+                    ON CONFLICT (site_id, maintenance_rule_id, equipment_id, valid_from) DO NOTHING
+                """), dict(site=site, system=system_id, rule=rule["maintenance_rule_id"],
+                           eq=eq_id, valid_from=rule["active_from"]))
+                if res.rowcount:
+                    linked += 1
+    return linked
+
+
+def _sync_schedule_components(v, analysis, checksum, plan, system_id, recognized):
+    """Idempotently persist Excel-extracted components and resource limits into equipment_components."""
+    db, site = v.session, v.principal.site_id
+    if not recognized:
+        return 0
+    eq_rows = db.execute(text("""
+        SELECT equipment_id, properties->>'source_row' AS source_row
+        FROM equipment
+        WHERE site_id=:site AND system_id=:system AND status<>'retired'
+    """), dict(site=site, system=system_id)).mappings().all()
+    eq_by_row = {
+        int(r["source_row"]): r["equipment_id"]
+        for r in eq_rows
+        if r["source_row"] and str(r["source_row"]).isdigit()
+    }
+    if not eq_by_row:
+        return 0
+    existing_rows = db.execute(text("""
+        SELECT equipment_id, lower(trim(name)) AS norm_name
+        FROM equipment_components
+        WHERE site_id=:site AND removed_on IS NULL
+    """), dict(site=site)).all()
+    existing_pairs = {(r[0], r[1]) for r in existing_rows}
+    installed_on = _plan_first_day(plan)
+    created = 0
+    for op in recognized:
+        fallback_eq = None
+        for part in op.get("parts") or []:
+            prow = part.get("row")
+            if prow is not None and int(prow) in eq_by_row:
+                fallback_eq = eq_by_row[int(prow)]
+                break
+        for comp in op.get("components") or []:
+            comp_row = comp.get("row")
+            eq_id = eq_by_row.get(int(comp_row)) if comp_row is not None else None
+            eq_id = eq_id or fallback_eq
+            if not eq_id:
+                continue
+            items = list(comp.get("items") or [])
+            if not items and comp.get("component"):
+                items = [x.strip() for x in re.split(r"[,;\n]+", str(comp["component"])) if x.strip()]
+            if not items:
+                continue
+            limit = _parse_positive_decimal(comp.get("resource"))
+            basis = "Из графика Excel (требует подтверждения)" if limit is not None else None
+            for idx, item_name in enumerate(items, 1):
+                clean_name = item_name.strip()[:256]
+                if not clean_name:
+                    continue
+                key = (eq_id, clean_name.lower())
+                if key in existing_pairs:
+                    continue
+                existing_pairs.add(key)
+                comp_id = uuid4()
+                pos_code = f"EXCEL-R{comp_row or op.get('row', 0)}-{idx}"[:128]
+                db.execute(text("""
+                    INSERT INTO equipment_components(
+                        component_id, site_id, equipment_id, position_code, name,
+                        installed_on, usage_unit, initial_usage, resource_limit, resource_basis, created_by
+                    ) VALUES (
+                        :cid, :site, :eq, :pos, :name,
+                        :installed, 'hour', 0, :limit, :basis, :actor
+                    )
+                """), dict(
+                    cid=comp_id, site=site, eq=eq_id, pos=pos_code, name=clean_name,
+                    installed=installed_on, limit=limit, basis=basis, actor=v.principal.user_id,
+                ))
+                _audit(v, "equipment_components", comp_id, "import_schedule_component",
+                       dict(analysis_id=str(analysis), source_sha256=checksum,
+                            equipment_id=str(eq_id), source_row=comp_row))
+                created += 1
     return created
 
 

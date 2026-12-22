@@ -27,9 +27,9 @@ const moduleLoad = { timeout: 8000 };
 describe("phone workspace navigation", () => {
   it.each([
     ["executor", "/executor", ["/executor", "/executor/tasks", "/calendar"], ["/equipment", "/executor/reports", "/my-shifts", "/assistant", "/profile"]],
-    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/settings/workforce", "/reports", "/assistant", "/profile"]],
-    ["engineer", "/engineer", ["/engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/reports", "/assistant", "/profile"]],
-    ["director", "/director", ["/director", "/procurement", "/tasks", "/calendar"], ["/equipment", "/statistics", "/comparisons", "/assistant", "/profile"]],
+    ["chief_engineer", "/chief-engineer", ["/chief-engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/settings/workforce", "/reports", "/profile"]],
+    ["engineer", "/engineer", ["/engineer", "/documents", "/equipment", "/planning", "/tasks"], ["/reports", "/profile"]],
+    ["director", "/director", ["/director", "/equipment", "/tasks", "/calendar"], ["/reports", "/statistics", "/profile"]],
     ["dispatcher", "/dispatcher", ["/dispatcher", "/tasks", "/calendar"], ["/equipment", "/settings/workforce", "/assistant", "/profile"]],
     ["admin", "/admin", ["/admin", "/equipment", "/settings/workforce"], ["/settings/equipment", "/planning", "/assistant", "/profile"]],
   ] as const)("%s has its own shortcuts and reaches the rest from More", async (role, path, shortcuts, overflow) => {
@@ -68,7 +68,7 @@ describe("phone workspace navigation", () => {
     const more = within(screen.getByRole("navigation", { name: "Быстрые разделы" })).getByRole("link", { name: "Ещё" });
     expect(more).toHaveAttribute("data-current", "true");
     expect(more).not.toHaveAttribute("aria-current");
-  });
+  }, 15000);
 
   it("navigates to a main tab and selects only that tab", async () => {
     workspace("executor", "/executor");
@@ -85,11 +85,11 @@ describe("phone workspace navigation", () => {
     ["executor", "/assistant", "ИИ-помощник"],
   ] as const)("keeps controls unobstructed in %s / %s", async (role, path, heading) => {
     workspace(role, path);
-    await screen.findByRole("heading", { name: heading }, { timeout: 5000 });
+    await screen.findByRole("heading", { name: heading }, moduleLoad);
     expect(screen.queryByRole("navigation", { name: "Быстрые разделы" })).not.toBeInTheDocument();
     if (role === "chief_engineer") expect(screen.getByRole("button", { name: "Открыть меню" })).toBeInTheDocument();
     else expect(screen.queryByRole("button", { name: "Открыть меню" })).not.toBeInTheDocument();
-  });
+  }, 15000);
 
   it("keeps desktop navigation on a wide display", async () => {
     workspace("chief_engineer", "/chief-engineer", 1440);

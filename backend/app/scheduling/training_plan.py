@@ -48,6 +48,22 @@ def worker_slots(calendar):
     return sorted(slots)
 
 
+def available_workers_for_day(calendar, day):
+    """Return active worker slots available on the given 1-based shift day."""
+    slots = worker_slots(calendar)
+    days = calendar.get("days") or []
+    if not 1 <= day <= len(days):
+        return []
+    slot_info = days[day - 1]
+    unavailable = {int(w) for w in (slot_info.get("unavailable_workers") or [])}
+    allowed = [w for w in slots if w not in unavailable]
+    explicit = slot_info.get("available_workers")
+    if explicit is not None:
+        explicit_set = {int(w) for w in explicit}
+        allowed = [w for w in allowed if w in explicit_set]
+    return allowed
+
+
 def per_worker_loads(calendar,jobs):
     slots=worker_slots(calendar)
     index={slot:position for position,slot in enumerate(slots)}
@@ -75,9 +91,14 @@ def basis_sha256(calendar):
                 row=job.get("row"), period=job.get("period"), window=job.get("window"),
                 minutes=text(job.get("minutes")), points=job.get("points") or [],
             ))
-        days.append(dict(date=day.get("date"), worker=day.get("worker"),
+        day_entry = dict(date=day.get("date"), worker=day.get("worker"),
                          jobs=sorted(jobs, key=lambda item: (item["row"] or 0, str(item["period"]),
-                                                              str(item["window"]), str(item["points"])))))
+                                                              str(item["window"]), str(item["points"]))))
+        if day.get("unavailable_workers"):
+            day_entry["unavailable_workers"] = sorted(int(w) for w in day["unavailable_workers"])
+        if day.get("available_workers") is not None:
+            day_entry["available_workers"] = sorted(int(w) for w in day["available_workers"])
+        days.append(day_entry)
     tasks = []
     for task in calendar.get("tasks") or []:
         tasks.append(dict(
@@ -118,12 +139,14 @@ def optimize(calendar,prior=()):
         for d in range(j["window"][0],j["window"][1]+1):
             if not 1<=d<=day_count:
                 raise HTTPException(409,"Работа выходит за выбранный месяц.")
-            for w in slots:
+            for w in available_workers_for_day(calendar,d):
                 flag=model.new_bool_var(f"p_{index}_{d}_{w}")
                 flags[(d,w)]=flag
                 intervals[(d,w)].append(model.new_optional_fixed_size_interval_var(
                     start,cost,flag,f"i_{index}_{d}_{w}"))
                 load_terms[(d,w)].append(cost*flag)
+        if not flags:
+            raise InfeasibleSchedule(409,"Нет доступных сотрудников в допустимом окне работы.")
         model.add_exactly_one(flags.values())
         if j.get("points"):
             at=sum(d*1440*f for (d,_w),f in flags.items())+start
@@ -211,12 +234,17 @@ def optimize_partial(calendar,prior=()):
         for d in range(j["window"][0],j["window"][1]+1):
             if not 1<=d<=day_count:
                 raise HTTPException(409,"Работа выходит за выбранный месяц.")
-            for w in slots:
+            for w in available_workers_for_day(calendar,d):
                 flag=model.new_bool_var(f"p_{index}_{d}_{w}")
                 flags[(d,w)]=flag
                 intervals[(d,w)].append(model.new_optional_fixed_size_interval_var(
                     start,cost,flag,f"i_{index}_{d}_{w}"))
                 load_terms[(d,w)].append(cost*flag)
+        if not flags:
+            if j["id"] in pinned:
+                raise InfeasibleSchedule(409,"Закреплённая работа назначена на дату без доступных сотрудников.")
+            unplaceable[j["id"]]="no_available_workers"
+            continue
         placed_flag=model.new_bool_var(f"placed_{index}")
         model.add(sum(flags.values())==placed_flag)
         if j.get("points"):
@@ -268,6 +296,7 @@ def optimize_partial(calendar,prior=()):
     reasons={
         "duration_exceeds_fund":"Длительность работы больше фонда ТО одной смены сотрудника.",
         "duration_exceeds_window":"Длительность работы больше допустимого интервала смены или окна.",
+        "no_available_workers":"В допустимом окне нет доступных сотрудников (отсутствия или выходные).",
         "no_capacity_in_window":"В допустимом окне недостаточно свободного фонда ТО с учётом других работ.",
     }
     unplaced=[]
@@ -307,6 +336,8 @@ def validate(calendar,jobs):
             raise HTTPException(409,"Не указан сотрудник для работы.") from None
         if worker not in slots:
             raise HTTPException(409,"Выбранный сотрудник недоступен в этом графике.")
+        if worker not in available_workers_for_day(calendar,day):
+            raise HTTPException(409,"Сотрудник недоступен в выбранную смену (отсутствие или выходной).")
         slot=calendar["days"][day-1]
         start=int(j["offset"])
         end=start+int(j["duration"])

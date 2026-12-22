@@ -480,10 +480,15 @@ function Board({
   const allOptProposals = useMemo<OptProposal[]>(() => {
     const out: OptProposal[] = [];
 
-    // 1. Stale unplaced rows that now HAVE valid duration in source.tasks (resolved on "Проверка")
+    // 1. Stale unplaced rows whose duration was missing or changed on "Проверка" since this plan snapshot
+    const staleClarifiedRows = new Set<number>();
     for (const item of plan.unplaced ?? []) {
       const resolvedTask = tasks.get(item.row);
-      if (resolvedTask && typeof resolvedTask.minutes === 'number' && resolvedTask.minutes > 0) {
+      const itemMin = typeof item.minutes === 'number' ? item.minutes : Number(item.minutes || 0);
+      const taskMin = resolvedTask && typeof resolvedTask.minutes === 'number' ? resolvedTask.minutes : 0;
+      const durationChanged = taskMin > 0 && (!(itemMin > 0) || Math.abs(itemMin - taskMin) >= 1);
+      if (resolvedTask && durationChanged) {
+        staleClarifiedRows.add(item.row);
         const w = item.window;
         const winLabel = w && w.length === 2 ? `окно ${w[0]}–${w[1]}` : 'по отметкам';
         out.push({
@@ -491,7 +496,7 @@ function Board({
           kind: 'include_clarified',
           row: item.row,
           title: item.title || resolvedTask.title || `Строка ${item.row}`,
-          minutes: resolvedTask.minutes,
+          minutes: taskMin,
           windowLabel: winLabel,
         });
       }
@@ -499,7 +504,7 @@ function Board({
 
     // 2. Unplaced jobs that didn't fit in their day -> move to nearest free day
     (plan.unplaced ?? []).forEach((item, index) => {
-      if (tasks.get(item.row)?.minutes) return; // already handled above
+      if (staleClarifiedRows.has(item.row)) return;
       const sug = unplacedSuggestions.get(index);
       if (sug) {
         out.push({
@@ -1022,9 +1027,15 @@ function Board({
     rebalance_move: '',
     unlock: '',
   };
+  const needsRecalc = failure.includes('выполните расчёт заново') || failure.includes('уточнения изменились');
   const error = failure && (
-    <div role="alert" className="text-sm text-rose-300">
-      {failure}{' '}
+    <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-rose-400/35 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-200">
+      <span>{failure}</span>
+      {needsRecalc && draft && (
+        <Button size="sm" disabled={busy} onClick={() => void save('calculate')}>
+          {busy ? 'Пересчитываем…' : 'Пересчитать план'}
+        </Button>
+      )}
       <Button
         size="sm"
         variant="ghost"

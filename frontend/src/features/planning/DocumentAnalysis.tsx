@@ -485,7 +485,8 @@ export default function DocumentAnalysis(_props:{timezone?:string;school?:boolea
   const key=useRef('');
   const mounted=useRef(false);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
-  useEffect(()=>{setUploadOpen(!selected);},[selected]);
+  useEffect(()=>{setUploadOpen(!selected);if(selected)setDeleteNotice('');},[selected]);
+  useEffect(()=>{if(!deleteNotice)return;const t=window.setTimeout(()=>setDeleteNotice(''),6000);return ()=>window.clearTimeout(t);},[deleteNotice]);
   const runs=useApiQuery(()=>request<Page<Run>&{external_available:boolean;external_release_sha256:string[];external_release_all?:boolean}>(`${base}?group_books=true&offset=${offset}`),
     [profile?.siteId,offset,refresh,selected!==''?0:1],page=>page.items.some(pending));
   const releases=runs.data?.external_release_sha256??[];
@@ -755,7 +756,10 @@ export default function DocumentAnalysis(_props:{timezone?:string;school?:boolea
   </section>;
 
   return <div className="space-y-5">
-    {deleteNotice&&<p role="status" className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">{deleteNotice}</p>}
+    {deleteNotice&&<div role="status" className="flex items-center justify-between gap-3 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
+      <span>{deleteNotice}</span>
+      <button type="button" aria-label="Скрыть уведомление" onClick={()=>setDeleteNotice('')} className="rounded px-1.5 py-0.5 text-xs text-emerald-200/80 hover:bg-emerald-500/20 hover:text-emerald-100">✕</button>
+    </div>}
     {!selected&&<div className="flex flex-wrap items-start justify-between gap-3">
       <div className="space-y-1">
         <h2 className="text-lg font-semibold">Документы объекта</h2>

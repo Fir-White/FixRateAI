@@ -1,5 +1,13 @@
 # Проверки и доказательства
 
+## Закрытие технических пробелов #29 · 22.12.2026
+
+Ветка `feat/pilot-planning-procurement-20261219`, база `5624612`, локальный PostgreSQL 16 (миграции до `068_n_workers_and_account_revision.sql`).
+
+- Backend `pytest`: `test_excel_module_invariants.py` (13 passed, включая `test_planner_respects_worker_unavailability_slots`, `test_workbook_cells_numeric_without_type_attribute` и `test_parse_positive_decimal_and_component_extraction`), `test_document_books.py`, `test_engineering_document.py`, `test_periodicity.py`, `test_assistant_capabilities.py` — **58 passed, 27 skipped** (пропущены кейсы с внешним `FIXRATE_CUSTOMER_XLSX_DIR` и интеграционные фикстуры).
+- Frontend Vitest: `tests/web/unit/app/mobile-navigation.test.tsx` — **19 passed** (0 failed).
+- Frontend build: `npm.cmd run build` (`tsc -b && vite build`) — **PASS (0 ошибок)**.
+
 ## Интерактивные уточнения Excel и частичный план · 20.12.2026
 
 - Backend `verify-20261220-193023-2ec39882`: **118 pytest PASS**, fresh/upgrade 066→067, architecture, orchestration, compileall, pip_check. Покрыты `test_document_clarifications.py` (7 сценариев: неизменяемый Excel, права ГИ, идемпотентность/конфликт/сброс ревизий, повтор правила на другом листе/месяце без перезаписи явного значения, восстановление из документов/регламента/истории, состав бригады в нагрузке, частичный план с `unplaced` и устаревший снимок после уточнения, `revise` устаревшего согласованного плана, область норматива/маршрута, сохранение сценария), `test_document_real_books_api.py`, `test_document_real_replay.py` и остальные целевые наборы. Replay реального сохранённого ответа GigaChat выполнен штатным адаптером с `MockTransport` без сети (`payload_sha256 38f45bb9…`, 1167 ячеек, 42 строки работ).

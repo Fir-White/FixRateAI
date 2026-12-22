@@ -318,3 +318,74 @@ def test_rbac_chief_engineer_and_director_readonly_invariants(monkeypatch):
             assert permits("director", mutation_gate) is False, f"director must NOT have {mutation_gate} in {profile}"
         assert permits("executor", "edit_source_workbook") is False
         assert permits("executor", "review_report") is False
+
+
+def test_planner_respects_worker_unavailability_slots():
+    """Verify CP-SAT and validate() respect per-day unavailable_workers from availability_slots."""
+    from fastapi import HTTPException
+    from app.scheduling.training_plan import optimize, optimize_partial, validate
+
+    raw = _build_monthly_workbook([
+        {"num": 1, "title": "Ревизия щита", "kind": "ТО1", "frequency": "1/мес", "hours": 1.0, "marks": {10: "ТО1"}},
+    ])
+    cal = _parse_bytes(raw)
+    cal["workers"] = [{"slot": 1, "name": "Сотрудник 1"}, {"slot": 2, "name": "Сотрудник 2"}]
+
+    # Worker 1 absent on day 10 -> solver must place on worker 2
+    cal_one_absent = dict(
+        cal,
+        days=[
+            (dict(d, unavailable_workers=[1]) if idx == 9 else d)
+            for idx, d in enumerate(cal["days"])
+        ],
+    )
+    jobs, _loads = optimize(cal_one_absent)
+    assert len(jobs) == 1
+    assert jobs[0]["day"] == 10
+    assert jobs[0]["worker"] == 2
+
+    # Manual override onto absent worker 1 must fail with 409
+    bad_job = dict(jobs[0], worker=1)
+    with pytest.raises(HTTPException) as exc:
+        validate(cal_one_absent, [bad_job])
+    assert exc.value.status_code == 409
+
+    # Both workers absent on day 10 -> optimize_partial reports no_available_workers
+    cal_all_absent = dict(
+        cal,
+        days=[
+            (dict(d, unavailable_workers=[1, 2]) if idx == 9 else d)
+            for idx, d in enumerate(cal["days"])
+        ],
+    )
+    placed, _loads2, unplaced = optimize_partial(cal_all_absent)
+    assert placed == []
+    assert len(unplaced) == 1
+    assert unplaced[0]["reason_code"] == "no_available_workers"
+
+
+def test_workbook_cells_numeric_without_type_attribute():
+    """Regression: editing a numeric OOXML cell without a `t` attribute must not raise NotFoundErr."""
+    from xml.dom.minidom import parseString
+    from app.workbook_cells import NS, _set_cell
+
+    doc = parseString(f'<c xmlns="{NS}" r="E79"><v>1</v></c>')
+    _set_cell(doc, doc.documentElement, "0.64", True)
+    xml_out = doc.documentElement.toxml()
+    assert "<v>0.64</v>" in xml_out
+    assert "<v>1</v>" not in xml_out
+
+
+def test_parse_positive_decimal_and_component_extraction():
+    """Verify component resource parser never invents numbers and handles comma/units safely."""
+    from decimal import Decimal
+    from app.integration.source_operations import _parse_positive_decimal
+
+    assert _parse_positive_decimal("4000 ч") == Decimal("4000")
+    assert _parse_positive_decimal("12,5") == Decimal("12.5")
+    assert _parse_positive_decimal("") is None
+    assert _parse_positive_decimal("0") is None
+    assert _parse_positive_decimal("не указано") is None
+    assert _parse_positive_decimal(None) is None
+
+

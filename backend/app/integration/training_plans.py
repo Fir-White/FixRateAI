@@ -1,5 +1,5 @@
 """Versioned training snapshots. No production publication or personnel endpoints."""
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from typing import Literal
 from uuid import UUID
@@ -164,12 +164,57 @@ def _change(calendar, old, cmd, analysis_id):
     return snapshot
 
 
+def _attach_worker_availability(v, plan):
+    days = plan.get("days") or []
+    tz_name = plan.get("timezone")
+    if not days or not tz_name:
+        return plan
+    workers = roster(v)
+    if not workers:
+        return plan
+    slot_by_user = {uid: slot for slot, uid in workers.items()}
+    zone = ZoneInfo(tz_name)
+    first_shift = datetime.fromisoformat(days[0]["date"] + "T08:00").replace(tzinfo=zone)
+    last_shift_end = datetime.fromisoformat(days[-1]["date"] + "T08:00").replace(tzinfo=zone) + timedelta(hours=24)
+    rows = v.session.execute(text("""
+        SELECT user_id, starts_at, ends_at
+        FROM availability_slots
+        WHERE site_id = :site
+          AND is_active
+          AND user_id = ANY(:uids)
+          AND status IN ('unavailable', 'sick', 'vacation', 'day_off', 'absent')
+          AND starts_at < :end_at
+          AND ends_at > :start_at
+    """), dict(site=v.principal.site_id, uids=list(slot_by_user.keys()), start_at=first_shift, end_at=last_shift_end)).all()
+    if not rows:
+        return plan
+    by_day = {}
+    for idx, day_info in enumerate(days):
+        d_start = datetime.fromisoformat(day_info["date"] + "T08:00").replace(tzinfo=zone)
+        d_end = d_start + timedelta(hours=24)
+        unavail = set()
+        for uid, s_at, e_at in rows:
+            if s_at < d_end and e_at > d_start:
+                slot = slot_by_user.get(uid)
+                if slot is not None:
+                    unavail.add(slot)
+        if unavail:
+            by_day[idx] = sorted(unavail)
+    if not by_day:
+        return plan
+    updated_days = [
+        (dict(d, unavailable_workers=by_day[idx]) if idx in by_day else d)
+        for idx, d in enumerate(days)
+    ]
+    return dict(plan, days=updated_days)
+
+
 def register_training(app, views, path, preview):
     def calendar(v, analysis_id, response, *, allow_undone_history=False):
         plan = preview(analysis_id, response, v, allow_undone_history=allow_undone_history)["calendar"]
         if not plan or not plan.get("training"):
             raise HTTPException(409, "Нужны учебные смены с условным составом и фондом.")
-        return plan
+        return _attach_worker_availability(v, plan)
 
     @app.get(path)
     def read_training(analysis_id: UUID, response: Response, revision: int | None = Query(None, ge=1),
