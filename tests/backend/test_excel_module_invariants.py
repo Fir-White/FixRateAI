@@ -389,3 +389,117 @@ def test_parse_positive_decimal_and_component_extraction():
     assert _parse_positive_decimal(None) is None
 
 
+def test_repro29_clarification_rules_survive_unrelated_edit_and_reopen_changed_rows():
+    """Regression #29: editing an unrelated cell keeps all 5 confirmed clarifications resolved;
+    changing a row title, adding an explicit value, or adding a new unmarked row reopens only what changed."""
+    from app.document_analysis.clarifications import apply_overlay
+    from app.document_analysis.source_calendar import source_calendar
+    from app.integration.document_clarifications import _rule_match
+
+    def make_repro_bytes(*, header="Система электроснабжения", row4_title="Осмотр щита",
+                         row9_kind="ТОр", drop_row8_marks=False):
+        rows = [
+            {"num": "1.1", "title": row4_title, "kind": "ТО1", "frequency": "1/мес", "hours": None, "marks": {3: "ТО1"}},
+            {"num": "1.2", "title": "Чистка фильтра", "kind": "ТО2", "frequency": "1/мес", "hours": None,
+             "marks": {d: "ТО2" for d in range(1, 11)}},
+            {"num": "1.3", "title": "Проверка связи", "kind": "ТО1", "frequency": None, "hours": 0.5,
+             "marks": {5: "ТО1", 12: "ТО1", 19: "ТО1", 26: "ТО1"}},
+            {"num": "1.4", "title": "Годовая проверка", "kind": "ТО3", "frequency": "1/год", "hours": None, "marks": {}},
+            {"num": "1.5", "title": "Работа по событию", "kind": "ТО2", "frequency": "по необходимости", "hours": 1,
+             "marks": {} if drop_row8_marks else {d: "ТО1" for d in range(5, 11)}},
+            {"num": "1.6", "title": "Ревизия клемм", "kind": row9_kind, "frequency": "1/мес", "hours": 1,
+             "marks": {15: row9_kind}},
+        ]
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "ГрафикТО_Репро29"
+        ws["A1"] = header
+        for i, h in enumerate(["№", "Наименование операции", "Вид ТО", "Периодичность", "Время на опер. Ч"], 1):
+            ws.cell(3, i, h)
+        ws.cell(2, 6, "Январь 2027")
+        for d in range(1, 32):
+            ws.cell(3, 5 + d, d)
+        for idx, r in enumerate(rows, start=4):
+            ws.cell(idx, 1, r["num"])
+            ws.cell(idx, 2, r["title"])
+            ws.cell(idx, 3, r["kind"])
+            ws.cell(idx, 4, r["frequency"])
+            ws.cell(idx, 5, r["hours"])
+            for day, mark in r["marks"].items():
+                ws.cell(idx, 5 + day, mark)
+        buf = BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    def build_rules_from_v1(plan_v1):
+        clars = {c["kind"]: c for c in plan_v1["clarifications"]}
+        assert set(clars) >= {"duration", "frequency", "unmarked", "calendar", "maintenance_kind"}
+        specs = [
+            ("duration", [4, 5], {"option": "Указать длительность", "minutes": "30", "unit": "minutes"}),
+            ("frequency", [6], {"option": None, "frequency": "1/нед"}),
+            ("unmarked", [7], {"option": clars["unmarked"]["options"][0]}),
+            ("calendar", [8], {"option": "Одно окно в диапазоне"}),
+            ("maintenance_kind", [9], {"option": "Плановое ТО1"}),
+        ]
+        rules = []
+        for idx, (kind, rows, answer) in enumerate(specs, 1):
+            match = _rule_match(plan_v1, clars[kind], rows, answer)
+            rules.append(dict(
+                rule_id=f"rule-{idx}", profile_signature=plan_v1["profile_signature"],
+                kind=kind, match=match, answer=answer, active=True,
+            ))
+        return rules
+
+    v1_bytes = make_repro_bytes()
+    v1_sha = sha256(v1_bytes).hexdigest()
+    plan_v1 = source_calendar(v1_bytes, v1_sha)
+    rules = build_rules_from_v1(plan_v1)
+
+    # v2: unrelated header edit in A1 -> 0 open clarifications, all 5 inherited.
+    v2_bytes = make_repro_bytes(header="Система электроснабжения (ред. 2)")
+    v2_sha = sha256(v2_bytes).hexdigest()
+    raw_v2 = source_calendar(v2_bytes, v2_sha)
+    assert raw_v2["profile_signature"] == plan_v1["profile_signature"]
+    eff_v2 = apply_overlay(
+        raw_v2, rules=rules,
+        rebuild=lambda ov: source_calendar(v2_bytes, v2_sha, overrides=ov),
+    )
+    open_v2 = [c for c in eff_v2["clarifications"] if c.get("status") in (None, "open", "partially_resolved")]
+    assert open_v2 == []
+    assert all(c["status"] == "inherited" for c in eff_v2["clarifications"])
+    assert len(eff_v2["clarifications"]) == 5
+    tasks_v2 = {t["row"]: t for t in eff_v2["tasks"]}
+    assert float(tasks_v2[4]["minutes"]) == 30.0 and float(tasks_v2[5]["minutes"]) == 30.0
+    assert tasks_v2[6]["frequency"] == "1/нед"
+    assert tasks_v2[8]["windows"] == [[5, 10]]
+    assert tasks_v2[9]["kind"] == "ТО1"
+
+    # v3: row 4 title changed (no duration), row 9 fixed to explicit ТО2, row 8 lost marks (new unmarked).
+    v3_bytes = make_repro_bytes(row4_title="Новая операция без нормы", row9_kind="ТО2", drop_row8_marks=True)
+    v3_sha = sha256(v3_bytes).hexdigest()
+    raw_v3 = source_calendar(v3_bytes, v3_sha)
+    eff_v3 = apply_overlay(
+        raw_v3, rules=rules,
+        rebuild=lambda ov: source_calendar(v3_bytes, v3_sha, overrides=ov),
+    )
+    open_v3 = {c["kind"]: c for c in eff_v3["clarifications"] if c.get("status") in (None, "open", "partially_resolved")}
+    assert "duration" in open_v3 and open_v3["duration"]["affected_rows"] == [4]
+    assert "unmarked" in open_v3 and 8 in open_v3["unmarked"]["affected_rows"]
+    assert "maintenance_kind" not in open_v3
+    tasks_v3 = {t["row"]: t for t in eff_v3["tasks"]}
+    assert float(tasks_v3[5]["minutes"]) == 30.0
+    assert tasks_v3[9]["kind"] == "ТО2"
+
+
+def test_rules_query_does_not_invalidate_rules_on_newer_workbook_version():
+    """Regression #29: _rules() must not drop site_clarification_rules when a newer workbook version is saved."""
+    import inspect
+    from app.integration.document_clarifications import _rules
+
+    source = inspect.getsource(_rules)
+    assert "source_workbook_versions" not in source
+    assert "a.state IN ('partial','completed')" in source
+    assert "NOT (a.manifest ? 'undone')" in source
+
+
+

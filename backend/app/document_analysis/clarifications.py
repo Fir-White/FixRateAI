@@ -95,7 +95,55 @@ def _rule_applies(op: dict, kind: str) -> bool:
         return bool(issues & {"calendar", "conflict"})
     if kind == "unmarked":
         return not (op.get("marks") or op.get("month_marks"))
+    if kind == "maintenance_kind":
+        return norm_text(op.get("normalized_kind") or op.get("kind")) not in ("", "то", "то1", "то2", "то3")
     return True
+
+
+def _resolved_summary(
+    cid: str,
+    resolved_kind: str,
+    orig: dict,
+    plan_sheet: str | None,
+    payload: dict,
+    option: str | None,
+    status: str,
+    *,
+    resolved_rows: list[int] | None = None,
+    extra: dict | None = None,
+) -> dict:
+    rows = resolved_rows if resolved_rows is not None else (payload.get("rows") or orig.get("affected_rows") or [])
+    rows_suffix = ""
+    if rows:
+        shown = ", ".join(str(r) for r in rows[:6])
+        rows_suffix = f" (стр. {shown}{'…' if len(rows) > 6 else ''})"
+    base_title = orig.get("title") or {
+        "duration": "Длительность работ",
+        "frequency": "Периодичность работ",
+        "calendar": "Окно выполнения",
+        "maintenance_kind": "Классификация кода ТО",
+    }.get(resolved_kind, "Уточнение по документу")
+    summary_parts = []
+    if payload.get("minutes"):
+        summary_parts.append(f"Указано: {payload['minutes']} мин")
+    elif payload.get("value"):
+        unit_label = "ч" if str(payload.get("unit") or "").startswith("h") else "мин"
+        summary_parts.append(f"Указано: {payload['value']} {unit_label}")
+    elif payload.get("frequency"):
+        summary_parts.append(f"Периодичность: {payload['frequency']}")
+    elif payload.get("window") and len(payload["window"]) == 2:
+        summary_parts.append(f"Окно: {payload['window'][0]}–{payload['window'][1]} число")
+    elif option:
+        summary_parts.append(f"Выбрано: {option}")
+    detail_text = ". ".join(summary_parts) + "." if summary_parts else "Решение применено к расчёту (исходный Excel не изменён)."
+    entry = dict(
+        id=cid, kind=resolved_kind, title=f"{base_title}{rows_suffix}", detail=detail_text,
+        affected_rows=rows, options=[], blocking=False,
+        sheet=orig.get("sheet") or plan_sheet, status=status, option=option,
+    )
+    if extra:
+        entry.update(extra)
+    return entry
 
 
 def group_children(plan: dict, sheet: str | None, row: int) -> list[tuple[dict, Decimal]]:
@@ -332,7 +380,8 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
     post_split: list[tuple[str, int]] = []
     clar_status: dict[str, dict] = {}
     inherited_rules: list[dict] = []
-    handled_rows: set[tuple[str, int]] = set()
+    inherited_meta: list[dict] = []
+    handled_rows: set[tuple[str, str | None, int]] = set()
 
     def put(sheet, row, changes):
         key = (sheet, int(row))
@@ -540,7 +589,7 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
             entry["status"] = "confirmed"
             entry["option"] = option if option is not None else entry.get("option")
             for sheet_name, op in targets:
-                handled_rows.add((sheet_name, int(op["row"])))
+                handled_rows.add((kind, sheet_name, int(op["row"])))
 
     # 3. Reusable site rules. Only rules for the same profile signature apply.
     for rule in rules or []:
@@ -551,14 +600,22 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
         kind = rule.get("kind") or ""
         answer = rule.get("answer") or {}
         targets = [(sheet_name, op) for sheet_name, op in _targets_from_rule(raw_plan, rule)
-                   if (sheet_name, int(op["row"])) not in handled_rows]
+                   if (kind, sheet_name, int(op["row"])) not in handled_rows]
         if not targets:
             continue
         changed = apply_answer(kind, answer.get("option"), answer, targets,
                                {"kind": "rule", "id": rule.get("rule_id")})
         if changed:
+            for sheet_name, op in targets:
+                handled_rows.add((kind, sheet_name, int(op["row"])))
             inherited_rules.append(dict(rule_id=str(rule.get("rule_id")), kind=kind,
                                         option=answer.get("option"), targets=len(targets)))
+            inherited_meta.append(dict(
+                rule_id=str(rule.get("rule_id")), kind=kind,
+                clarification_id=(rule.get("match") or {}).get("clarification_id"),
+                option=answer.get("option"), answer=answer,
+                covered={(s, int(op["row"])) for s, op in targets},
+            ))
 
     # 4. Rebuild the deterministic plan with row overrides.
     rebuilt = rebuild(overrides) if overrides and rebuild else deepcopy(raw_plan)
@@ -594,13 +651,19 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
                 if decision.get("option") is not None:
                     item["option"] = decision["option"]
                 item["decision"] = decision
-        for inherited in inherited_rules:
-            plan_level = kind in ("norm_scope", "group_scope", "overload_scope", "unmarked", "recognition")
-            if inherited["kind"] in (kind, cid) and (plan_level or not item.get("affected_rows")):
-                if not decision:
+        item_sheet = item.get("sheet") or plan_sheet
+        item_rows = [int(r) for r in (item.get("affected_rows") or [])]
+        if not decision:
+            plan_level = kind in ("norm_scope", "group_scope", "overload_scope", "recognition")
+            matched_inherited = [m for m in inherited_meta if m["kind"] in (kind, cid)]
+            if matched_inherited:
+                covered_pairs = set().union(*(m["covered"] for m in matched_inherited))
+                all_covered = bool(item_rows) and all((item_sheet, r) in covered_pairs for r in item_rows)
+                if plan_level or not item_rows or (kind == "unmarked" and all_covered):
+                    first_inherited = matched_inherited[0]
                     item["status"] = "inherited"
-                    item["option"] = inherited.get("option")
-                    item["rule_id"] = inherited["rule_id"]
+                    item["option"] = first_inherited.get("option")
+                    item["rule_id"] = first_inherited["rule_id"]
     raw_clars = {item.get("id"): item for item in (raw_plan.get("clarifications") or []) if item.get("id")}
     for cid, decision in clar_status.items():
         if cid and not any(item.get("id") == cid for item in clarifications):
@@ -612,39 +675,33 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
                     or next((d.get("kind") for d in decisions or [] if d.get("clarification_id") == cid), cid)
                     or cid
                 )
-                payload = decision.get("payload") or {}
-                resolved_rows = payload.get("rows") or orig.get("affected_rows") or []
-                rows_suffix = ""
-                if resolved_rows:
-                    shown = ", ".join(str(r) for r in resolved_rows[:6])
-                    rows_suffix = f" (стр. {shown}{'…' if len(resolved_rows) > 6 else ''})"
-                base_title = orig.get("title") or {
-                    "duration": "Длительность работ",
-                    "frequency": "Периодичность работ",
-                    "calendar": "Окно выполнения",
-                    "maintenance_kind": "Классификация кода ТО",
-                }.get(resolved_kind, "Уточнение по документу")
-                summary_parts = []
-                if payload.get("minutes"):
-                    summary_parts.append(f"Указано: {payload['minutes']} мин")
-                elif payload.get("value"):
-                    unit_label = "ч" if str(payload.get("unit") or "").startswith("h") else "мин"
-                    summary_parts.append(f"Указано: {payload['value']} {unit_label}")
-                elif payload.get("frequency"):
-                    summary_parts.append(f"Периодичность: {payload['frequency']}")
-                elif payload.get("window") and len(payload["window"]) == 2:
-                    summary_parts.append(f"Окно: {payload['window'][0]}–{payload['window'][1]} число")
-                elif decision.get("option"):
-                    summary_parts.append(f"Выбрано: {decision['option']}")
-                detail_text = ". ".join(summary_parts) + "." if summary_parts else "Решение применено к расчёту (исходный Excel не изменён)."
-                clarifications.append(dict(
-                    id=cid, kind=resolved_kind,
-                    title=f"{base_title}{rows_suffix}",
-                    detail=detail_text,
-                    affected_rows=resolved_rows, options=[], blocking=False,
-                    sheet=orig.get("sheet") or plan_sheet,
-                    status="confirmed", option=decision.get("option"), decision=decision,
+                clarifications.append(_resolved_summary(
+                    cid, resolved_kind, orig, plan_sheet, decision.get("payload") or {},
+                    decision.get("option"), "confirmed", extra=dict(decision=decision),
                 ))
+    for cid, orig in raw_clars.items():
+        if any(item.get("id") == cid for item in clarifications):
+            continue
+        orig_kind = orig.get("kind") or cid
+        orig_sheet = orig.get("sheet") or plan_sheet
+        orig_rows = [int(r) for r in (orig.get("affected_rows") or [])]
+        matched_inherited = [
+            m for m in inherited_meta
+            if m["kind"] == orig_kind and (
+                m.get("clarification_id") == cid
+                or any((orig_sheet, r) in m["covered"] for r in orig_rows)
+            )
+        ]
+        if not matched_inherited:
+            continue
+        first_inherited = matched_inherited[0]
+        covered_rows = sorted({r for _, r in set().union(*(m["covered"] for m in matched_inherited))})
+        clarifications.append(_resolved_summary(
+            cid, orig_kind, orig, plan_sheet, first_inherited.get("answer") or {},
+            first_inherited.get("option"), "inherited",
+            resolved_rows=covered_rows or orig_rows,
+            extra=dict(rule_id=first_inherited["rule_id"]),
+        ))
     rebuilt["clarifications"] = clarifications
     if recovery_rows:
         rebuilt["recovered_rows"] = sorted(

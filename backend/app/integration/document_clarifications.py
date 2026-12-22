@@ -386,18 +386,74 @@ def _rules(session, site_id, profile_signature):
         SELECT r.rule_id, r.profile_signature, r.kind, r.match, r.answer, r.active
         FROM site_clarification_rules r
         JOIN workbook_analysis_runs a USING(site_id, analysis_id)
-        JOIN source_workbook_versions current
-          ON current.site_id=a.site_id AND current.book_id=a.book_id AND current.version=a.version
         WHERE r.site_id=:site AND r.active AND r.profile_signature=:profile
           AND a.state IN ('partial','completed')
           AND NOT (a.manifest ? 'undone')
-          AND NOT EXISTS (
-              SELECT 1 FROM source_workbook_versions n
-              WHERE n.site_id=current.site_id AND n.book_id=current.book_id AND n.version>current.version
-                AND (n.sha256 IS DISTINCT FROM current.sha256 OR n.content IS DISTINCT FROM current.content)
-          )
         ORDER BY r.updated_at DESC, r.rule_id
     """), dict(site=site_id, profile=profile_signature or "")).mappings().all()]
+
+
+def _prior_book_rules(session, site_id, analysis_id, profile_signature):
+    """Carry forward confirmed decisions from earlier versions of the same workbook."""
+    if not profile_signature:
+        return []
+    rows = session.execute(text("""
+        SELECT d.decision_id, d.analysis_id, d.clarification_id, d.kind, d.option,
+               d.payload, d.sheet
+        FROM workbook_analysis_runs cur
+        JOIN workbook_analysis_runs prev
+          ON prev.site_id=cur.site_id AND prev.book_id=cur.book_id AND prev.version<cur.version
+        JOIN site_source_calendars cal
+          ON cal.site_id=prev.site_id AND cal.analysis_id=prev.analysis_id
+        JOIN document_clarifications d
+          ON d.site_id=prev.site_id AND d.analysis_id=prev.analysis_id
+        WHERE cur.site_id=:site AND cur.analysis_id=:analysis
+          AND prev.state IN ('partial','completed')
+          AND NOT (prev.manifest ? 'undone')
+          AND cal.basis->>'profile_signature'=:profile
+          AND d.status='confirmed'
+          AND NOT EXISTS (
+              SELECT 1 FROM document_clarification_events e
+              JOIN workbook_analysis_runs er ON er.site_id=e.site_id AND er.analysis_id=e.analysis_id
+              WHERE e.site_id=:site AND er.book_id=cur.book_id
+                AND e.clarification_id=d.clarification_id AND e.action='reset'
+                AND e.created_at>=d.updated_at
+          )
+        ORDER BY prev.version DESC, d.updated_at DESC, d.decision_id
+    """), dict(site=site_id, analysis=analysis_id, profile=profile_signature)).mappings().all()
+    if not rows:
+        return []
+    prev_ids = list({row["analysis_id"] for row in rows})
+    op_rows = session.execute(text("""
+        SELECT analysis_id, sheet, source_row, operation
+        FROM site_source_operations
+        WHERE site_id=:site AND analysis_id=ANY(CAST(:analyses AS uuid[]))
+    """), dict(site=site_id, analyses=prev_ids)).mappings().all()
+    ops_by_key = {(r["analysis_id"], r["sheet"], int(r["source_row"])): (r["operation"] or {}) for r in op_rows}
+    carried = []
+    for row in rows:
+        payload = row["payload"] or {}
+        kind = row["kind"] or ""
+        sheet = row["sheet"]
+        signatures = []
+        for target_row in payload.get("rows") or []:
+            if not (isinstance(target_row, int) or str(target_row).isdigit()):
+                continue
+            op = ops_by_key.get((row["analysis_id"], sheet, int(target_row)))
+            if op:
+                signatures.append(row_signature(op, sheet))
+        match: dict = {"clarification_id": row["clarification_id"]}
+        if kind not in ("norm_scope", "group_scope", "overload_scope") and signatures:
+            match["rows"] = signatures
+        answer = {k: v for k, v in payload.items() if k != "rows"}
+        if row["option"] is not None and "option" not in answer:
+            answer["option"] = row["option"]
+        carried.append(dict(
+            rule_id=f"prior-decision:{row['decision_id']}",
+            profile_signature=profile_signature,
+            kind=kind, match=match, answer=answer, active=True,
+        ))
+    return carried
 
 
 def _decisions(session, site_id, analysis_id):
@@ -433,7 +489,7 @@ def resolve_effective_plan(v, analysis_id, raw_plan, content, checksum, *, train
     session = v.session
     site = v.principal.site_id
     signature = raw_plan.get("profile_signature") if raw_plan else None
-    rules = _rules(session, site, signature) if signature else []
+    rules = (_rules(session, site, signature) + _prior_book_rules(session, site, analysis_id, signature)) if signature else []
     decisions = _decisions(session, site, analysis_id)
     recovery = compute_recovery(session, site, analysis_id, raw_plan) if raw_plan else []
     if not rules and not decisions and not recovery:
@@ -617,15 +673,28 @@ def register_clarification_routes(app, views, base, load_plan):
                         if not splittable:
                             raise HTTPException(422, "Разделение невозможно: у всех точек комплекса должны быть указаны длительности.")
             if command.action == "reset":
+                inherited_rule_id = None
+                raw_rule_id = (clarification or {}).get("rule_id")
+                if raw_rule_id:
+                    try:
+                        inherited_rule_id = str(UUID(str(raw_rule_id)))
+                    except (ValueError, TypeError):
+                        inherited_rule_id = None
                 v.session.execute(text("""
                     DELETE FROM document_clarifications
                     WHERE site_id=:site AND analysis_id=:analysis AND clarification_id=:clarification
                 """), dict(site=site, analysis=analysis_id, clarification=clarification_id))
                 v.session.execute(text("""
                     UPDATE site_clarification_rules SET active=false, updated_at=now()
-                    WHERE site_id=:site AND analysis_id=:analysis AND kind=:kind
-                      AND (match->>'clarification_id'=:clarification OR match->>'clarification_id' IS NULL)
-                """), dict(site=site, analysis=analysis_id, kind=kind, clarification=clarification_id))
+                    WHERE site_id=:site AND kind=:kind
+                      AND (
+                          (analysis_id=:analysis OR (:profile <> '' AND profile_signature=:profile))
+                          AND (match->>'clarification_id'=:clarification OR match->>'clarification_id' IS NULL)
+                          OR (:rule_id IS NOT NULL AND rule_id=CAST(:rule_id AS uuid))
+                      )
+                """), dict(site=site, analysis=analysis_id, kind=kind,
+                           clarification=clarification_id, profile=plan.get("profile_signature") or "",
+                           rule_id=inherited_rule_id))
                 v.session.execute(text("""
                     INSERT INTO document_clarification_events
                         (site_id, analysis_id, clarification_id, scope_key, revision, action,

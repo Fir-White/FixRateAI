@@ -511,3 +511,141 @@ def test_norm_scope_and_group_scope_answers_recompute_plan(registration, workboo
     assert all(split_tasks[row].get("split_from") == 4 for row in (5, 6, 7))
     with engine.connect() as conn:
         assert conn.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"), ids) == 0
+
+
+def repro29_book():
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "ГрафикТО_Репро29"
+    sheet["A1"] = "Система электроснабжения"
+    for i, label in enumerate(["№", "Наименование операции", "Вид ТО", "Периодичность", "Время на опер. Ч"], 1):
+        sheet.cell(3, i, label)
+    sheet.cell(2, 6, "Январь 2027")
+    for day in range(1, 32):
+        sheet.cell(3, 5 + day, day)
+    to2 = ["ТО2"] * 10 + [None] * 21
+    weekly = ["ТО1" if d in (5, 12, 19, 26) else None for d in range(1, 32)]
+    window = ["ТО1" if 5 <= d <= 10 else None for d in range(1, 32)]
+    tor = ["ТОр" if d == 15 else None for d in range(1, 32)]
+    sheet.append(["1.1", "Осмотр щита", "ТО1", "1/мес", None, *(["ТО1" if d == 3 else None for d in range(1, 32)])])
+    sheet.append(["1.2", "Чистка фильтра", "ТО2", "1/мес", None, *to2])
+    sheet.append(["1.3", "Проверка связи", "ТО1", None, 0.5, *weekly])
+    sheet.append(["1.4", "Годовая проверка", "ТО3", "1/год", None])
+    sheet.append(["1.5", "Работа по событию", "ТО2", "по необходимости", 1, *window])
+    sheet.append(["1.6", "Ревизия клемм", "ТОр", "1/мес", 1, *tor])
+    return book_bytes(book)
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_workbook_edit_preserves_confirmed_clarifications_and_reopens_only_changed_rows(
+    registration, workbook_site, managed
+):
+    register, engine, admin, ids = registration
+    original, _ = repro29_book()
+    (item,) = register(uuid4(), [("synthetic_repro29_v1.xlsx", original)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path_v1 = BASE + "/" + item["analysis_id"]
+    clars_v1 = {c["kind"]: c for c in admin.chief.get(path_v1 + "/clarifications").json()["items"]}
+    assert set(clars_v1) >= {"duration", "frequency", "unmarked", "calendar", "maintenance_kind"}
+
+    # Confirm all 5 clarifications (4 with remember=True, frequency with remember=False to test same-book carry-over).
+    assert clarify(admin.chief, path_v1, clars_v1["duration"]["id"], action="confirm",
+                   option="Указать длительность", value="30", unit="minutes", rows=[4, 5],
+                   remember=True).status_code == 200
+    assert clarify(admin.chief, path_v1, clars_v1["frequency"]["id"], action="confirm",
+                   frequency="1/нед", rows=[6], remember=False).status_code == 200
+    assert clarify(admin.chief, path_v1, clars_v1["unmarked"]["id"], action="confirm",
+                   option=clars_v1["unmarked"]["options"][0], remember=True).status_code == 200
+    assert clarify(admin.chief, path_v1, clars_v1["calendar"]["id"], action="confirm",
+                   option="Одно окно в диапазоне", rows=[8], remember=True).status_code == 200
+    assert clarify(admin.chief, path_v1, clars_v1["maintenance_kind"]["id"], action="confirm",
+                   option="Плановое ТО1", rows=[9], remember=True).status_code == 200
+
+    # Calculate, approve, release and assign work orders on v1.
+    plan_api = path_v1 + "/training-plan"
+    assert admin.chief.post(plan_api, json=dict(action="calculate", expected_revision=0,
+                                                request_id=str(uuid4()))).status_code == 200
+    assert admin.chief.post(plan_api, json=dict(action="approve", expected_revision=1,
+                                                request_id=str(uuid4()))).status_code == 200
+    assert admin.chief.post(plan_api, json=dict(action="release", expected_revision=2,
+                                                request_id=str(uuid4()))).status_code == 200
+    assert admin.chief.post(plan_api, json=dict(action="assign", expected_revision=3,
+                                                request_id=str(uuid4()))).status_code == 200
+    with engine.connect() as conn:
+        orders_before = conn.scalar(text("SELECT count(*) FROM work_orders WHERE site_id=:site"), ids)
+    assert orders_before == 8
+
+    # Edit only unrelated header cell A1 -> version 2, then analyze v2.
+    versions_url = f"/api/v1/maintenance/workbooks/{item['book_id']}/versions"
+    saved_v2 = admin.chief.post(
+        versions_url + "/1/cells",
+        params={"include_analysis": "true"},
+        json=dict(sheet="ГрафикТО_Репро29", request_id=str(uuid4()),
+                  edits=[dict(row=1, values={"A": "Система электроснабжения (ред. 2)"})]),
+    )
+    assert saved_v2.status_code == 200, saved_v2.text
+    v2_meta = saved_v2.json()["workbook"]
+    assert v2_meta["version"] == 2
+
+    reg_v2 = admin.chief.post(
+        BASE + "/existing",
+        json=dict(request_id=str(uuid4()), book_id=item["book_id"], version=2,
+                  source_sha256=v2_meta["sha256"], external_consent=False, include_analysis=True),
+    )
+    assert reg_v2.status_code == 202, reg_v2.text
+    analysis_v2 = reg_v2.json()["analysis_id"]
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+
+    # All 5 clarifications must be carried over (0 open), tasks resolved, orders & v1 bytes preserved.
+    path_v2 = BASE + "/" + analysis_v2
+    v2_clars = admin.chief.get(path_v2 + "/clarifications").json()["items"]
+    open_v2 = [c for c in v2_clars if c.get("status") in (None, "open", "partially_resolved")]
+    assert open_v2 == [], f"Unexpected open clarifications on v2: {open_v2}"
+    v2_cal = admin.chief.get(path_v2 + "/source-calendar").json()["calendar"]
+    v2_tasks = {t["row"]: t for t in v2_cal["tasks"]}
+    assert float(v2_tasks[4]["minutes"]) == 30.0 and float(v2_tasks[5]["minutes"]) == 30.0
+    assert v2_tasks[6]["frequency"] == "1/нед"
+    assert v2_tasks[8]["windows"] == [[5, 10]]
+    assert v2_tasks[9]["kind"] == "ТО1"
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM work_orders WHERE site_id=:site"), ids) == orders_before
+        assert bytes(conn.scalar(text("""SELECT content FROM source_workbook_versions
+            WHERE site_id=:site AND book_id=:book AND version=1"""),
+            dict(ids, book=item["book_id"]))) == original
+
+    # Edit v2 -> v3: change row 4 title (still no duration) and set explicit ТО2 on row 9.
+    # Only row 4 should reopen; row 5 stays inherited; row 9 uses explicit ТО2.
+    saved_v3 = admin.chief.post(
+        versions_url + "/2/cells",
+        params={"include_analysis": "true"},
+        json=dict(sheet="ГрафикТО_Репро29", request_id=str(uuid4()), edits=[
+            dict(row=4, values={"B": "Новая операция без нормы"}),
+            dict(row=9, values={"C": "ТО2"}),
+        ]),
+    )
+    assert saved_v3.status_code == 200, saved_v3.text
+    v3_meta = saved_v3.json()["workbook"]
+    assert v3_meta["version"] == 3
+    reg_v3 = admin.chief.post(
+        BASE + "/existing",
+        json=dict(request_id=str(uuid4()), book_id=item["book_id"], version=3,
+                  source_sha256=v3_meta["sha256"], external_consent=False, include_analysis=True),
+    )
+    assert reg_v3.status_code == 202, reg_v3.text
+    analysis_v3 = reg_v3.json()["analysis_id"]
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path_v3 = BASE + "/" + analysis_v3
+    v3_clars = admin.chief.get(path_v3 + "/clarifications").json()["items"]
+    open_v3 = [c for c in v3_clars if c.get("status") in (None, "open", "partially_resolved")]
+    assert len(open_v3) == 1 and open_v3[0]["kind"] == "duration" and open_v3[0]["affected_rows"] == [4]
+    v3_tasks = {t["row"]: t for t in admin.chief.get(path_v3 + "/source-calendar").json()["calendar"]["tasks"]}
+    assert float(v3_tasks[5]["minutes"]) == 30.0
+    assert v3_tasks[9]["kind"] == "ТО2"
+
+    # Resetting an inherited clarification on v3 actually reopens it.
+    v3_cal_clar = next(c for c in v3_clars if c["kind"] == "calendar")
+    reset_resp = clarify(admin.chief, path_v3, v3_cal_clar["id"], action="reset")
+    assert reset_resp.status_code == 200, reset_resp.text
+    v3_after_reset = admin.chief.get(path_v3 + "/clarifications").json()["items"]
+    reopened = [c for c in v3_after_reset if c["kind"] == "calendar" and c.get("status") == "open"]
+    assert reopened and reopened[0]["affected_rows"] == [8]
