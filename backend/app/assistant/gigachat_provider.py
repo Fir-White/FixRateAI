@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import logging
 import os
 import re
 import ssl
@@ -13,11 +14,14 @@ from uuid import uuid4
 import httpx
 from pydantic import ValidationError
 
+from ml_service.app.providers.policy import is_local_only
+
 OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 DEFAULT_BASE_URL = "https://gigachat.devices.sberbank.ru/api/v1"
 DEFAULT_MODEL = "GigaChat-2-Max"
 
 _TOKEN_LOCK = Lock()
+logger = logging.getLogger(__name__)
 _TOKEN_CACHE: dict[tuple[str, str], tuple[str, float]] = {}
 
 
@@ -136,6 +140,9 @@ class GigaChatAssistantClient:
 
     def list_models(self, *, transport=None) -> list[str]:
         """Return the model identifiers available to the server's API key."""
+        if is_local_only():
+            logger.warning("external_llm_blocked provider=gigachat stage=models")
+            raise GigaChatFailure("EXTERNAL_LLM_DISABLED")
         if not self.config.credentials:
             raise GigaChatFailure("GIGACHAT_NOT_CONFIGURED")
         timeout = min(30.0, self.config.timeout)
@@ -338,6 +345,9 @@ class GigaChatAssistantClient:
         return functions
 
     def chat(self, messages, schema, tokens, *, tools=None):
+        if is_local_only():
+            logger.warning("external_llm_blocked provider=gigachat stage=chat")
+            raise GigaChatFailure("EXTERNAL_LLM_DISABLED")
         diagnostic = {
             "schema": schema.__name__ if schema else "tools" if tools is not None else "text",
             "max_tokens": tokens,

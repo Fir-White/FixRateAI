@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 from typing import FrozenSet
 
+from ml_service.app.providers.policy import parse_local_only
+
 ROOT = Path(__file__).resolve().parents[2]
 
 @dataclass(frozen=True)
@@ -48,7 +50,7 @@ class DocumentAISettings:
             concurrency=integer("DOCUMENT_AI_MAX_CONCURRENCY", 2, 1, 8),
             max_requests=integer("DOCUMENT_AI_MAX_REQUESTS_PER_DOCUMENT", 30, 1, 200),
             max_tokens=integer("DOCUMENT_AI_MAX_TOKENS_PER_DOCUMENT", 200000, 1, 2000000),
-            local_only=option("FIXRATE_LLM_LOCAL_ONLY", "", {"", "false", "False", "0", "true", "True", "1"}) in {"true", "True", "1"},
+            local_only=parse_local_only(os.getenv("FIXRATE_LLM_LOCAL_ONLY", "")),
             credentials=os.getenv("GIGACHAT_CREDENTIALS", "").strip(),
         )
 
@@ -68,6 +70,7 @@ class RuntimeSettings:
     assistant_operator_steps: int = 8
     assistant_operator_output_tokens: int = 6000
     document_ai: DocumentAISettings = field(default_factory=DocumentAISettings)
+    llm_local_only: bool = False
 
     @classmethod
     def from_environment(cls):
@@ -104,13 +107,14 @@ class RuntimeSettings:
             if not minimum <= value <= maximum:
                 raise ValueError(name + " is outside the supported range")
             return value
-        provider = os.environ.get("PHOTO_REVIEW_PROVIDER", "aitunnel").strip().lower()
+        local_only = parse_local_only(os.environ.get("FIXRATE_LLM_LOCAL_ONLY", ""))
+        provider = os.environ.get("PHOTO_REVIEW_PROVIDER", "ollama" if local_only else "aitunnel").strip().lower()
         if provider not in {"aitunnel", "ollama"}:
             raise ValueError("PHOTO_REVIEW_PROVIDER must be aitunnel or ollama")
         forecast_provider = os.environ.get("FORECAST_PROVIDER", "rf").strip().lower()
         if forecast_provider not in {"rf", "aitunnel"}:
             raise ValueError("FORECAST_PROVIDER must be rf or aitunnel")
-        if provider == "aitunnel" or forecast_provider == "aitunnel":
+        if not local_only and (provider == "aitunnel" or forecast_provider == "aitunnel"):
             from ml_service.app.providers.aitunnel import AITunnelConfig
             if provider == "aitunnel":
                 AITunnelConfig.from_environment("vision")
@@ -135,10 +139,12 @@ class RuntimeSettings:
         if pipeline not in {"v3", "llm_dynamic", "erp_operator"} or (pipeline != "v3" and agent_version != "v3"):
             raise ValueError("FIXRATE_ASSISTANT_V3_PIPELINE must be v3, llm_dynamic or erp_operator with Agent v3 enabled")
         return cls(secure == "true", storage, timeout,
-            number("FORECAST_TIMEOUT_SECONDS", "90" if forecast_provider == "aitunnel" else "2", 120 if forecast_provider == "aitunnel" else 5),
+            number("FORECAST_TIMEOUT_SECONDS",
+                   "90" if forecast_provider == "aitunnel" and not local_only else "2",
+                   120 if forecast_provider == "aitunnel" and not local_only else 5),
             integer("PHOTO_REVIEW_MAX_FILES", "20", 2, 100),
             integer("PHOTO_REVIEW_MAX_BYTES", "52428800", 1, 524288000),
             provider, forecast_provider, active_roles, agent_version, pipeline,
             integer("FIXRATE_ASSISTANT_OPERATOR_STEPS", "8", 1, 24),
             integer("FIXRATE_ASSISTANT_OPERATOR_OUTPUT_TOKENS", "6000", 500, 24000),
-            DocumentAISettings.load(number, integer))
+            DocumentAISettings.load(number, integer), local_only)

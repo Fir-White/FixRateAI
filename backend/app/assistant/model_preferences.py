@@ -7,12 +7,15 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from ml_service.app.providers.aitunnel import AITunnelConfig
 from ml_service.app.providers.ollama import OllamaConfig
+from ml_service.app.providers.policy import is_local_only
 from .gigachat_provider import GigaChatConfig
 
 def _default_provider_name(site_id=None):
     explicit=os.environ.get('ASSISTANT_PROVIDER','').strip().lower()
     if explicit:
         return explicit
+    if is_local_only():
+        return 'ollama'
     from app import ai_settings
     if ai_settings.credentials_configured(site_id):
         return 'gigachat'
@@ -20,8 +23,8 @@ def _default_provider_name(site_id=None):
 
 def config(selection=None,site_id=None):
     name=selection['provider'] if selection else _default_provider_name(site_id)
-    if os.environ.get('FIXRATE_LLM_LOCAL_ONLY')=='1' and name!='ollama':
-        raise ValueError('External LLM providers are disabled in local-only execution')
+    if is_local_only() and name!='ollama':
+        raise ValueError('EXTERNAL_LLM_DISABLED: External LLM providers are disabled in local-only execution')
     if name=='gigachat':
         from app import ai_settings
         cfg=GigaChatConfig.from_environment()
@@ -58,9 +61,10 @@ def available(selection,site_id=None):
 
 def read(session,principal):
     from app import ai_settings
+    local_only = is_local_only()
     stored = ai_settings.read(session,principal.site_id) if ai_settings.credentials_configured(principal.site_id) else None
     explicit = os.environ.get('ASSISTANT_PROVIDER','').strip().lower()
-    if ai_settings.credentials_configured(principal.site_id) and (explicit in ('','gigachat') or stored is not None):
+    if not local_only and ai_settings.credentials_configured(principal.site_id) and (explicit in ('','gigachat') or stored is not None):
         selection=dict(provider='gigachat',model=stored['model'] if stored else ai_settings.env_model())
         return dict(selection=selection,revision=stored['revision'] if stored else 0,
                     is_default=stored is None,available=available(selection,principal.site_id))

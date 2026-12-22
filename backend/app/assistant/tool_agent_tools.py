@@ -1977,7 +1977,12 @@ class ToolSession:
         factory = getattr(self.app.state, 'photo_agent_provider_factory', None)
         if factory is not None:
             return factory()
-        provider_name = self.app.state.settings.photo_review_provider
+        from app.integration.ai_providers import resolve_photo_review_provider
+        from ml_service.app.providers.policy import ExternalLLMDisabled
+        try:
+            provider_name = resolve_photo_review_provider(self.app.state.settings.photo_review_provider)
+        except (ExternalLLMDisabled, ValueError):
+            return None
         if provider_name == 'ollama':
             from ml_service.app.cv.local_vision import LocalVisionConfig
             from ml_service.app.providers.ollama import OllamaClient, OllamaConfig

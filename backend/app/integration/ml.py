@@ -148,6 +148,31 @@ def register_ml_routes(app, views, photo_path, require_role, check_revision):
         from ml_service.app.providers.aitunnel import AITunnelConfig, DEFAULT_MODEL
 
         ollama_ok, ollama_models, ollama_err = scan_local_ollama_models()
+        local_provider = {
+            "id": "ollama",
+            "name": "Локальная Ollama (GPU/CPU)",
+            "description": "Локальная служба Ollama (127.0.0.1:11434) для анализа фото без внешней сети.",
+            "available": ollama_ok,
+            "error": ollama_err,
+            "models": ollama_models if ollama_ok else [],
+        }
+        from ml_service.app.providers.policy import is_local_only
+        if is_local_only():
+            return {
+                "current_provider": "ollama",
+                "providers": [
+                    {
+                        "id": "aitunnel",
+                        "name": "Облачный AI Tunnel",
+                        "description": "Отключён локальным режимом: данные не покидают контур.",
+                        "available": False,
+                        "has_server_key": False,
+                        "error": "EXTERNAL_LLM_DISABLED",
+                        "models": [],
+                    },
+                    local_provider,
+                ],
+            }
         server_aitunnel_key = bool(os.environ.get("AITUNNEL_API_KEY") or os.environ.get("AI_TUNNEL_API_KEY"))
         try:
             configured_vision_model = AITunnelConfig.from_environment("vision").model
@@ -208,20 +233,7 @@ def register_ml_routes(app, views, photo_path, require_role, check_revision):
                     "error": None if server_aitunnel_key else "AITUNNEL_NOT_CONFIGURED",
                     "models": aitunnel_models,
                 },
-                {
-                    "id": "ollama",
-                    "name": "Локальная Ollama (GPU/CPU)",
-                    "description": "Локальная служба Ollama (127.0.0.1:11434) для анализа фото без внешней сети.",
-                    "available": ollama_ok,
-                    "error": ollama_err,
-                    "models": ollama_models if ollama_ok else [
-                        {
-                            "id": "qwen3.5:4b",
-                            "name": "qwen3.5:4b (рекомендуется)",
-                            "description": "Модель по умолчанию для локального разбора"
-                        }
-                    ]
-                },
+                local_provider,
             ]
         }
 
@@ -247,8 +259,18 @@ def register_ml_routes(app, views, photo_path, require_role, check_revision):
         payload_photos, blobs = read_review_photos(rows, photo_path, limits, op["data_origin"], report.work_report_id)
         answers = {str(a.checklist_template_id): a.response_value.get("answer") for a in v.rows("checklist_results", work_report_id=report.work_report_id)}
         readings=[dict(parameter_code=r.parameter_code,phase=r.phase,value=str(r.numeric_value),unit=r.unit_code,measured_at=r.measured_at.isoformat()) for r in v.rows("work_readings",work_report_id=report.work_report_id)]
-        selected_provider = command.provider or limits.photo_review_provider
-        if selected_provider == "aitunnel" and not (os.environ.get("AITUNNEL_API_KEY") or os.environ.get("AI_TUNNEL_API_KEY") or command.api_key) and os.environ.get("GIGACHAT_CREDENTIALS", "").strip():
+        from app.integration.ai_providers import resolve_photo_review_provider
+        from ml_service.app.providers.policy import ExternalLLMDisabled, is_local_only
+        try:
+            selected_provider = resolve_photo_review_provider(limits.photo_review_provider, command.provider)
+        except ExternalLLMDisabled:
+            raise HTTPException(
+                503,
+                "EXTERNAL_LLM_DISABLED: локальный режим запрещает внешний фотоанализ.",
+            ) from None
+        if (not is_local_only() and selected_provider == "aitunnel"
+                and not (os.environ.get("AITUNNEL_API_KEY") or os.environ.get("AI_TUNNEL_API_KEY") or command.api_key)
+                and os.environ.get("GIGACHAT_CREDENTIALS", "").strip()):
             selected_provider = "gigachat"
         if selected_provider == "gigachat":
             from ml_service.app.cv.aitunnel import VISION_SYSTEM_PROMPT, LIMITATIONS

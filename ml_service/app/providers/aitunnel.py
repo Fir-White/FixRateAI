@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import logging
 from http.client import IncompleteRead, RemoteDisconnected
 import math
 import os
@@ -13,8 +14,11 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from pydantic import ValidationError
 
+from ml_service.app.providers.policy import ExternalLLMDisabled, is_local_only
+
 DEFAULT_MODEL = "qwen3.7-flash"
 MAX_RESPONSE_BYTES = 1_048_576
+logger = logging.getLogger(__name__)
 
 
 class AITunnelFailure(Exception):
@@ -42,6 +46,8 @@ class AITunnelConfig:
     @classmethod
     def from_environment(cls, tool="vision", environment=None):
         values = os.environ if environment is None else environment
+        if is_local_only(values):
+            raise ExternalLLMDisabled()
         base = values.get("AITUNNEL_BASE_URL", "https://api.aitunnel.ru/v1/").rstrip("/")
         parsed = urlsplit(base)
         if (parsed.scheme != "https" or parsed.hostname != "api.aitunnel.ru" or parsed.port not in (None, 443)
@@ -82,6 +88,9 @@ class AITunnelClient:
         self.response_diagnostics = []
 
     def chat(self, messages, schema, tokens, *, tools=None):
+        if is_local_only():
+            logger.warning("external_llm_blocked provider=aitunnel stage=chat")
+            raise AITunnelFailure("EXTERNAL_LLM_DISABLED")
         diagnostic = {"schema": schema.__name__ if schema else "tools" if tools is not None else "text",
                       "max_tokens": tokens, "stage": "request"}
         self.response_diagnostics.append(diagnostic)

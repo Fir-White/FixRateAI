@@ -38,7 +38,7 @@ def test_bundled_runtime_keeps_database_and_photo_storage_contract():
         assert legacy_key not in app["environment"]
     deploy = yaml.safe_load((ROOT / "deploy/compose.yaml").read_text(encoding="utf-8"))
     deploy_env = deploy["x-application"]["environment"]
-    assert deploy_env["PHOTO_REVIEW_PROVIDER"] == "${PHOTO_REVIEW_PROVIDER:-aitunnel}"
+    assert deploy_env["PHOTO_REVIEW_PROVIDER"] == "${PHOTO_REVIEW_PROVIDER:-ollama}"
     assert deploy_env["FIXRATE_LLM_LOCAL_ONLY"] == "1"
     assert "AITUNNEL_API_KEY" not in deploy_env and "AI_TUNNEL_API_KEY" not in deploy_env
     class ComposeLoader(yaml.SafeLoader):

@@ -1,8 +1,10 @@
 """AI Tunnel vision-capable multimodal photo review client."""
 from dataclasses import replace
+from types import SimpleNamespace
 
 from ml_service.app.cv.local_vision import LocalVisionClient, ProviderFailure, review_vision_photos
 from ml_service.app.providers.aitunnel import AITunnelClient, AITunnelConfig, AITunnelFailure
+from ml_service.app.providers.policy import is_local_only
 
 PROMPT_VERSION = "maintenance-aitunnel-vision-v4"
 LIMITATIONS = ["Проверьте фотографии самостоятельно."]
@@ -13,6 +15,7 @@ UNAVAILABLE = {
     "AITUNNEL_RATE_LIMITED",
     "AITUNNEL_MODEL_UNAVAILABLE",
     "AITUNNEL_UNAVAILABLE",
+    "EXTERNAL_LLM_DISABLED",
 }
 
 VISION_SYSTEM_PROMPT = """Ты — инженер-эксперт промышленного ТОиР FixRate AI. Анализируешь ТОЛЬКО реально видимые признаки на переданных фотографиях.
@@ -69,6 +72,17 @@ class AITunnelVisionClient(AITunnelClient):
 
 
 def review_cloud_photos(request, photo_loader, *, config=None, client=None, **kwargs):
+    if is_local_only():
+        return review_vision_photos(
+            request,
+            photo_loader,
+            config=SimpleNamespace(model_ref=None),
+            client=_UnavailableClient("EXTERNAL_LLM_DISABLED"),
+            limitations=LIMITATIONS,
+            unavailable_codes=UNAVAILABLE,
+            failure_code="AITUNNEL_FAILED",
+            **kwargs,
+        )
     try:
         vision_config = config or AITunnelConfig.from_environment("vision")
         active = client or AITunnelVisionClient(vision_config)
@@ -90,5 +104,8 @@ def review_cloud_photos(request, photo_loader, *, config=None, client=None, **kw
 class _UnavailableClient:
     response_model = None
 
+    def __init__(self, code="AITUNNEL_NOT_CONFIGURED"):
+        self.code = code
+
     def check_model(self):
-        raise ProviderFailure("AITUNNEL_NOT_CONFIGURED")
+        raise ProviderFailure(self.code)

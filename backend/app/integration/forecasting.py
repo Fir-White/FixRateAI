@@ -79,15 +79,30 @@ def task_snapshot(v, order, *, as_of=None, snapshot_id=None,source_day=None):
     return snapshot, item, entry
 
 
+def _external_forecast_disabled(snapshot):
+    from app.orchestrator.forecast import forecast_result
+
+    return forecast_result(
+        snapshot, uuid4(), "ai", status="unavailable", error="EXTERNAL_LLM_DISABLED",
+        explanation="Внешний ИИ-прогноз отключён локальным режимом; используется регламентный расчёт.",
+    )
+
+
 def calculate(snapshot, item, forecaster, *, timeout_seconds=2, provider=None):
-    from ml_service.app.forecast.client import predict_maintenance_ai
     import os
+
+    from ml_service.app.forecast.client import predict_maintenance_ai
+    from ml_service.app.providers.policy import is_local_only
+
     if provider is None and os.environ.get("FORECAST_PROVIDER", "rf").strip().lower() == "aitunnel":
-        from ml_service.app.forecast.aitunnel import predict_cloud_maintenance
-        from ml_service.app.providers.aitunnel import AITunnelConfig
-        from dataclasses import replace
-        config = replace(AITunnelConfig.from_environment("forecast"), timeout=min(110, max(.01, timeout_seconds)))
-        chosen = lambda value: predict_cloud_maintenance(value, config=config)
+        if is_local_only():
+            chosen = _external_forecast_disabled
+        else:
+            from ml_service.app.forecast.aitunnel import predict_cloud_maintenance
+            from ml_service.app.providers.aitunnel import AITunnelConfig
+            from dataclasses import replace
+            config = replace(AITunnelConfig.from_environment("forecast"), timeout=min(110, max(.01, timeout_seconds)))
+            chosen = lambda value: predict_cloud_maintenance(value, config=config)
     else:
         chosen = provider or (lambda value: predict_maintenance_ai(value, forecaster=forecaster, use_active_model=False))
     values = compare_forecasts(snapshot, item, chosen, timeout_seconds=timeout_seconds)

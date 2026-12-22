@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ml_service.app.schemas import ForecastResult, Uncertainty
 from ml_service.app.providers.aitunnel import AITunnelClient, AITunnelConfig, AITunnelFailure
+from ml_service.app.providers.policy import is_local_only
 from .synthetic import compute_snapshot_hash
 
 METHOD_VERSION = "aitunnel-maintenance-advice-v1"
@@ -35,8 +36,9 @@ class CloudRecommendation(BaseModel):
 
 def predict_cloud_maintenance(snapshot, *, config=None, client=None):
     started = time.monotonic()
-    config = config or AITunnelConfig.from_environment("forecast")
-    client = client or AITunnelClient(config)
+    local_only = is_local_only()
+    config = config or (None if local_only else AITunnelConfig.from_environment("forecast"))
+    client = client or (None if local_only else AITunnelClient(config))
     today = snapshot.as_of.astimezone(ZoneInfo(snapshot.site.timezone)).date()
 
     def result(status, code=None, recommendation=None):
@@ -44,7 +46,7 @@ def predict_cloud_maintenance(snapshot, *, config=None, client=None):
             result_id=uuid4(), run_id=uuid4(), snapshot_id=snapshot.snapshot_id,
             snapshot_sha256=snapshot.content_sha256, equipment_id=snapshot.equipment.equipment_id,
             binding_id=snapshot.binding_id, as_of=snapshot.as_of, method="ai", method_version=METHOD_VERSION,
-            model_ref=config.model_ref if recommendation else None, status=status,
+            model_ref=config.model_ref if recommendation and config else None, status=status,
             recommended_date=recommendation.recommended_date if status == "ok" else None,
             mandatory_due_date=snapshot.mandatory_due_date, runtime_due_at_hours=snapshot.runtime_due_at_hours,
             overdue=bool(snapshot.mandatory_due_date and today > snapshot.mandatory_due_date),
@@ -52,10 +54,12 @@ def predict_cloud_maintenance(snapshot, *, config=None, client=None):
                 note="Качественная рекомендация облачной LLM. Точность и риск отказа не измерены; статистического интервала нет."),
             explanation=recommendation.explanation if recommendation else "Облачная рекомендация недоступна. Регламентный расчёт сохраняется.",
             warnings=["CLOUD_LLM_ADVICE_UNCALIBRATED", *(["SYNTHETIC_DATA"] if snapshot.data_origin == "synthetic_demo" else []),
-                      *(["SERVED_MODEL:" + client.response_model] if client.response_model else []),
+                      *(["SERVED_MODEL:" + client.response_model] if client is not None and client.response_model else []),
                       *(["MISSING_DATA:" + item for item in recommendation.missing_data] if recommendation else [])],
             error_code=code, elapsed_ms=int((time.monotonic()-started)*1000))
 
+    if local_only:
+        return result("unavailable", "EXTERNAL_LLM_DISABLED")
     if compute_snapshot_hash(json.loads(snapshot.model_dump_json())) != snapshot.content_sha256:
         return result("failed", "AI_SNAPSHOT_MISMATCH")
     if not config.api_key:
@@ -92,7 +96,8 @@ def predict_cloud_maintenance(snapshot, *, config=None, client=None):
         return result("ok", recommendation=recommendation)
     except AITunnelFailure as exc:
         return result("unavailable" if str(exc) in {"AITUNNEL_NOT_CONFIGURED", "AITUNNEL_AUTH_FAILED",
-            "AITUNNEL_QUOTA_EXCEEDED", "AITUNNEL_RATE_LIMITED", "AITUNNEL_UNAVAILABLE", "AITUNNEL_MODEL_UNAVAILABLE"}
+            "AITUNNEL_QUOTA_EXCEEDED", "AITUNNEL_RATE_LIMITED", "AITUNNEL_UNAVAILABLE", "AITUNNEL_MODEL_UNAVAILABLE",
+            "EXTERNAL_LLM_DISABLED"}
             else "failed", str(exc))
     except Exception:
         return result("failed", "AITUNNEL_FAILED")
