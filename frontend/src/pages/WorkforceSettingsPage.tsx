@@ -71,7 +71,6 @@ function LiveWorkforceSettingsPage() {
   if(query.status==="error")return <ErrorState description={query.error}/>;
   const data=query.data;
   const member=data.staff.find(m=>m.user_id===selected);
-
   const activeExecutors = data.staff.filter(s => s.role === "executor" && s.is_active);
   const managersCount = data.staff.filter(s => s.role !== "executor" && s.is_active).length;
   const freeExecutors = activeExecutors.filter(ex => !allTasks.some(t => t.assignees.some(a => a.executorId === ex.user_id)));
@@ -477,10 +476,10 @@ function Employee({person,data,tasks,isAdmin,managesAccess,mayEdit,today,busy,ru
       </div>
     </Card>
 
-    <Card><details className="fr-rule-section px-5" open={isAdmin||undefined}><summary className="cursor-pointer py-3 text-sm font-medium">Роль и период работы{!managesAccess&&" · только просмотр"}</summary>
+    <Card><details className="fr-rule-section px-5" open={managesAccess||undefined}><summary className="cursor-pointer py-3 text-sm font-medium">Роль и период работы{!managesAccess&&" · только просмотр"}</summary>
       <form className="space-y-4 p-5" onSubmit={e=>{e.preventDefault();if(managesAccess)run(()=>managementApi.saveStaff(person.user_id,{expected_revision:person.revision,role,is_active:active,employed_from:from||null,employed_until:until||null}),"Роль и период работы сохранены");}}><fieldset disabled={busy||!managesAccess} className="grid gap-4 sm:grid-cols-3"><label className="text-sm"><FieldCaption>Роль</FieldCaption><RoleSelect value={role} onChange={setRole} includeAll={isAdmin}/></label><label className="text-sm"><FieldCaption>Работает с</FieldCaption><Input aria-label="Работает с" type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label><label className="text-sm"><FieldCaption>Работает по</FieldCaption><Input aria-label="Работает по" type="date" value={until} onChange={e=>setUntil(e.target.value)}/></label><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={active} onChange={e=>setActive(e.target.checked)}/>Доступ к объекту включён</label></fieldset>{managesAccess&&<Button type="submit" disabled={busy}>Сохранить роль и период работы</Button>}</form>
     </details></Card>
-    {managesAccess&&<Card className="px-5 py-3"><details open={isAdmin||undefined}>
+    {managesAccess&&<Card className="px-5 py-3"><details open={managesAccess||undefined}>
       <summary className="cursor-pointer py-1 text-sm font-medium">Настройки учётной записи и сброс пароля</summary>
       <div className="mt-4 space-y-4 pb-2">
         <p className="text-sm text-muted">Вход в систему, ФИО и email. Отключение учётной записи завершает активные сессии сотрудника на всех объектах.</p>

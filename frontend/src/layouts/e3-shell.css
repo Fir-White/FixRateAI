@@ -223,8 +223,11 @@ html:has(.e3-shell[data-bottom-navigation]) { scroll-padding-block-end: calc(89p
 }
 
 .st-shell-collapsed .st-sidebar-head {
+  flex-direction: column;
   justify-content: center;
-  padding: 0 10px;
+  height: auto;
+  gap: 8px;
+  padding: 12px 10px;
 }
 
 .st-sidebar-brand {
@@ -232,6 +235,11 @@ html:has(.e3-shell[data-bottom-navigation]) { scroll-padding-block-end: calc(89p
   align-items: center;
   min-width: 0;
   overflow: hidden;
+}
+
+.st-shell-collapsed .st-sidebar-brand {
+  flex: none;
+  overflow: visible;
 }
 
 .st-sidebar-brand .auth-brand {
@@ -482,33 +490,6 @@ html:has(.e3-shell[data-bottom-navigation]) { scroll-padding-block-end: calc(89p
   gap: 12px;
   min-width: 0;
   font-size: 13px;
-}
-
-.st-context-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: #142329;
-  border: 1px solid #1a2a31;
-  min-width: 0;
-}
-
-.st-context-live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #4fd1a5;
-  flex: none;
-}
-
-.st-context-site {
-  font-weight: 500;
-  color: #eaf3f2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .st-context-date {

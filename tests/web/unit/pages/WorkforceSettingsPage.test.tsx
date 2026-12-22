@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { WorkforceSettingsPage } from "@/pages/WorkforceSettingsPage";
 import { managementApi } from "@/shared/api/management";
+import { request } from "@/shared/api/request";
 import type { Workforce, ShiftRule } from "@/shared/types/management";
 
 vi.mock("@/shared/api/request", () => ({ DEMO_MODE: false, request: vi.fn() }));
@@ -25,6 +26,7 @@ beforeEach(() => {
   }] };
   vi.spyOn(managementApi, "workforce").mockImplementation(async () => structuredClone(fixture));
   vi.spyOn(managementApi, "workerCalendar").mockResolvedValue({ intervals: [], diagnostics: [] });
+  vi.mocked(request).mockResolvedValue([]);
 });
 
 async function openExisting() {
@@ -130,6 +132,9 @@ it("lets a chief engineer create an account, edit it, deactivate and reset its p
   const reset = vi.spyOn(managementApi, "resetPassword").mockResolvedValue({ revision: 3 });
   const user = userEvent.setup();
   render(<MemoryRouter><WorkforceSettingsPage /></MemoryRouter>);
+  await user.click(await screen.findByRole("button", { name: "Регистрация и доступ" }));
+  expect(screen.getByRole("heading", { name: "Регистрация и выдача роли" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Сотрудники" }));
   await user.click(await screen.findByRole("button", { name: "+ Добавить сотрудника" }));
   await user.type(screen.getByLabelText("ФИО нового сотрудника"), "Новый сотрудник");
   await user.type(screen.getByLabelText("Email нового сотрудника"), "new@example.test");

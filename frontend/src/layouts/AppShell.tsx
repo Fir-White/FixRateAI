@@ -276,10 +276,6 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
           <div className={desktopSidebar ? "st-topbar-inner" : "e3-topbar-inner"}>
             {desktopSidebar ? (
               <div className="st-topbar-context">
-                <span className="st-context-pill">
-                  <span className="st-context-live-dot" aria-hidden="true" />
-                  <span className="st-context-site">{profile.siteName}</span>
-                </span>
                 <span className="st-context-date">{formattedToday}</span>
               </div>
             ) : (
