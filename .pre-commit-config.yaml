@@ -1,0 +1,17 @@
+# Python and frontend hooks (rule RG-010; run `pre-commit install` before work).
+# Versions are pinned; hooks are reviewed before installation (rule RSec-006).
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.5
+    hooks:
+      - id: ruff-check
+        files: ^(backend|scripts|tests/backend)/.*\.py$
+
+  - repo: local
+    hooks:
+      - id: frontend-typecheck
+        name: frontend typecheck (tsc -b)
+        language: system
+        entry: npm --prefix frontend run typecheck
+        files: ^frontend/(src|tests)/.*\.(ts|tsx)$
+        pass_filenames: false
