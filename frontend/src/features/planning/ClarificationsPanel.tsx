@@ -402,7 +402,7 @@ export function ClarificationsPanel({calendar,path,onResolved,onOpenPlan,onOpenR
               {rows.map(({row,op})=>{
                 const col=cellCol(item.source_column)||cellCol(op?.title_cell)||'B';
                 return <li key={row} className="flex flex-wrap items-center justify-between gap-2">
-                  <span><strong className="text-ink">стр. {row}</strong> · {op?.title||'строка'}{op?.frequency?` · ${op.frequency}`:''}</span>
+                  <span><strong className="text-ink">стр. {row}</strong> · {op?.title||'строка'}{op?.frequency?` · ${op.frequency}`:''}{op?.minutes?` · ${op.minutes} мин`:''}</span>
                   {onOpenRow&&<button type="button" className="font-mono text-[11px] font-medium text-accent hover:underline"
                     onClick={()=>onOpenRow(row,item.sheet??op?.sheet??calendar.source,col)}>{col}{row} →</button>}
                 </li>;
