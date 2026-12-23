@@ -6,7 +6,14 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
 from app.scheduling.training_plan import per_worker_loads, worker_slots
 
-from .training_plan_days import DAY_SHEET_TITLE, build_day_rows
+from .training_plan_days import (
+    DAY_SHEET_TITLE,
+    build_day_rows,
+    job_date,
+    points_text,
+    task_by_row,
+    time_only,
+)
 
 _RU_MONTHS = {
     1: "Январь", 2: "Февраль", 3: "Март", 4: "Апрель", 5: "Май", 6: "Июнь",
@@ -16,14 +23,19 @@ _RU_MONTHS = {
 
 def _schedule_sheet(source, plan, revision, labels):
     state_ru = {"draft": "Черновик", "approved": "Согласован", "released": "Выпущен"}.get(plan["state"], plan["state"])
+    dates = [str(day.get("date") or "") for day in source.get("days") or []]
+    tasks = task_by_row(source)
     rows = [["График ТО", source["month"], "Версия", f"v{revision}", state_ru],
-            ["Смена", "Сотрудник", "Начало", "Окончание", "Вид", "Работа", "Проход", "Минуты Excel",
+            ["Дата", "Смена", "Сотрудник", "Начало", "Окончание", "Вид", "Работа", "Проход", "Минуты Excel",
              "Занято, мин", "Строка", "Точки", "Окно", "Закреплено", "Наряд ТО"]]
     for job in plan["jobs"]:
-        rows.append([job["day"], labels.get(job["worker"], f"Сотрудник {job['worker']}"),
-                     job["start"], job["end"], job["kind"], job["title"], job["period"],
-                     job["minutes"], job["duration"], job["row"], ", ".join(map(str, job.get("points") or [])),
-                     "–".join(map(str, job["window"])), "да" if job["locked"] else "нет", job.get("order") or ""])
+        task = tasks.get(job.get("row"), {})
+        rows.append([
+            job_date(job, dates), job["day"], labels.get(job["worker"], f"Сотрудник {job['worker']}"),
+            time_only(job["start"]), time_only(job["end"]), job["kind"], job["title"], job["period"],
+            job["minutes"], job["duration"], job["row"], points_text(job, task),
+            "–".join(map(str, job["window"])), "да" if job["locked"] else "нет", job.get("order") or "",
+        ])
     return rows
 
 
@@ -42,12 +54,41 @@ def _loads_sheet(source, plan, labels, slots):
     ]
 
 
+def _tor_note(source):
+    kinds = sorted({
+        str(op.get("kind") or "").strip()
+        for op in list(source.get("tasks") or []) + list(source.get("excluded") or [])
+        if str(op.get("kind") or "").strip()
+    })
+    if any("тор" in kind.casefold() for kind in kinds):
+        return ("В исходной книге найдены коды ТОР; на время пилота ТОР приравнивается к ТО. "
+                "Ранний вывод в ремонт и изменение очерёдности работ в пилот не входят.")
+    shown = ", ".join(kinds) if kinds else "строки ТО не найдены"
+    return (f"В текущей исходной книге строки ТОР отсутствуют (коды: {shown}). "
+            "На время пилота ТОР приравнивается к ТО; сценарий внепланового ремонта нужно "
+            "показать отдельно или добавить после появления строк ТОР в исходных данных.")
+
+
 def _info_sheet(source):
+    assumptions = [
+        ["Статус расчёта", (
+            "Предварительный сценарный расчёт (не утверждённая норма). Нормативы времени, "
+            "фонд смены, состав исполнителей и физические окна требуют подтверждения после тренировки."
+        )],
+        ["Исполнители и смены", (
+            "Сценарное распределение: все сотрудники доступны в каждый календарный день; "
+            "реальные смены, выходные, отсутствия и круглосуточный режим не учитываются. "
+            "Возможна неравномерная загрузка сотрудников — реальные графики подключаются "
+            "после тренировки."
+        )],
+        ["ТОР в текущей книге", _tor_note(source)],
+    ]
     return [["SHA-256", source["sha256"]], ["Версия XLSX", source.get("book_version", 1)],
             ["Источник", "Анализ остановлен / отозван" if source.get("stopped") else "Заменён, только просмотр" if source.get("replaced") else "Исходная версия"],
             ["Лист", source["source"]], ["Часовой пояс", source.get("timezone", "UTC")],
             ["Сценарное допущение", "День 08–20, ночь 20–08. Физические окна требуют подтверждения."],
-            *[[note] for note in source.get("review") or []], ["Строка", "Не включено", "Причина"],
+            *assumptions, *[[note] for note in source.get("review") or []],
+            ["Строка", "Не включено", "Причина"],
             *[[t["row"], t["title"], t["reason"]] for t in source.get("excluded") or []]]
 
 
@@ -68,8 +109,9 @@ def _calendar_sheet(source, plan):
 
     cal_rows: list[list] = [
         [source.get("system") or "График ТО"],
-        [None, None, None, None, None, month_label],
-        ["№", "Наименование операции", "Вид ТО", "Периодичность", "Время на опер. Ч", *range(1, days_count + 1)],
+        [None, None, None, None, None, None, month_label],
+        ["№", "Наименование операции", "Оборудование / раздел", "Вид ТО", "Периодичность",
+         "Время на опер. Ч", *range(1, days_count + 1)],
     ]
     for idx, task in enumerate(source.get("tasks") or [], 1):
         hours = round(float(task["minutes"]) / 60.0, 4) if task.get("minutes") is not None else None
@@ -83,8 +125,8 @@ def _calendar_sheet(source, plan):
                 mark_val = "день\nночь" if rj.get("period") in ("день", "ночь") else (task.get("kind") or "ТО1")
                 for d_pos in range(left, right + 1):
                     day_cells[d_pos - 1] = mark_val
-        cal_rows.append([str(idx), task.get("title") or "", task.get("kind") or "",
-                         task.get("frequency") or "", hours, *day_cells])
+        cal_rows.append([str(idx), task.get("title") or "", task.get("section") or "",
+                         task.get("kind") or "", task.get("frequency") or "", hours, *day_cells])
     return cal_rows
 
 
@@ -100,8 +142,9 @@ def _unplaced_sheet(source, plan):
 def _orders_sheet(source, plan, labels):
     if plan["state"] != "released":
         return None
-    tasks = {t["row"]: t for t in source["tasks"]}
-    orders = [["Наряд ТО", "Сотрудник", "Начало", "Окончание", "Задание", "Точки и проверки", "Статус"]]
+    tasks = task_by_row(source)
+    dates = [str(day.get("date") or "") for day in source.get("days") or []]
+    orders = [["Наряд ТО", "Дата", "Сотрудник", "Начало", "Окончание", "Задание", "Точки и проверки", "Статус"]]
     for job in plan["jobs"]:
         task = tasks.get(job["row"])
         if task:
@@ -112,7 +155,8 @@ def _orders_sheet(source, plan, labels):
             detail = job.get("title") or ""
             if job.get("points"):
                 detail += "\nТочки: " + ", ".join(map(str, job["points"]))
-        orders.append([job["order"], labels.get(job["worker"], f"Сотрудник {job['worker']}"), job["start"], job["end"],
+        orders.append([job["order"], job_date(job, dates), labels.get(job["worker"], f"Сотрудник {job['worker']}"),
+                       time_only(job["start"]), time_only(job["end"]),
                        job["title"], detail,
                        "Выдан исполнителю" if plan["action"] == "assign" else "Сформирован · без отправки исполнителю"])
     return orders
@@ -157,7 +201,7 @@ def _write_workbook(sheets):
             col_letter = openpyxl.utils.get_column_letter(col[0].column)
             max_len = max((len(str(c.value or "").split("\n")[0]) for c in col[:200]), default=8)
             ws.column_dimensions[col_letter].width = max(
-                6 if sheet_title == "Календарь ТО" and col[0].column > 5 else 10,
+                6 if sheet_title == "Календарь ТО" and col[0].column > 6 else 10,
                 min(48, max_len + 4),
             )
     wb.active = wb.sheetnames.index(DAY_SHEET_TITLE)

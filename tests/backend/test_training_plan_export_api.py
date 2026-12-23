@@ -49,3 +49,8 @@ def test_export_endpoint_returns_day_sheet_with_workers_and_orders(registration,
     assert rows[1][2] and rows[1][5] and rows[1][6]
     assert rows[1][12] == task_row["row"]
     assert rows[1][10] > 0 and rows[1][11] > 0
+    basis = {row[0]: row[1] for row in workbook["Основание"].iter_rows(values_only=True) if row[0]}
+    assert "Предварительный сценарный расчёт" in basis["Статус расчёта"]
+    assert "реальные смены, выходные" in basis["Исполнители и смены"]
+    assert "строки ТОР отсутствуют" in basis["ТОР в текущей книге"]
+    assert "Оборудование / раздел" in [cell.value for cell in workbook["Календарь ТО"][3]]

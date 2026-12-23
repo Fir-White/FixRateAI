@@ -16,8 +16,10 @@ def _source():
         "days": [{"date": "2027-01-01"}, {"date": "2027-01-02"}],
         "workers": [{"slot": 1, "name": "Иванов И.И."}, {"slot": 2, "name": "Петров П.П."}],
         "tasks": [
-            {"row": 5, "title": "Осмотр ВРУ", "section": "ВРУ-1", "kind": "ТО1", "minutes": 30},
-            {"row": 8, "title": "Проверка ИБП", "section": "ИБП", "kind": "ТО2", "minutes": 45},
+            {"row": 5, "title": "Осмотр ВРУ", "section": "ВРУ-1", "kind": "ТО1", "minutes": 30,
+             "parts": [{"row": 5, "title": "Осмотр ВРУ"}, {"row": 6, "title": "Проверка креплений"}]},
+            {"row": 8, "title": "Проверка ИБП", "section": "ИБП", "kind": "ТО2", "minutes": 45,
+             "parts": [{"row": 8, "title": "Проверка ИБП"}]},
         ],
         "excluded": [],
         "review": [],
@@ -44,12 +46,12 @@ def _plan():
     }
 
 
-def test_day_rows_are_sorted_and_carry_date_worker_equipment_and_order():
+def test_day_rows_are_sorted_and_carry_date_worker_equipment_points_and_order():
     rows = build_day_rows(_source(), _plan())
     assert rows[0] == DAY_HEADERS
     assert rows[1] == [
         "2027-01-01", 1, "Иванов И.И.", "08:15", "08:45", "ТО1", "Осмотр ВРУ",
-        "ВРУ-1", "", "1-1", 30, 30, 5, "НР-2027-01-001", "Выдан исполнителю",
+        "ВРУ-1", "5, 6", "1-1", 30, 30, 5, "НР-2027-01-001", "Выдан исполнителю",
     ]
     assert rows[2] == [
         "2027-01-02", 2, "Петров П.П.", "09:00", "09:30", "ТО2", "Проверка ИБП",
@@ -93,3 +95,53 @@ def test_export_workbook_has_first_printable_day_sheet_and_keeps_other_sheets():
         "2027-01-01", 1, "Иванов И.И.", "08:15", "08:45", "ТО1", "Осмотр ВРУ",
     ]
     assert {"Календарь ТО", "График", "Смены", "Основание", "Наряды ТО"} <= set(workbook.sheetnames)
+
+
+def test_export_calendar_has_equipment_and_other_sheets_have_friendly_dates():
+    workbook = load_workbook(BytesIO(build_export_workbook(_source(), _plan(), revision=2)))
+    calendar = workbook["Календарь ТО"]
+    assert [cell.value for cell in calendar[3]][:7] == [
+        "№", "Наименование операции", "Оборудование / раздел", "Вид ТО", "Периодичность",
+        "Время на опер. Ч", 1,
+    ]
+    tasks = {row[1]: row for row in calendar.iter_rows(min_row=4, values_only=True)}
+    assert tasks["Осмотр ВРУ"][2] == "ВРУ-1"
+    assert tasks["Проверка ИБП"][2] == "ИБП"
+
+    graph = workbook["График"]
+    assert [cell.value for cell in graph[2]][:6] == [
+        "Дата", "Смена", "Сотрудник", "Начало", "Окончание", "Вид",
+    ]
+    graph_rows = list(graph.iter_rows(min_row=3, values_only=True))
+    first = next(row for row in graph_rows if row[0] == "2027-01-01")
+    assert list(first[:7]) == ["2027-01-01", 1, "Иванов И.И.", "08:15", "08:45", "ТО1", "Осмотр ВРУ"]
+    assert first[11] == "5, 6"
+    second = next(row for row in graph_rows if row[0] == "2027-01-02")
+    assert list(second[:5]) == ["2027-01-02", 2, "Петров П.П.", "09:00", "09:30"]
+    assert second[11] == "2, 3"
+
+    orders = workbook["Наряды ТО"]
+    assert [cell.value for cell in orders[1]][:5] == [
+        "Наряд ТО", "Дата", "Сотрудник", "Начало", "Окончание",
+    ]
+    order_rows = list(orders.iter_rows(min_row=2, values_only=True))
+    first_order = next(row for row in order_rows if row[0] == "НР-2027-01-001")
+    assert list(first_order[:5]) == ["НР-2027-01-001", "2027-01-01", "Иванов И.И.", "08:15", "08:45"]
+
+
+def test_export_basis_explains_scenarios_assumptions_and_missing_tor():
+    workbook = load_workbook(BytesIO(build_export_workbook(_source(), _plan(), revision=2)))
+    rows = {row[0]: row[1] for row in workbook["Основание"].iter_rows(values_only=True) if row[0]}
+    assert "Предварительный сценарный расчёт" in rows["Статус расчёта"]
+    assert "требуют подтверждения после тренировки" in rows["Статус расчёта"]
+    assert "реальные смены, выходные" in rows["Исполнители и смены"]
+    assert "Возможна неравномерная загрузка" in rows["Исполнители и смены"]
+    assert "строки ТОР отсутствуют" in rows["ТОР в текущей книге"]
+    assert "ТО1, ТО2" in rows["ТОР в текущей книге"]
+
+    with_tor = _source()
+    with_tor["tasks"].append({"row": 9, "title": "Ремонт", "section": "ВРУ-1", "kind": "ТОР",
+                              "minutes": 60})
+    tor_book = load_workbook(BytesIO(build_export_workbook(with_tor, _plan(), revision=2)))
+    tor_rows = {row[0]: row[1] for row in tor_book["Основание"].iter_rows(values_only=True) if row[0]}
+    assert "найдены коды ТОР" in tor_rows["ТОР в текущей книге"]

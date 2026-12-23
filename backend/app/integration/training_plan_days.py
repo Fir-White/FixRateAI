@@ -27,7 +27,7 @@ def _number(value):
     return int(number) if number.is_integer() else number
 
 
-def _time(value):
+def time_only(value):
     text = str(value or "").strip()
     if "T" in text:
         text = text.split("T", 1)[1]
@@ -36,13 +36,39 @@ def _time(value):
     return text[:5]
 
 
-def _date_only(value):
+def date_only(value):
     text = str(value or "").strip()
     if "T" in text:
         text = text.split("T", 1)[0]
     elif " " in text:
         text = text.split(" ", 1)[0]
     return text[:10]
+
+
+def job_date(job, dates):
+    day = _int(job.get("day")) or 0
+    if 1 <= day <= len(dates) and dates[day - 1]:
+        return dates[day - 1]
+    return date_only(job.get("start"))
+
+
+def task_by_row(source):
+    tasks = {}
+    for task in source.get("tasks") or []:
+        row = _int(task.get("row"))
+        if row is not None:
+            tasks[row] = task
+    return tasks
+
+
+def job_point_rows(job, task):
+    if job.get("points"):
+        return list(job["points"])
+    return [p["row"] for p in (task.get("parts") or []) if p.get("row") is not None]
+
+
+def points_text(job, task):
+    return ", ".join(map(str, job_point_rows(job, task)))
 
 
 def _window(value):
@@ -62,16 +88,12 @@ def _status(plan):
 
 def build_day_rows(source: dict, plan: dict) -> list[list]:
     """Return a flat, sorted table with one row per placed work/pass."""
-    tasks = {}
-    for task in source.get("tasks") or []:
-        row = _int(task.get("row"))
-        if row is not None:
-            tasks[row] = task
-    labels = {}
-    for worker in source.get("workers") or []:
-        slot = _int(worker.get("slot"))
-        if slot is not None:
-            labels[slot] = str(worker.get("name") or "")
+    tasks = task_by_row(source)
+    labels = {
+        slot: str(worker.get("name") or "")
+        for worker in source.get("workers") or []
+        if (slot := _int(worker.get("slot"))) is not None
+    }
     dates = [str(day.get("date") or "") for day in source.get("days") or []]
     status = _status(plan)
     ordered = []
@@ -80,14 +102,14 @@ def build_day_rows(source: dict, plan: dict) -> list[list]:
         row = _int(job.get("row"))
         slot = _int(job.get("worker"))
         task = tasks.get(row, {}) if row is not None else {}
-        date = dates[day - 1] if 1 <= day <= len(dates) and dates[day - 1] else _date_only(job.get("start"))
-        points = job.get("points") or []
+        date = job_date(job, dates)
+        points = job_point_rows(job, task)
         line = [
             date,
             day,
             labels.get(slot) or f"Сотрудник {slot if slot is not None else 1}",
-            _time(job.get("start")),
-            _time(job.get("end")),
+            time_only(job.get("start")),
+            time_only(job.get("end")),
             str(job.get("kind") or task.get("kind") or ""),
             str(job.get("title") or task.get("title") or ""),
             str(task.get("section") or ""),
@@ -99,7 +121,7 @@ def build_day_rows(source: dict, plan: dict) -> list[list]:
             str(job.get("order") or ""),
             status,
         ]
-        ordered.append(((date, _time(job.get("start")), slot or 0, row or 0,
+        ordered.append(((date, time_only(job.get("start")), slot or 0, row or 0,
                          str(job.get("period") or ""), tuple(points)), line))
     ordered.sort(key=lambda item: item[0])
     return [DAY_HEADERS] + [line for _, line in ordered]

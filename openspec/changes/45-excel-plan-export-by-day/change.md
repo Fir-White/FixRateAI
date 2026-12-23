@@ -8,6 +8,7 @@
 
 - В `backend/app/integration/training_plan_export.py` вынесена сборка `export.xlsx` из `training_plans.py` (god-файл не растёт).
 - Добавлен лист **«По дням»** (первый и активный при открытии): плоская таблица без объединённых ячеек с колонками `Дата`, `Смена`, `Сотрудник`, `Начало`, `Окончание`, `Вид ТО`, `Работа`, `Оборудование / раздел`, `Точки`, `Окно, дни`, `Минуты по Excel`, `Длительность, мин`, `Строка Excel`, `Наряд ТО`, `Статус`; сортировка по дате/времени/сотруднику/строке; настройки печати A4 landscape, повтор заголовка, автофильтр и закрепление шапки.
+- Учтены замечания к книге: в «Календарь ТО» добавлен столбец `Оборудование / раздел`; в «По дням» и «График» колонка `Точки` заполняется из `job.points` или перечня `parts` задания; в «Графике» и «Нарядах ТО» дата и время разнесены на `Дата`, `Начало`, `Окончание` без ISO-разделителя `T`; в «Основании» явно указаны статус предварительного сценарного расчёта, сценарное распределение исполнителей (возможная неравномерная нагрузка, без реальных смен/выходных) и отсутствие строк ТОР в текущей исходной книге.
 - Существующие листы «Календарь ТО», «График», «Смены», «Основание», «Неразмещено», «Наряды ТО» и round-trip разбор сохранены.
 - В `TrainingBoard` кнопка выгрузки подписана «Скачать Excel по дням»; в E2E-сценарий добавлена проверка скачивания файла.
 
@@ -20,6 +21,6 @@
 
 ### Проверка
 
-- `py -3.11 scripts/verify.py --agent-only --pytest-target tests/backend/test_training_plan_days.py tests/backend/test_training_plan_export_api.py tests/backend/test_excel_module_invariants.py tests/backend/test_document_calendar.py` — **27 passed** (захватывает и регрессию существующего экспорта/round-trip); отчёт `reports/verification/verify-20261223-175328-3285ad82/results.json` (локально для solver-тестов доустановлен `requirements-solver.txt` в пользовательское окружение Python).
+- `py -3.11 scripts/verify.py --agent-only --pytest-target tests/backend/test_training_plan_days.py tests/backend/test_training_plan_export_api.py tests/backend/test_excel_module_invariants.py tests/backend/test_document_calendar.py` — **29 passed** (захватывает и регрессию существующего экспорта/round-trip); отчёт `reports/verification/verify-20261223-191418-959f4a70/results.json` (локально для solver-тестов доустановлен `requirements-solver.txt` в пользовательское окружение Python).
 - `npm --prefix frontend run typecheck` — PASS; `npm --prefix frontend run build` — PASS; `npm --prefix frontend run test -- --run ../tests/web/unit/features/planning` — **214 passed**; `tests/web/tsconfig.json` — без ошибок.
 - Playwright-сценарий скачивания добавлен в `tests/web/e2e/unified-excel-flow.spec.ts`; в этой сессии не запускался (нужен локальный стенд с E2E-фикстурами и паролем).
