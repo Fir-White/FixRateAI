@@ -96,7 +96,9 @@ def _rule_applies(op: dict, kind: str) -> bool:
     if kind == "unmarked":
         return not (op.get("marks") or op.get("month_marks"))
     if kind == "maintenance_kind":
-        return norm_text(op.get("normalized_kind") or op.get("kind")) not in ("", "то", "то1", "то2", "то3")
+        return norm_text(op.get("normalized_kind") or op.get("kind")) not in (
+            "", "то", "то1", "то2", "то3", "to", "to1", "to2", "to3"
+        )
     return True
 
 

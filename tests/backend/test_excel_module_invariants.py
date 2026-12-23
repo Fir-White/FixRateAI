@@ -146,7 +146,7 @@ def test_invariant_contiguous_window_is_single_job_not_ten_jobs():
 
 def test_invariant_nonstandard_codes_require_confirmation_not_autoclassified():
     raw = _build_monthly_workbook([
-        {"num": 1, "title": "Подтяжка клемм", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {7: "ТОр"}},
+        {"num": 1, "title": "Подтяжка клемм", "kind": "ТО9", "frequency": "1/мес", "hours": 0.5, "marks": {7: "ТО9"}},
         {"num": 2, "title": "Тепловизионный контроль", "kind": "ТО2*", "frequency": "1/кв", "hours": 1.0, "marks": {14: "ТО2*"}},
     ])
     doc = extract(raw, expected_sha256=sha256(raw).hexdigest())
@@ -155,22 +155,22 @@ def test_invariant_nonstandard_codes_require_confirmation_not_autoclassified():
     kind_clars = [c for c in plan["clarifications"] if c.get("kind") == "maintenance_kind"]
     assert len(kind_clars) == 2
     titles = {c["title"] for c in kind_clars}
-    assert "Нестандартный код «ТОр»" in titles
+    assert "Нестандартный код «ТО9»" in titles
     assert "Нестандартный код «ТО2*»" in titles
 
-    tor_clar = next(c for c in kind_clars if "ТОр" in c["title"])
+    to9_clar = next(c for c in kind_clars if "ТО9" in c["title"])
     to2star_clar = next(c for c in kind_clars if "ТО2*" in c["title"])
 
-    # Engineer confirms ТОр -> Плановое ТО1, and marks ТО2* -> Оставить вне графика (ремонт)
+    # Engineer confirms ТО9 -> Плановое ТО1, and marks ТО2* -> Оставить вне графика (ремонт)
     effective = apply_overlay(
         plan,
         decisions=[
             {
-                "clarification_id": tor_clar["id"],
+                "clarification_id": to9_clar["id"],
                 "kind": "maintenance_kind",
                 "status": "confirmed",
                 "option": "Плановое ТО1",
-                "payload": {"rows": tor_clar["affected_rows"]},
+                "payload": {"rows": to9_clar["affected_rows"]},
             },
             {
                 "clarification_id": to2star_clar["id"],
@@ -218,8 +218,8 @@ def test_synthetic_customer_register_anomalies_zh_e_s_g_m():
         # Contiguous window (ТО2 1-10)
         {"num": 2, "title": "Протяжка шин", "kind": "ТО2", "frequency": "1/кв", "hours": 2.0,
          "marks": {d: "ТО2" for d in range(1, 11)}},
-        # Nonstandard code (ТОр)
-        {"num": 3, "title": "Осмотр контактов", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {15: "ТОр"}},
+        # Nonstandard code (ТО2*)
+        {"num": 3, "title": "Осмотр контактов", "kind": "ТО2*", "frequency": "1/мес", "hours": 0.5, "marks": {15: "ТО2*"}},
         # Unmarked row for current month
         {"num": 4, "title": "Испытания изоляции", "kind": "ТО3", "frequency": "1/год", "hours": 3.0, "marks": {}},
     ])
@@ -397,7 +397,7 @@ def test_repro29_clarification_rules_survive_unrelated_edit_and_reopen_changed_r
     from app.integration.document_clarifications import _rule_match
 
     def make_repro_bytes(*, header="Система электроснабжения", row4_title="Осмотр щита",
-                         row9_kind="ТОр", drop_row8_marks=False):
+                         row9_kind="ТО2*", drop_row8_marks=False):
         rows = [
             {"num": "1.1", "title": row4_title, "kind": "ТО1", "frequency": "1/мес", "hours": None, "marks": {3: "ТО1"}},
             {"num": "1.2", "title": "Чистка фильтра", "kind": "ТО2", "frequency": "1/мес", "hours": None,
@@ -500,6 +500,43 @@ def test_rules_query_does_not_invalidate_rules_on_newer_workbook_version():
     assert "source_workbook_versions" not in source
     assert "a.state IN ('partial','completed')" in source
     assert "NOT (a.manifest ? 'undone')" in source
+
+
+def test_issue48_tor_recognized_as_to_without_blocking_and_schedules():
+    """Issue #48: on pilot, ТОР/ТОр is treated as equivalent to ТО, does not block planning,
+    participates in load/scheduling, and records the out-of-scope early-repair limitation."""
+    from app.document_analysis.source_calendar import is_tor_kind, normalize_maintenance_kind, source_calendar
+    from app.scheduling.training_plan import optimize
+
+    assert normalize_maintenance_kind("ТОР") == "TO"
+    assert normalize_maintenance_kind("ТОр") == "TO"
+    assert normalize_maintenance_kind("ТО-р") == "TO"
+    assert normalize_maintenance_kind("ТО") == "TO"
+    assert is_tor_kind("ТОР") is True
+    assert is_tor_kind("ТОр") is True
+    assert is_tor_kind("ТО1") is False
+
+    raw = _build_monthly_workbook([
+        {"num": 1, "title": "Текущий ремонт насоса", "kind": "ТОР", "frequency": "1/мес", "hours": 1.0, "marks": {7: "ТОР"}},
+        {"num": 2, "title": "Ревизия клеммника", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {12: "ТО"}},
+    ])
+    plan = source_calendar(raw, sha256(raw).hexdigest())
+
+    # Neither ТОР nor ТОр creates a blocking maintenance_kind clarification
+    kind_clars = [c for c in plan["clarifications"] if c.get("kind") == "maintenance_kind"]
+    assert kind_clars == []
+    assert len(plan["tasks"]) == 2
+    assert plan["excluded"] == []
+    assert all(t["normalized_kind"] == "TO" for t in plan["tasks"])
+    assert any("ТОР" in note and "вне объёма пилота" in note for note in plan.get("review") or [])
+
+    # Both rows participate in scheduling without blocking
+    plan["workers"] = [{"slot": 1, "name": "Сотрудник 1"}]
+    jobs, loads = optimize(plan)
+    assert len(jobs) == 2
+    assert float(loads[6]) == 60.0   # day 7: 1.0 h = 60 min
+    assert float(loads[11]) == 30.0  # day 12: 0.5 h = 30 min
+
 
 
 

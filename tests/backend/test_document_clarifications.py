@@ -526,13 +526,13 @@ def repro29_book():
     to2 = ["ТО2"] * 10 + [None] * 21
     weekly = ["ТО1" if d in (5, 12, 19, 26) else None for d in range(1, 32)]
     window = ["ТО1" if 5 <= d <= 10 else None for d in range(1, 32)]
-    tor = ["ТОр" if d == 15 else None for d in range(1, 32)]
+    nonstandard = ["ТО2*" if d == 15 else None for d in range(1, 32)]
     sheet.append(["1.1", "Осмотр щита", "ТО1", "1/мес", None, *(["ТО1" if d == 3 else None for d in range(1, 32)])])
     sheet.append(["1.2", "Чистка фильтра", "ТО2", "1/мес", None, *to2])
     sheet.append(["1.3", "Проверка связи", "ТО1", None, 0.5, *weekly])
     sheet.append(["1.4", "Годовая проверка", "ТО3", "1/год", None])
     sheet.append(["1.5", "Работа по событию", "ТО2", "по необходимости", 1, *window])
-    sheet.append(["1.6", "Ревизия клемм", "ТОр", "1/мес", 1, *tor])
+    sheet.append(["1.6", "Ревизия клемм", "ТО2*", "1/мес", 1, *nonstandard])
     return book_bytes(book)
 
 
