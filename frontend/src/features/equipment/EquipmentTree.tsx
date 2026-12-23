@@ -14,6 +14,12 @@ import { LoadingState, ErrorState, EmptyState } from '@/shared/ui/States';
 import { systemGroups, usageUnits, type RegistryItem, type RegistrySystem, type SystemGroup } from '@/shared/types/registry';
 import { RegistryExcel } from './RegistryExcel';
 import { ComponentResourceEstimate } from './ComponentResourceEstimate';
+import {
+  extractScheduleProvenance,
+  formatSourceLocation,
+  ProvisionalBadge,
+  ProvisionalOriginNotice,
+} from './ProvisionalOrigin';
 import './registry.css';
 
 const failure = (error: unknown) => (error instanceof Error ? error.message : 'Не удалось сохранить');
@@ -239,11 +245,7 @@ export function EquipmentRegistry({ siteName, siteId }: { siteName?: string; sit
                             : 'В ремонте'}
                         </span>
                         <span className="font-mono text-xs text-muted">{activeItem.asset_code}</span>
-                        {activeItem.properties?.inventory_status === 'provisional_from_schedule' && (
-                          <span className="rounded-md bg-[#2f2210] px-2 py-0.5 text-[11px] font-medium text-[#f7d392]">
-                            Сверить инв. №
-                          </span>
-                        )}
+                        {extractScheduleProvenance(activeItem).isProvisional && <ProvisionalBadge />}
                       </div>
                       <h2 className="text-2xl font-semibold tracking-tight text-ink">{activeItem.name}</h2>
                     </div>
@@ -262,6 +264,8 @@ export function EquipmentRegistry({ siteName, siteId }: { siteName?: string; sit
                       )}
                     </div>
                   </div>
+
+                  <ProvisionalOriginNotice provenance={extractScheduleProvenance(activeItem)} compact />
 
                   {/* Single Unified 6-Field Passport Card (exact Stitch Screen 4) */}
                   <dl className="grid grid-cols-2 gap-x-6 gap-y-4 rounded-xl border border-[#1a2a31] bg-[#101c22] p-5 sm:grid-cols-3">
@@ -286,7 +290,11 @@ export function EquipmentRegistry({ siteName, siteId }: { siteName?: string; sit
                     <div>
                       <dt className="text-xs text-muted">Источник данных</dt>
                       <dd className="mt-1 text-sm font-medium text-ink">
-                        {activeItem.properties?.source_sheet ? `Excel · лист «${activeItem.properties.source_sheet}»` : 'Паспорт объекта'}
+                        {(() => {
+                          const prov = extractScheduleProvenance(activeItem);
+                          const loc = formatSourceLocation(prov);
+                          return loc ? `График ТО · ${loc}` : prov.isProvisional ? 'График ТО (Excel)' : 'Подтверждённый паспорт объекта';
+                        })()}
                       </dd>
                     </div>
                     <div>
@@ -299,7 +307,7 @@ export function EquipmentRegistry({ siteName, siteId }: { siteName?: string; sit
                         }`}
                       >
                         {activeItem.properties?.inventory_status === 'provisional_from_schedule'
-                          ? 'Не подтверждён в паспорте'
+                          ? 'Предварительно из графика ТО'
                           : 'Подтверждён'}
                       </dd>
                     </div>

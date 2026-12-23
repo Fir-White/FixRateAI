@@ -30,9 +30,9 @@ export interface EquipmentRecord {
   equipment_id: string; site_id: string; system_id: string; equipment_type_id: string | null;
   parent_equipment_id: string | null; asset_code: string; name: string; serial_number: string | null;
   commissioned_on: string | null; location: string | null; status: "active" | "under_repair" | "retired";
-  properties: Record<string, unknown>; revision: number;
+  properties: Record<string, unknown>; revision: number; created_at?: string | null;
 }
-export type EquipmentInput = Omit<EquipmentRecord, "equipment_id" | "site_id" | "revision" | "properties"> & {
+export type EquipmentInput = Omit<EquipmentRecord, "equipment_id" | "site_id" | "revision" | "properties" | "created_at"> & {
   data_origin: "customer" | "synthetic_demo"; expected_revision?: number;
 };
 export interface ServiceConfiguration {

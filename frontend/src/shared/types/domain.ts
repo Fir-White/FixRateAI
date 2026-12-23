@@ -32,6 +32,10 @@ export interface Equipment {
   dataOrigin: DataOrigin;
   assetKind?: "equipment" | "zone" | null;
   inventoryStatus?: "provisional_from_schedule" | "verified" | null;
+  sourceSheet?: string | null;
+  sourceRow?: number | null;
+  sourceAnalysisId?: string | null;
+  importedAt?: string | null;
   nextDueDate: string | null;
   lastServiceAt: string | null;
   activeOperation: string | null;

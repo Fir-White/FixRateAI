@@ -18,6 +18,11 @@ import { Disclosure } from "@/shared/ui/Disclosure";
 import { canOpenSection, hasPermission } from "@/shared/lib/roles";
 import { DEMO_MODE } from "@/shared/api/request";
 import { ComponentPanel } from "@/features/equipment/ComponentPanel";
+import {
+  extractScheduleProvenance,
+  ProvisionalBadge,
+  ProvisionalOriginNotice,
+} from "@/features/equipment/ProvisionalOrigin";
 import { JourneySteps, type JourneyStep } from "@/shared/ui/JourneySteps";
 import { EquipmentEditor } from "@/pages/ServiceSettingsPage";
 import {
@@ -152,14 +157,14 @@ export function EquipmentDetailPage() {
           </span>
         )}
         {equipment.inventoryStatus === "provisional_from_schedule" && (
-          <span className="rounded-full border border-amber-400/35 bg-amber-400/10 px-2.5 py-0.5 text-xs text-amber-300">
-            Временный код из графика · сверить инв. №
-          </span>
+          <ProvisionalBadge />
         )}
         <span className="text-xs text-muted">
           Ревизия {equipment.revision} · {equipment.siteName}
         </span>
       </div>
+
+      <ProvisionalOriginNotice provenance={extractScheduleProvenance(equipment)} />
 
       <JourneySteps key={equipmentId} label="Карточка оборудования" steps={steps} numbered={false}
         value={params.get("view")??(executor?"passport":"service")}
@@ -209,13 +214,16 @@ function EquipmentPassportEditModal({
       {editQuery.status === "loading" && <LoadingState label="Загрузка параметров оборудования" />}
       {editQuery.status === "error" && <ErrorState description={editQuery.error} />}
       {editQuery.status === "success" && editQuery.data && (
-        <EquipmentEditor
-          key={editQuery.data[1].revision}
-          initial={editQuery.data[1]}
-          catalog={editQuery.data[0]}
-          mayEdit
-          onSaved={() => onSaved()}
-        />
+        <div className="space-y-4">
+          <ProvisionalOriginNotice provenance={extractScheduleProvenance(editQuery.data[1])} compact />
+          <EquipmentEditor
+            key={editQuery.data[1].revision}
+            initial={editQuery.data[1]}
+            catalog={editQuery.data[0]}
+            mayEdit
+            onSaved={() => onSaved()}
+          />
+        </div>
       )}
     </Modal>
   );

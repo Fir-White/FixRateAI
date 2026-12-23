@@ -81,8 +81,15 @@ def _equipment(v,identity,lock=False):
 
 
 def equipment_response(row):
-    return {key:getattr(row,key) for key in ('equipment_id','site_id','system_id','parent_equipment_id',
-        'equipment_type_id','asset_code','name','serial_number','commissioned_on','location','properties','status','revision')}
+    data = {key: getattr(row, key) for key in (
+        'equipment_id', 'site_id', 'system_id', 'parent_equipment_id',
+        'equipment_type_id', 'asset_code', 'name', 'serial_number',
+        'commissioned_on', 'location', 'properties', 'status', 'revision',
+    )}
+    created_at = getattr(row, 'created_at', None)
+    if created_at is not None:
+        data['created_at'] = created_at.isoformat() if hasattr(created_at, 'isoformat') else str(created_at)
+    return data
 
 
 def save_system(v,command:SystemCreate):

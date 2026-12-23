@@ -39,3 +39,51 @@ it('labels the known hours subtotal and never treats an unconfirmed norm as pers
   expect(screen.getByText('Известная часть; есть неподтверждённые нормы')).toBeInTheDocument();
   expect(screen.queryByText('ТО1: 12 чел.-ч')).not.toBeInTheDocument();
 });
+
+it('marks provisional schedule equipment with origin sheet/row/date/link and filters it separately from confirmed registry (#50)',async()=>{
+  const user=userEvent.setup();
+  const data:RegistryData={
+    site_id:'site',site_name:'Корпус 1',timezone:'UTC',
+    systems:[{id:'sys-el',code:'EL',name:'Электроснабжение',system_group:'electricity',revision:1,is_active:true}],
+    items:[
+      {
+        equipment_id:'eq-manual',site_id:'site',system_id:'sys-el',equipment_type_id:null,parent_equipment_id:null,
+        asset_code:'INV-100',name:'Главный щит ГРЩ',serial_number:'SN-1',commissioned_on:null,location:'Щитовая',
+        status:'active',properties:{data_origin:'customer'},revision:1,components:[],services:[],
+      },
+      {
+        equipment_id:'eq-prov',site_id:'site',system_id:'sys-el',equipment_type_id:null,parent_equipment_id:null,
+        asset_code:'ЭЛ-001',name:'Кроссовая 1',serial_number:null,commissioned_on:null,location:'Этаж 2',
+        status:'active',created_at:'2026-12-23T10:00:00Z',
+        properties:{
+          data_origin:'customer',
+          inventory_status:'provisional_from_schedule',
+          source_sheet:'Эл Гор',
+          source_row:42,
+          analysis_id:'aaaaaaaa-1111-2222-3333-444444444444',
+        },
+        revision:1,components:[],services:[],
+      },
+    ],
+  };
+  vi.spyOn(registryApi,'load').mockResolvedValue(data);
+  render(<MemoryRouter><EquipmentRegistry/></MemoryRouter>);
+
+  expect(await screen.findByText('Кроссовая 1')).toBeInTheDocument();
+  expect(screen.getByText('Главный щит ГРЩ')).toBeInTheDocument();
+  expect(screen.getByText('Предварительно из графика ТО')).toBeInTheDocument();
+  expect(screen.getByText(/лист «Эл Гор» · строка 42 · от 23\.12\.2026/)).toBeInTheDocument();
+  const analysisLink=screen.getByRole('link',{name:/Анализ графика/});
+  expect(analysisLink.getAttribute('href')).toContain('/documents?analysis=aaaaaaaa-1111-2222-3333-444444444444');
+  expect(analysisLink.getAttribute('href')).toContain('excelRow=42');
+
+  // Filter to confirmed registry only -> hides provisional schedule item, keeps manual item
+  await user.click(screen.getByRole('button',{name:/Подтверждённый реестр \(1\)/}));
+  expect(screen.getByText('Главный щит ГРЩ')).toBeInTheDocument();
+  expect(screen.queryByText('Кроссовая 1')).not.toBeInTheDocument();
+
+  // Filter to provisional only -> shows only provisional item
+  await user.click(screen.getByRole('button',{name:/Предварительно из графика ТО \(1\)/}));
+  expect(screen.getByText('Кроссовая 1')).toBeInTheDocument();
+  expect(screen.queryByText('Главный щит ГРЩ')).not.toBeInTheDocument();
+});
