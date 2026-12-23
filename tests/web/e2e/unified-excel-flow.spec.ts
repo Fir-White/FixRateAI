@@ -55,6 +55,11 @@ test('unified Excel flow from empty object through accepted work', async ({ page
   expect(plan.state).toBe('released');
   expect(plan.jobs.length).toBeGreaterThan(100);
   expect(new Set(plan.jobs.map((job: { task_id: string }) => job.task_id)).size).toBe(plan.jobs.length);
+  const [exportDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('link', { name: 'Скачать Excel по дням', exact: true }).click(),
+  ]);
+  expect(exportDownload.suggestedFilename()).toBe(`plan-to-${plan.month}-v${plan.revision}.xlsx`);
   const first = plan.jobs[0];
 
   await page.goto('/planning');

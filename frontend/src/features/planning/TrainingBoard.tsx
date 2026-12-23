@@ -1066,8 +1066,9 @@ function Board({
 
           <div className="flex flex-wrap items-center gap-2">
             {plan.revision > 0 && (
-              <a className={buttonClassName('secondary')} href={`${path}/export.xlsx?revision=${plan.revision}`}>
-                Скачать Excel
+              <a className={buttonClassName('secondary')} href={`${path}/export.xlsx?revision=${plan.revision}`}
+                title="Скачать Excel по дням: дата, сотрудник, работы и минуты">
+                Скачать Excel по дням
               </a>
             )}
             {plan.action === 'assign' && (
@@ -2020,8 +2021,9 @@ function Board({
                     <Button size="sm" variant="ghost" onClick={() => version(h.revision)}>
                       Открыть
                     </Button>
-                    <a className={buttonClassName('secondary')} href={`${path}/export.xlsx?revision=${h.revision}`}>
-                      Excel
+                    <a className={buttonClassName('secondary')} href={`${path}/export.xlsx?revision=${h.revision}`}
+                      title="Скачать Excel по дням: дата, сотрудник, работы и минуты">
+                      Excel по дням
                     </a>
                   </div>
                 </li>
