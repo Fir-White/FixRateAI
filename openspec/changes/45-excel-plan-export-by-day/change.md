@@ -15,6 +15,7 @@
 
 - Затрагивает `backend/app/integration/training_plan_days.py`, `backend/app/integration/training_plan_export.py`, `backend/app/integration/training_plans.py`, `frontend/src/features/planning/TrainingBoard.tsx`, тесты `tests/backend/test_training_plan_days.py`, `tests/backend/test_training_plan_export_api.py`, `tests/web/e2e/unified-excel-flow.spec.ts`.
 - Контракт URL `/training-plan/export.xlsx?revision=N` и схема БД не меняются; добавляется новый лист в книгу.
+- `openpyxl==3.1.5` и его зависимость `et-xmlfile==2.0.0` добавлены в runtime-зависимости (`requirements.txt`, `deploy/requirements-core.lock`): `build_export_workbook` уже использовал openpyxl, но в образе его не было, и выгрузка падала с `ModuleNotFoundError`.
 - **Про формат «Амелии»:** в публичных материалах `info.amelia-st.ru` (включая страницы обучения и шаблона ППР) не опубликован шаблон импорта Excel; указан только факт импорта/экспорта и API. Точный шаблон/порядок колонок нужно запросить у заказчика или администратора их экземпляра Amelia. Лист «По дням» сделан плоской таблицей с одной строкой заголовков, чтобы его можно было сопоставить с шаблоном без объединённых ячеек.
 
 ### Проверка
