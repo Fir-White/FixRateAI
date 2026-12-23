@@ -502,4 +502,85 @@ def test_rules_query_does_not_invalidate_rules_on_newer_workbook_version():
     assert "NOT (a.manifest ? 'undone')" in source
 
 
+def test_issue47_norm_hours_60_48_30_parsed_as_minutes_on_customer_book():
+    """Issue #47: confirmed customer rule (23.12.2026) — 60, 48, 30 in 'Нормо-часы' are minutes, not hours."""
+    from app.document_analysis.duration_units import is_minutes_header
+    from app.document_analysis.source_calendar import source_calendar
+
+    assert is_minutes_header("Время, мин") is True
+    assert is_minutes_header("Длительность (мин.)") is True
+    assert is_minutes_header("Время (минуты)") is True
+    assert is_minutes_header("Время на опер. Ч") is False
+    assert is_minutes_header("Нормо-часы") is False
+
+    path = Path("data/customer/techical_service_schedule.xlsx")
+    assert path.exists()
+    content = path.read_bytes()
+    plan = source_calendar(content, sha256(content).hexdigest())
+    by_row = {op["row"]: op for op in (plan.get("tasks") or []) + (plan.get("excluded") or [])}
+    assert float(by_row[6]["minutes"]) == 60.0   # 1 hour -> 60 min
+    assert float(by_row[9]["minutes"]) == 60.0   # 60 in Нормо-часы -> 60 min (not 3600)
+    assert float(by_row[10]["minutes"]) == 48.0  # 48 in Нормо-часы -> 48 min (not 2880)
+    assert float(by_row[11]["minutes"]) == 30.0  # 30 in Нормо-часы -> 30 min (not 1800)
+    assert any("23.12.2026" in note for note in plan.get("review") or [])
+
+
+def test_issue47_two_per_day_rounds_double_daily_load_and_schedule_two_passes():
+    """Issue #47: 2/сутки duration is per single pass -> daily load is 2x duration even for single-mark cells."""
+    from app.document_analysis.periodicity import parse_periodicity
+    from app.document_analysis.source_calendar import source_calendar
+    from app.scheduling.training_plan import optimize
+
+    p = parse_periodicity("2/сутки")
+    assert p["basis"] == "fixed" and p["unit"] == "day" and p["count"] == 2
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Тепло"
+    ws["A1"] = "Система теплоснабжения"
+    headers = ["№", "Наименование операции", "Вид ТО", "Периодичность", "кол-во человек", "Нормо-часы"]
+    for i, h in enumerate(headers, 1):
+        ws.cell(3, i, h)
+    ws.cell(2, 7, "Январь 2027")
+    for d in range(1, 32):
+        ws.cell(3, 6 + d, d)
+    # Row 4: 2/сутки, 30 min per pass, marked with single "ТО1" on days 1..3 -> 2 passes/day = 60 min/day
+    ws.append(["1.1", "Обход теплового пункта", "ТО1", "2/сутки", 1, 30,
+               *(["ТО1" if d <= 3 else None for d in range(1, 32)])])
+    # Row 5: 2/сутки, 48 min per pass, marked with "день\nночь" on day 1 -> 2 passes/day = 96 min/day
+    ws.append(["1.2", "Контроль узлов учёта", "ТО1", "2/сутки", 1, 48,
+               *(["день\nночь" if d == 1 else None for d in range(1, 32)])])
+    # Row 6: 1/мес, 60 min, marked on day 5 -> 1 job = 60 min
+    ws.append(["1.3", "Ревизия задвижек", "ТО2", "1/мес", 1, 60,
+               *(["ТО2" if d == 5 else None for d in range(1, 32)])])
+
+    buf = BytesIO()
+    wb.save(buf)
+    raw = buf.getvalue()
+    cal = source_calendar(raw, sha256(raw).hexdigest())
+    tasks = {t["row"]: t for t in cal["tasks"]}
+    assert float(tasks[4]["minutes"]) == 30.0
+    assert float(tasks[5]["minutes"]) == 48.0
+    assert float(tasks[6]["minutes"]) == 60.0
+
+    # Day 1 has 2 passes of row 4 (60 min) + 2 passes of row 5 (96 min) = 156 min
+    day1 = cal["days"][0]
+    row4_day1 = [j for j in day1["jobs"] if j["row"] == 4]
+    row5_day1 = [j for j in day1["jobs"] if j["row"] == 5]
+    assert len(row4_day1) == 2 and {j["period"] for j in row4_day1} == {"день", "ночь"}
+    assert len(row5_day1) == 2 and {j["period"] for j in row5_day1} == {"день", "ночь"}
+    assert float(day1["minutes"]) == 156.0
+    # Day 2 has 2 passes of row 4 = 60 min
+    assert float(cal["days"][1]["minutes"]) == 60.0
+    # Day 5 has row 6 = 60 min
+    assert float(cal["days"][4]["minutes"]) == 60.0
+
+    # Scheduler places all 9 jobs (6 passes of row 4 + 2 passes of row 5 + 1 job of row 6)
+    cal["workers"] = [{"slot": 1, "name": "Сотрудник 1"}]
+    jobs, loads = optimize(cal)
+    assert len(jobs) == 9
+    assert float(loads[0]) == 156.0
+
+
+
 

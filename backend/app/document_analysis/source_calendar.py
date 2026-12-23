@@ -7,6 +7,11 @@ import json
 import re
 
 from app.document_analysis.extract import extract, _coord
+from app.document_analysis.duration_units import (
+    cell_to_minutes,
+    daily_passes_for_mark,
+    is_minutes_header,
+)
 from app.document_analysis.periodicity import (
     contiguous_window,
     expected_month_range,
@@ -356,7 +361,7 @@ def _flexible_grids(visible, already_matched):
                 duration_label = value
         if not duration_label:
             duration_label = _literal(sheet, f"{cols['E']}{header_row}")
-        in_minutes = _label(duration_label).endswith("мин")
+        in_minutes = is_minutes_header(duration_label)
         hierarchical = ("A" in cols) or (day_row > header_row)
         yield name, sheet, (cols, day_row, offset, in_minutes, hierarchical, header_row)
         continue
@@ -495,7 +500,7 @@ def _grid_layout(sheet, day_row, offset):
             duration_label = value
     if not duration_label:
         duration_label = _literal(sheet, f"{cols['E']}{header_row}")
-    in_minutes = _label(duration_label).endswith("мин")
+    in_minutes = is_minutes_header(duration_label)
     hierarchical = ("A" in cols) or (day_row > header_row)
     return cols, day_row, offset, in_minutes, hierarchical, header_row
 
@@ -552,7 +557,7 @@ def _annual_rows(title, sheet, layout):
                 break
         if duration_col is None:
             duration_col = cols["E"]
-        block_in_minutes = in_minutes or _label(duration_label).endswith("мин")
+        block_in_minutes = in_minutes or is_minutes_header(duration_label)
         month_hint = ""
         for rr in range(header_row + 1, block_end + 1):
             for c in range(1, 18):
@@ -953,12 +958,15 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
     scenario_meta = None
     groups = {}
     duration_header = ""
+    norm_hours_header = False
+    norm_minutes_rows: list[int] = []
     if layout is not None and len(layout) != 4:
         for r in range(1, day_row + 1):
             value = _literal(sheet, f"{duration_col}{r}")
             if value:
                 duration_header = value
-        if "норм" in _label(duration_header):
+        norm_hours_header = "норм" in _label(duration_header)
+        if norm_hours_header:
             crew_note = (" Состав исполнителей сохранён отдельно; трудозатраты на состав не пересчитывались."
                          if crew_col else "")
             review.append(
@@ -1218,12 +1226,23 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
                         child_known = False
                         continue
                     try:
-                        child_total += _number(raw) * unit
+                        val_min, detected_unit = cell_to_minutes(
+                            _number(raw), in_minutes=in_minutes, norm_hours_header=norm_hours_header
+                        )
+                        child_total += val_min
+                        if detected_unit == "minutes" and not in_minutes:
+                            norm_minutes_rows.append(r)
                     except (ValueError, InvalidOperation):
                         child_known = False
                 parent_raw = read("E", row)
                 try:
-                    parent_total = _number(parent_raw) * unit if parent_raw else None
+                    parent_total = (
+                        cell_to_minutes(
+                            _number(parent_raw), in_minutes=in_minutes, norm_hours_header=norm_hours_header
+                        )[0]
+                        if parent_raw
+                        else None
+                    )
                 except (ValueError, InvalidOperation):
                     parent_total = None
                 if parent_total is not None:
@@ -1361,7 +1380,15 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
             duration = duration_override
         else:
             try:
-                duration=sum(_number(read("E",r))*(1 if in_minutes else 60) for r in range(first,last+1))
+                total_min = Decimal(0)
+                for r in range(first, last + 1):
+                    val_min, detected_unit = cell_to_minutes(
+                        _number(read("E", r)), in_minutes=in_minutes, norm_hours_header=norm_hours_header
+                    )
+                    total_min += val_min
+                    if detected_unit == "minutes" and not in_minutes:
+                        norm_minutes_rows.append(r)
+                duration = total_min
             except (ValueError,InvalidOperation):
                 duration=None
         if ov.get("minutes") is not None:
@@ -1445,7 +1472,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
                         for period in mark.split():
                             windows.append(dict(row=row,period=period,window=[d,d],minutes=duration))
                     elif daily:
-                        windows.append(dict(row=row,period="окно",window=[d,d],minutes=duration))
+                        for period in daily_passes_for_mark(mark, periodicity):
+                            windows.append(dict(row=row,period=period,window=[d,d],minutes=duration))
                     elif (not separate_marks and (contiguous_window(periodicity) or mark == "одно окно") and windows
                           and windows[-1]["row"]==row and windows[-1]["period"]=="окно"
                           and windows[-1]["window"][1]==d-1):
@@ -1458,7 +1486,9 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
                 executions = 0
                 previous = None
                 for d, mark in marks:
-                    if (contiguous_window(periodicity) and previous and previous[0] == d - 1
+                    if daily:
+                        executions += len(daily_passes_for_mark(mark, periodicity))
+                    elif (contiguous_window(periodicity) and previous and previous[0] == d - 1
                             and previous[1] == mark):
                         pass
                     else:
@@ -1500,6 +1530,11 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
             status="open",
             blocking=True,
         ))
+    if norm_minutes_rows:
+        review.append(
+            f"Строки {', '.join(map(str, sorted(set(norm_minutes_rows))))}: значения ≥24 в столбце "
+            f"«{duration_header}» учтены в минутах по подтверждённому правилу заказчика (23.12.2026)."
+        )
     if resource_rows:
         review.append(
             f"Строки {', '.join(map(str, sorted(set(resource_rows))))}: значения наработки/ресурса "
