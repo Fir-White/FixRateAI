@@ -482,8 +482,8 @@ def test_norm_scope_and_group_scope_answers_recompute_plan(registration, workboo
     assert answer.status_code == 200, answer.text
     changed = admin.chief.get(norm_path + "/source-calendar").json()["calendar"]
     task = next(t for t in changed["tasks"] if t["row"] == 4)
-    assert float(task["minutes"]) == 1800.0  # 60 h total crew norm / crew 2 = 30 h elapsed
-    assert task["norm_scope"] == "per_crew" and task["labor_minutes"] == "3600"
+    assert float(task["minutes"]) == 30.0  # 60 min total crew norm (#47) / crew 2 = 30 min elapsed
+    assert task["norm_scope"] == "per_crew" and task["labor_minutes"] == "60"
     assert next(c for c in changed["clarifications"] if c["kind"] == "norm_scope")["status"] == "confirmed"
 
     group_path = BASE + "/" + items[1]["analysis_id"]
