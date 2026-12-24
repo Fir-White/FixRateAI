@@ -30,5 +30,5 @@
 
 ### Проверка
 
-- `py -3.11 scripts/verify.py --agent-only --pytest-target tests/backend/test_excel_module_invariants.py tests/backend/test_document_books.py tests/backend/test_periodicity.py tests/backend/test_document_calendar.py tests/backend/test_document_semantics.py` — **72 passed, 6 skipped**; проверки initdb, миграции, architecture, orchestration_scenarios, compileall, pip_check — PASS; отчёт `reports/verification/verify-20261224-185358-b66511d5/results.json`; `pre-commit run --files ...` — Passed (ruff check).
+- `py -3.11 scripts/verify.py --agent-only --pytest-target tests/backend/test_excel_module_invariants.py tests/backend/test_document_books.py tests/backend/test_periodicity.py tests/backend/test_document_calendar.py tests/backend/test_document_semantics.py` — **72 passed, 6 skipped**; проверки initdb, миграции, architecture, orchestration_scenarios, compileall, pip_check — PASS; отчёт `reports/verification/verify-20261224-191026-44dfdb24/results.json`; `pre-commit run --files ...` — Passed (ruff check).
 - Живая проверка на стенде PR #52: `techical_service_schedule.xlsx` — строки 9–11 `60/48/30 мин`; синтетическая книга `2/сутки` — 9 работ, 336 мин, пик 156 мин; `График для проверки 12.12.26.xlsx` — 169 работ, 17 020 мин, две прохода `день/ночь`.
