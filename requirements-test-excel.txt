@@ -1,2 +1,3 @@
-# Independent XLSX reader/writer for Excel acceptance tests; not needed by the backend.
+# Runtime exports of training-plan workbooks use the same openpyxl pin as requirements.txt.
+# Tests may install this extra without changing the runtime pin.
 openpyxl==3.1.5
