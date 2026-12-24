@@ -1343,6 +1343,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
         daily = is_daily(periodicity)
         if ov.get("exclude_nonstandard"):
             reason = "Оставлено вне планового графика (ремонт)"
+        elif is_tor_kind(kind):
+            reason = "Требует уточнения вида ТО (ТОР/ТОр)"
         elif conflicting and not forced_window:
             reason="Противоречивые отметки"
         elif not kind:

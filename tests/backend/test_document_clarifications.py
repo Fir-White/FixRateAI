@@ -680,10 +680,22 @@ def test_issue48_tor_clarification_choice_is_saved_and_used(registration, workbo
     clars = admin.chief.get(path + "/clarifications").json()["items"]
     card = next(c for c in clars if c.get("kind") == "maintenance_kind")
     assert card["affected_rows"] == [4, 5]
+    assert card["blocking"] is True
     assert card["options"] == [
         "Плановое ТО1", "Плановое ТО2", "Плановое ТО3",
         "Оставить как ТОР (ремонт, вне графика ТО)",
     ]
+    before = admin.chief.get(path + "/source-calendar").json()["calendar"]
+    assert not [t for t in before["tasks"] if t.get("row") in (4, 5)]
+    waiting = {e["row"]: e for e in before["excluded"] if e.get("row") in (4, 5)}
+    assert set(waiting) == {4, 5}
+    assert all("уточн" in e["reason"].lower() for e in waiting.values())
+    with engine.connect() as conn:
+        assert not conn.scalar(text("SELECT count(*) FROM maintenance_types WHERE code='TOP'"))
+        unlinked = conn.execute(text("""SELECT operation_template_id FROM site_source_operations
+            WHERE site_id=:site AND analysis_id=:id AND source_row IN (4, 5)"""),
+            dict(site=ids["site"], id=item["analysis_id"])).all()
+        assert len(unlinked) == 2 and all(row[0] is None for row in unlinked)
     response = clarify(admin.chief, path, card["id"], action="confirm",
                        option="Плановое ТО2", rows=[4, 5], remember=True)
     assert response.status_code == 200, response.text
@@ -698,7 +710,14 @@ def test_issue48_tor_clarification_choice_is_saved_and_used(registration, workbo
     with engine.connect() as conn:
         answers = conn.scalars(text("""SELECT answer->>'option' FROM site_clarification_rules
             WHERE site_id=:site AND kind='maintenance_kind' AND active"""), dict(site=ids["site"])).all()
-    assert "Плановое ТО2" in answers
+        assert "Плановое ТО2" in answers
+        assert not conn.scalar(text("SELECT count(*) FROM maintenance_types WHERE code='TOP'"))
+        bound = conn.execute(text("""SELECT mt.code FROM site_source_operations f
+            JOIN operation_templates o USING(site_id,system_id,operation_template_id)
+            JOIN maintenance_types mt USING(maintenance_type_id)
+            WHERE f.site_id=:site AND f.analysis_id=:id AND f.source_row IN (4, 5)"""),
+            dict(site=ids["site"], id=item["analysis_id"])).scalars().all()
+        assert set(bound) == {"TO2"}
     calc = admin.chief.post(path + "/training-plan", json=dict(
         action="calculate", expected_revision=0, request_id=str(uuid4())))
     assert calc.status_code == 200, calc.text
@@ -725,3 +744,6 @@ def test_issue48_tor_clarification_choice_is_saved_and_used(registration, workbo
     assert {t["row"]: t["kind"] for t in cal_v2["tasks"]} == {4: "ТО2", 5: "ТО2"}
     assert not [c for c in cal_v2.get("clarifications", [])
                 if c.get("kind") == "maintenance_kind" and c.get("status") in (None, "open", "partially_resolved")]
+    assert "registry_issue" not in cal_v2
+    with engine.connect() as conn:
+        assert not conn.scalar(text("SELECT count(*) FROM maintenance_types WHERE code='TOP'"))

@@ -539,7 +539,15 @@ def test_issue48_tor_requires_explicit_to_code_then_schedules():
     detail = clarification["detail"].lower()
     assert "то1" in detail and "то2" in detail and "то3" in detail
     assert "автоматически" in detail
-    assert all(t["normalized_kind"] not in ("TO", "TO1", "TO2", "TO3") for t in plan["tasks"])
+    # Before the engineer picks ТО1/ТО2/ТО3 or repair, rows stay out of tasks
+    # and therefore out of scheduling and registry codes.
+    assert plan["tasks"] == []
+    excluded = {row["row"]: row for row in plan["excluded"]}
+    assert set(excluded) == {4, 5}
+    assert all("уточн" in row["reason"].lower() and "то" in row["reason"].lower()
+               for row in excluded.values())
+    assert all(row["readiness"]["planning"] is False for row in excluded.values())
+    assert plan["count"] == 0
     assert not any("приравнен к плановому ТО" in note for note in plan.get("review") or [])
     assert any("ремонт" in note.lower() and "вне объёма пилота" in note for note in plan.get("review") or [])
 
