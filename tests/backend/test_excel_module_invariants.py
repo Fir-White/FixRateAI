@@ -522,6 +522,7 @@ def test_issue47_norm_hours_60_48_30_parsed_as_minutes_on_customer_book():
     assert path.exists()
     content = path.read_bytes()
     plan = source_calendar(content, sha256(content).hexdigest())
+    assert plan["parser_version"] == 6
     by_row = {op["row"]: op for op in (plan.get("tasks") or []) + (plan.get("excluded") or [])}
     assert float(by_row[6]["minutes"]) == 60.0   # 1 hour -> 60 min
     assert float(by_row[9]["minutes"]) == 60.0   # 60 in Нормо-часы -> 60 min (not 3600)

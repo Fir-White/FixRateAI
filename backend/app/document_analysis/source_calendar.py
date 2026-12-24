@@ -21,7 +21,7 @@ from app.document_analysis.periodicity import (
     parse_periodicity,
 )
 
-PARSER_VERSION = 5
+PARSER_VERSION = 6
 
 
 _MONTH_NAMES = {
