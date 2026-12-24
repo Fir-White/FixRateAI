@@ -14,12 +14,11 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 
-from openpyxl import Workbook
 import pytest
-
 from app.document_analysis.clarifications import apply_overlay
 from app.document_analysis.extract import extract
 from app.document_analysis.source_calendar import from_document
+from openpyxl import Workbook
 
 
 def _build_monthly_workbook(rows: list[dict], *, sheet_name: str = "Эл Гор", days: int = 31) -> bytes:
@@ -272,17 +271,17 @@ def test_export_xlsx_roundtrip_preserves_semantics():
     for day_idx, d in enumerate(source["days"], 1):
         for j in d["jobs"]:
             task = next(t for t in source["tasks"] if t["row"] == j["row"])
-            plan_jobs.append(dict(
-                day=day_idx, worker=1, start=f"{d['date']} 08:00", end=f"{d['date']} 09:00",
-                kind=task["kind"], title=task["title"], period=j["period"],
-                minutes=float(j["minutes"]), duration=float(j["minutes"]),
-                row=j["row"], window=j["window"], locked=False,
-            ))
-    plan_snapshot = dict(
-        state="draft", month=source["month"], jobs=plan_jobs,
-        worker_loads=[[float(d["minutes"])] for d in source["days"]],
-        unplaced=[],
-    )
+            plan_jobs.append({
+                "day": day_idx, "worker": 1, "start": f"{d['date']} 08:00", "end": f"{d['date']} 09:00",
+                "kind": task["kind"], "title": task["title"], "period": j["period"],
+                "minutes": float(j["minutes"]), "duration": float(j["minutes"]),
+                "row": j["row"], "window": j["window"], "locked": False,
+            })
+    plan_snapshot = {
+        "state": "draft", "month": source["month"], "jobs": plan_jobs,
+        "worker_loads": [[float(d["minutes"])] for d in source["days"]],
+        "unplaced": [],
+    }
 
     exported_bytes = build_export_workbook(source, plan_snapshot, revision=1)
     reparsed = _parse_bytes(exported_bytes)
@@ -322,8 +321,8 @@ def test_rbac_chief_engineer_and_director_readonly_invariants(monkeypatch):
 
 def test_planner_respects_worker_unavailability_slots():
     """Verify CP-SAT and validate() respect per-day unavailable_workers from availability_slots."""
-    from fastapi import HTTPException
     from app.scheduling.training_plan import optimize, optimize_partial, validate
+    from fastapi import HTTPException
 
     raw = _build_monthly_workbook([
         {"num": 1, "title": "Ревизия щита", "kind": "ТО1", "frequency": "1/мес", "hours": 1.0, "marks": {10: "ТО1"}},
@@ -367,6 +366,7 @@ def test_planner_respects_worker_unavailability_slots():
 def test_workbook_cells_numeric_without_type_attribute():
     """Regression: editing a numeric OOXML cell without a `t` attribute must not raise NotFoundErr."""
     from xml.dom.minidom import parseString
+
     from app.workbook_cells import NS, _set_cell
 
     doc = parseString(f'<c xmlns="{NS}" r="E79"><v>1</v></c>')
@@ -379,9 +379,10 @@ def test_workbook_cells_numeric_without_type_attribute():
 def test_parse_positive_decimal_and_component_extraction():
     """Verify component resource parser never invents numbers and handles comma/units safely."""
     from decimal import Decimal
+
     from app.integration.source_operations import _parse_positive_decimal
 
-    assert _parse_positive_decimal("4000 ч") == Decimal("4000")
+    assert _parse_positive_decimal("4000 ч") == Decimal(4000)
     assert _parse_positive_decimal("12,5") == Decimal("12.5")
     assert _parse_positive_decimal("") is None
     assert _parse_positive_decimal("0") is None
@@ -444,10 +445,10 @@ def test_repro29_clarification_rules_survive_unrelated_edit_and_reopen_changed_r
         rules = []
         for idx, (kind, rows, answer) in enumerate(specs, 1):
             match = _rule_match(plan_v1, clars[kind], rows, answer)
-            rules.append(dict(
-                rule_id=f"rule-{idx}", profile_signature=plan_v1["profile_signature"],
-                kind=kind, match=match, answer=answer, active=True,
-            ))
+            rules.append({
+                "rule_id": f"rule-{idx}", "profile_signature": plan_v1["profile_signature"],
+                "kind": kind, "match": match, "answer": answer, "active": True,
+            })
         return rules
 
     v1_bytes = make_repro_bytes()
@@ -494,6 +495,7 @@ def test_repro29_clarification_rules_survive_unrelated_edit_and_reopen_changed_r
 def test_rules_query_does_not_invalidate_rules_on_newer_workbook_version():
     """Regression #29: _rules() must not drop site_clarification_rules when a newer workbook version is saved."""
     import inspect
+
     from app.integration.document_clarifications import _rules
 
     source = inspect.getsource(_rules)
@@ -510,8 +512,11 @@ def test_issue47_norm_hours_60_48_30_parsed_as_minutes_on_customer_book():
     assert is_minutes_header("Время, мин") is True
     assert is_minutes_header("Длительность (мин.)") is True
     assert is_minutes_header("Время (минуты)") is True
+    assert is_minutes_header("Время в минутах") is True
+    assert is_minutes_header("Время, min") is True
     assert is_minutes_header("Время на опер. Ч") is False
     assert is_minutes_header("Нормо-часы") is False
+    assert is_minutes_header("Минимальная длительность") is False
 
     path = Path("data/customer/techical_service_schedule.xlsx")
     assert path.exists()
@@ -522,18 +527,12 @@ def test_issue47_norm_hours_60_48_30_parsed_as_minutes_on_customer_book():
     assert float(by_row[9]["minutes"]) == 60.0   # 60 in Нормо-часы -> 60 min (not 3600)
     assert float(by_row[10]["minutes"]) == 48.0  # 48 in Нормо-часы -> 48 min (not 2880)
     assert float(by_row[11]["minutes"]) == 30.0  # 30 in Нормо-часы -> 30 min (not 1800)
-    assert any("23.12.2026" in note for note in plan.get("review") or [])
+    notes = plan.get("review") or []
+    assert not any("принят как исходный норматив в часах" in note for note in notes)
+    assert any("Строки 9, 10, 11" in note and "в минутах" in note and "23.12.2026" in note for note in notes)
 
 
-def test_issue47_two_per_day_rounds_double_daily_load_and_schedule_two_passes():
-    """Issue #47: 2/сутки duration is per single pass -> daily load is 2x duration even for single-mark cells."""
-    from app.document_analysis.periodicity import parse_periodicity
-    from app.document_analysis.source_calendar import source_calendar
-    from app.scheduling.training_plan import optimize
-
-    p = parse_periodicity("2/сутки")
-    assert p["basis"] == "fixed" and p["unit"] == "day" and p["count"] == 2
-
+def _issue47_two_per_day_workbook() -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "Тепло"
@@ -553,10 +552,21 @@ def test_issue47_two_per_day_rounds_double_daily_load_and_schedule_two_passes():
     # Row 6: 1/мес, 60 min, marked on day 5 -> 1 job = 60 min
     ws.append(["1.3", "Ревизия задвижек", "ТО2", "1/мес", 1, 60,
                *(["ТО2" if d == 5 else None for d in range(1, 32)])])
-
     buf = BytesIO()
     wb.save(buf)
-    raw = buf.getvalue()
+    return buf.getvalue()
+
+
+def test_issue47_two_per_day_rounds_double_daily_load_and_schedule_two_passes():
+    """Issue #47: 2/сутки duration is per single pass -> daily load is 2x duration even for single-mark cells."""
+    from app.document_analysis.periodicity import parse_periodicity
+    from app.document_analysis.source_calendar import source_calendar
+    from app.scheduling.training_plan import optimize
+
+    p = parse_periodicity("2/сутки")
+    assert p["basis"] == "fixed" and p["unit"] == "day" and p["count"] == 2
+
+    raw = _issue47_two_per_day_workbook()
     cal = source_calendar(raw, sha256(raw).hexdigest())
     tasks = {t["row"]: t for t in cal["tasks"]}
     assert float(tasks[4]["minutes"]) == 30.0
@@ -580,6 +590,76 @@ def test_issue47_two_per_day_rounds_double_daily_load_and_schedule_two_passes():
     jobs, loads = optimize(cal)
     assert len(jobs) == 9
     assert float(loads[0]) == 156.0
+
+
+def test_issue47_complex_norm_hours_and_forced_window_keep_two_passes_and_hour_labels():
+    """Issue #47: nested points in Нормо-часы convert >=24 to hours; forced window still keeps 2 passes."""
+    from app.document_analysis.source_calendar import source_calendar
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Щиты"
+    ws["A1"] = "Система электроснабжения"
+    ws["F2"] = "Январь 2027"
+    for i, h in enumerate(["№", "Наименование операции", "Вид ТО", "Периодичность", "Нормо-часы"], 1):
+        ws.cell(3, i, h)
+    for d in range(1, 32):
+        ws.cell(3, 5 + d, d)
+    day1 = ["ТО1" if d == 1 else None for d in range(1, 32)]
+    ws.append(["1", "Обход щитовой", "ТО1", "2/сутки", 108, *day1])
+    ws.append(["1.1", "Щит 1", "ТО1", "2/сутки", 60, *day1])
+    ws.append(["1.2", "Щит 2", "ТО1", "2/сутки", 48, *day1])
+    buf = BytesIO()
+    wb.save(buf)
+    raw = buf.getvalue()
+    digest = sha256(raw).hexdigest()
+    cal = source_calendar(raw, digest)
+    task = next(t for t in cal["tasks"] if t["row"] == 4)
+    assert float(task["minutes"]) == 108.0
+    assert [(p["row"], p["hours"]) for p in task["parts"]] == [(4, "1.8"), (5, "1"), (6, "0.8")]
+    first_day = [j for j in cal["days"][0]["jobs"] if j["row"] == 4]
+    assert len(first_day) == 2 and {j["period"] for j in first_day} == {"день", "ночь"}
+    assert float(cal["days"][0]["minutes"]) == 216.0
+
+    doc = extract(raw, expected_sha256=digest)
+    forced = from_document(doc, overrides={("Щиты", 4): {"window": [1, 2]}})
+    forced_jobs = [j for day in forced["days"] for j in day["jobs"] if j["row"] == 4]
+    assert len(forced_jobs) == 2 and {j["period"] for j in forced_jobs} == {"день", "ночь"}
+    assert all(j["window"] == [1, 2] for j in forced_jobs)
+    assert sum(float(j["minutes"]) for j in forced_jobs) == 216.0
+
+
+def test_issue47_export_declares_units_and_preserves_computed_values():
+    """Issue #47: export.xlsx labels units explicitly and uses computed minutes/hours."""
+    from app.document_analysis.source_calendar import source_calendar
+    from app.integration.training_plans import build_export_workbook
+    from app.scheduling.training_plan import optimize
+    from openpyxl import load_workbook
+
+    raw = _issue47_two_per_day_workbook()
+    cal = source_calendar(raw, sha256(raw).hexdigest())
+    cal["workers"] = [{"slot": 1, "name": "Сотрудник 1"}]
+    jobs, _loads = optimize(cal)
+    exported = build_export_workbook(
+        cal,
+        {"state": "draft", "month": cal["month"], "jobs": jobs, "unplaced": []},
+        revision=1,
+    )
+    workbook = load_workbook(BytesIO(exported))
+    calendar = workbook["Календарь ТО"]
+    assert [calendar.cell(3, col).value for col in range(1, 6)] == [
+        "№", "Наименование операции", "Вид ТО", "Периодичность", "Время на опер. Ч",
+    ]
+    assert [calendar.cell(row, 5).value for row in (4, 5, 6)] == [0.5, 0.8, 1]
+    graph_headers = [cell.value for cell in workbook["График"][2]]
+    assert "Минуты Excel" in graph_headers and "Занято, мин" in graph_headers
+    load_headers = [cell.value for cell in workbook["Смены"][1]]
+    assert load_headers[:5] == ["Дата начала", "Сотрудник", "Занято, ч", "Занято, мин", "Фонд ТО, мин"]
+    first_load = [workbook["Смены"].cell(2, col).value for col in range(1, 6)]
+    assert first_load[:5] == ["2027-01-01", "Сотрудник 1", 2.6, 156, 880]
+    notes = [row[0] for row in workbook["Основание"].iter_rows(values_only=True) if row and row[0]]
+    assert not any("принят как исходный норматив в часах" in str(note) for note in notes)
+    assert any("значения ≥24" in str(note) and "в минутах" in str(note) for note in notes)
 
 
 

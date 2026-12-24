@@ -7,10 +7,13 @@ Customer confirmation (2026-12-23, issue #47):
 """
 from __future__ import annotations
 
-from decimal import Decimal
 import re
+from decimal import Decimal
 
-_MINUTES_HEADER_RE = re.compile(r"(?:^|[\s,(./-])(?:мин(?:ут[аы]?|\.)?|min)(?:$|[\s,).])", re.IGNORECASE)
+_MINUTES_HEADER_RE = re.compile(
+    r"(?:^|[\s,(./-])(?:мин(?:ут(?:а|ы|у|ах|ам|ами)?|\.)?|min(?:ute[s]?)?\.?)(?:$|[\s,).])",
+    re.IGNORECASE,
+)
 _MINUTES_IN_NORM_THRESHOLD = Decimal(24)
 
 
@@ -39,6 +42,14 @@ def cell_to_minutes(
     if norm_hours_header and raw_value >= _MINUTES_IN_NORM_THRESHOLD:
         return raw_value, "minutes"
     return raw_value * Decimal(60), "hours"
+
+
+def minutes_to_hours_text(minutes: Decimal) -> str:
+    """Format minutes as a compact hour label (for example 60 -> "1", 48 -> "0.8")."""
+    hours = minutes / Decimal(60)
+    if hours == hours.to_integral():
+        return str(int(hours))
+    return format(hours.normalize(), "f")
 
 
 def daily_passes_for_mark(mark: str, periodicity: dict | None) -> list[str]:
