@@ -164,7 +164,8 @@ def test_norm_hours_and_crew_are_kept_separate_with_group_question():
     task = plan["tasks"][0]
     assert task["crew"] == 1 and task["minutes"] == 60
     cleaned = next(e for e in plan["excluded"] if e["row"] == 5)
-    assert cleaned["crew"] == 2 and cleaned["minutes"] == 3600  # 60 h as written, not 120 h
+    # Confirmed customer rule (2026-12-23, #47): values >= 24 (60/48/30) in "Нормо-часы" are minutes.
+    assert cleaned["crew"] == 2 and cleaned["minutes"] == 60
     clarification = next(c for c in plan["clarifications"] if c["id"] == "norm_scope")
     assert clarification["source_column"] == "F" and clarification["crew_column"] == "E"
     assert "не умножались" in clarification["detail"]
