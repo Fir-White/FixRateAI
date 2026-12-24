@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from calendar import monthrange
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -27,6 +28,7 @@ class Views:
         self._task_rows = {}
         self._task_refs = []
         self._read_rows = {}
+        self._schedule_analysis_dates: dict[str, str | None] = {}
 
     def prefetch(self, table, *keys, options=()):
         """Request-local snapshots for read projections only; never prime a writer."""
@@ -159,13 +161,32 @@ class Views:
                     sourceSheet=item.properties.get("source_sheet"),
                     sourceRow=item.properties.get("source_row"),
                     sourceAnalysisId=item.properties.get("analysis_id"),
-                    importedAt=item.created_at.isoformat() if getattr(item, "created_at", None) else None,
+                    importedAt=self._schedule_imported_at(item),
                     nextDueDate=next_due,
                     lastServiceAt=history[0]["acceptedAt"] if history else None,
                     activeOperation=active_op,systemId=str(item.system_id),parentEquipmentId=str(item.parent_equipment_id) if item.parent_equipment_id else None,
                     linkedOperations=[dict(code=b.rule.operation.code,title=b.rule.operation.title,frequency=b.rule.source_text,
                         crewSize=b.rule.required_people,normValue=str(b.rule.norm_hours) if b.rule.norm_hours is not None else None,
                         normUnit=b.rule.schedule_parameters.get("norm_unit","unconfirmed"),published=b.rule.publication_status=="published") for b in bindings if not b.rule.schedule_parameters.get("superseded_binding")])
+
+    def _schedule_analysis_date(self, analysis_id):
+        try:
+            key = str(UUID(str(analysis_id)))
+        except (TypeError, ValueError, AttributeError):
+            return None
+        if key not in self._schedule_analysis_dates:
+            value = self.session.scalar(text("""SELECT created_at FROM workbook_analysis_runs
+                WHERE site_id=:site AND analysis_id=CAST(:id AS uuid)"""),
+                dict(site=self.principal.site_id, id=key))
+            self._schedule_analysis_dates[key] = value.isoformat() if value is not None else None
+        return self._schedule_analysis_dates[key]
+
+    def _schedule_imported_at(self, item):
+        props = item.properties if isinstance(getattr(item, "properties", None), dict) else {}
+        value = props.get("imported_at") or getattr(item, "created_at", None)
+        if value is not None:
+            return value.isoformat() if hasattr(value, "isoformat") else str(value)
+        return self._schedule_analysis_date(props.get("analysis_id"))
 
     def visible_equipment_ids(self):
         orders = {a.work_order_id for a in self.rows("work_assignments", user_id=self.principal.user_id)

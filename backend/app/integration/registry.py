@@ -21,7 +21,10 @@ from app.schemas.registry import BuildingCreate, ComponentCreate, ComponentMetad
 from app.security.sessions import COOKIE, Principal, SQL_ROLES, create_session, digest, role_is_enabled
 from app.storage import safe_storage_path
 from .assignments import _lock
-from .management import PREFIX, _audit, _edit, _equipment, _guard, _revision, equipment_response, service_configurations
+from .management import (
+    PREFIX, _audit, _edit, _equipment, _guard, _revision, _schedule_imported_at,
+    equipment_response, schedule_import_dates, service_configurations,
+)
 from .component_resource_policy import calendar_resource_estimate
 from app.schemas.registry import CalendarResourcePolicy
 
@@ -217,10 +220,12 @@ def registry_payload(v):
     v.prefetch('equipment', 'equipment_id')
     equipment = sorted(v.rows('equipment'), key=lambda r: (r.asset_code, str(r.equipment_id)))
     v.prefetch('equipment_components', 'equipment_id')
+    import_dates = schedule_import_dates(v, equipment)
     return dict(site_id=v.principal.site_id, site_name=v.principal.site_name, timezone=v.principal.timezone,
         systems=[dict(id=r.system_id, code=r.code, name=r.name, system_group=r.system_group, revision=r.revision, is_active=r.is_active)
             for r in sorted(v.rows('engineering_systems'), key=lambda r: (r.name, str(r.system_id)))],
-        items=[dict(**equipment_response(row), services=service_configurations(v, row.equipment_id),
+        items=[dict(**equipment_response(row, imported_at=_schedule_imported_at(row, import_dates)),
+            services=service_configurations(v, row.equipment_id),
             components=[component_response(v, part) for part in v.rows('equipment_components', equipment_id=row.equipment_id)]) for row in equipment])
 
 

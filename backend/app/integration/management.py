@@ -80,16 +80,46 @@ def _equipment(v,identity,lock=False):
     return rows[0]
 
 
-def equipment_response(row):
+def equipment_response(row, *, imported_at=None):
     data = {key: getattr(row, key) for key in (
         'equipment_id', 'site_id', 'system_id', 'parent_equipment_id',
         'equipment_type_id', 'asset_code', 'name', 'serial_number',
         'commissioned_on', 'location', 'properties', 'status', 'revision',
     )}
-    created_at = getattr(row, 'created_at', None)
+    props = row.properties if isinstance(getattr(row, 'properties', None), dict) else {}
+    created_at = props.get('imported_at') or getattr(row, 'created_at', None) or imported_at
     if created_at is not None:
         data['created_at'] = created_at.isoformat() if hasattr(created_at, 'isoformat') else str(created_at)
     return data
+
+
+def schedule_import_dates(v, rows):
+    """Fallback import dates from the source analysis for older provisional cards."""
+    needed = set()
+    for row in rows:
+        props = row.properties if isinstance(getattr(row, 'properties', None), dict) else {}
+        if props.get('imported_at'):
+            continue
+        try:
+            needed.add(str(UUID(str(props.get('analysis_id')))))
+        except (TypeError, ValueError, AttributeError):
+            continue
+    if not needed:
+        return {}
+    result = v.session.execute(text("""SELECT analysis_id, created_at FROM workbook_analysis_runs
+        WHERE site_id=:site AND analysis_id=ANY(CAST(:ids AS uuid[]))"""),
+        dict(site=v.principal.site_id, ids=list(needed))).mappings().all()
+    return {str(row['analysis_id']): row['created_at'].isoformat()
+            for row in result if row['created_at'] is not None}
+
+
+def _schedule_imported_at(row, dates):
+    props = row.properties if isinstance(getattr(row, 'properties', None), dict) else {}
+    try:
+        key = str(UUID(str(props.get('analysis_id'))))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return dates.get(key)
 
 
 def save_system(v,command:SystemCreate):
@@ -430,12 +460,17 @@ def register_routes(app,views,db):
         visible=v.visible_equipment_ids() if v.principal.role=='executor' else None
         rows=[r for r in v.rows('equipment') if (visible is None or r.equipment_id in visible) and (status is None or r.status==status)]
         rows.sort(key=lambda r:(r.asset_code,r.equipment_id.int))
-        return dict(items=[equipment_response(r) for r in rows[offset:offset+limit]],total=len(rows),limit=limit,offset=offset)
+        page_rows = rows[offset:offset+limit]
+        dates = schedule_import_dates(v, page_rows)
+        return dict(items=[equipment_response(r, imported_at=_schedule_imported_at(r, dates)) for r in page_rows],
+                    total=len(rows), limit=limit, offset=offset)
 
     @app.get(PREFIX+'/equipment/{equipment_id}')
     def equipment_get(equipment_id:UUID,v=Depends(views)):
         if v.principal.role=='executor' and equipment_id not in v.visible_equipment_ids(): raise HTTPException(404,'Оборудование не найдено')
-        return equipment_response(_equipment(v,equipment_id))
+        row = _equipment(v, equipment_id)
+        dates = schedule_import_dates(v, [row])
+        return equipment_response(row, imported_at=_schedule_imported_at(row, dates))
 
     @app.post(PREFIX+'/equipment',status_code=201)
     def equipment_create(command:EquipmentCreate,v=Depends(views)):

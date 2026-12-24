@@ -48,7 +48,7 @@ export function scheduleAnalysisUrl(provenance: ScheduleProvenance): string | nu
   if (!provenance.analysisId) return null;
   const params = new URLSearchParams({ analysis: provenance.analysisId, tab: "excel" });
   if (provenance.row) params.set("excelRow", String(provenance.row));
-  if (provenance.sheet) params.set("excelSheet", provenance.sheet);
+  if (provenance.sheet) params.set("sheet", provenance.sheet);
   return `/documents?${params.toString()}`;
 }
 
