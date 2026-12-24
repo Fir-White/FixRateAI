@@ -7,6 +7,12 @@ import json
 import re
 
 from app.document_analysis.extract import extract, _coord
+from app.document_analysis.maintenance_kinds import (
+    is_tor_kind,
+    normalize_maintenance_kind,
+    tor_clarification,
+    tor_review_note,
+)
 from app.document_analysis.periodicity import (
     contiguous_window,
     expected_month_range,
@@ -14,7 +20,7 @@ from app.document_analysis.periodicity import (
     parse_periodicity,
 )
 
-PARSER_VERSION = 5
+PARSER_VERSION = 6
 
 
 _MONTH_NAMES = {
@@ -36,26 +42,6 @@ _MONTH_TITLES = {
     5: "Май", 6: "Июнь", 7: "Июль", 8: "Август",
     9: "Сентябрь", 10: "Октябрь", 11: "Ноябрь", 12: "Декабрь",
 }
-_HOMOGLYPHS = str.maketrans({"Т": "T", "О": "O", "т": "T", "о": "O", "р":"P","Р":"P"})
-
-
-def is_tor_kind(value: str) -> bool:
-    if not value:
-        return False
-    cleaned = re.sub(r"[\s\-]+", "", value.strip()).translate(_HOMOGLYPHS).upper()
-    return cleaned in ("TOP", "TOR")
-
-
-def normalize_maintenance_kind(value: str) -> str:
-    if not value:
-        return ""
-    cleaned = re.sub(r"[\s\-]+", "", value.strip()).translate(_HOMOGLYPHS).upper()
-    # Pilot rule (2026-12-23, #48): ТОР/ТОр is treated as equivalent to ТО.
-    if cleaned in ("TOP", "TOR"):
-        return "TO"
-    return cleaned
-
-
 def _column(index):
     name=""
     while index:
@@ -1139,6 +1125,7 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
     tasks,excluded,windows=[],[],[]
     nonstandard_kinds={}
     tor_rows=[]
+    tor_kinds=set()
     resource_rows=[]
     grouped_rows=[]
     row=day_row+1
@@ -1330,7 +1317,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
         if kind and not ov.get("exclude_nonstandard"):
             if is_tor_kind(kind):
                 tor_rows.append(row)
-            elif normalize_maintenance_kind(kind) not in ("TO", "TO1", "TO2", "TO3"):
+                tor_kinds.add(kind)
+            elif normalize_maintenance_kind(kind) not in ("TO1", "TO2", "TO3"):
                 nonstandard_kinds.setdefault(kind, []).append(row)
 
         labels=[dict(row=r,title=read("B",r),hours="" if in_minutes else read("E",r)) for r in range(row,end+1)]
@@ -1515,11 +1503,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
             blocking=True,
         ))
     if tor_rows:
-        review.append(
-            f"Строки {', '.join(map(str, sorted(set(tor_rows))))}: код «ТОР» приравнен к плановому ТО "
-            "по правилу пилота (23.12.2026). Ранний вывод в ремонт и изменение очерёдности работ "
-            "вне объёма пилота."
-        )
+        review.append(tor_review_note(tor_kinds, tor_rows))
+        clarifications.append(tor_clarification(tor_kinds, tor_rows, title))
     if resource_rows:
         review.append(
             f"Строки {', '.join(map(str, sorted(set(resource_rows))))}: значения наработки/ресурса "

@@ -4,7 +4,7 @@ Covers:
 1. Original .xlsx bytes and SHA-256 remain immutable across parsing and overlays.
 2. Empty duration is NEVER converted to 0; row stays excluded until confirmed by engineer.
 3. Contiguous window marks (e.g. TO2 across days 1-10) become ONE job with window [1, 10], not 10 jobs.
-4. Nonstandard maintenance codes (ТОр, ТО2*) emit an interactive confirmation card, never auto-classified.
+4. Nonstandard and ТОР/ТОр maintenance codes emit an explicit clarification card, never auto-classified.
 5. Day/night rounds & complexes with child points sum without double-counting parent and request scope confirmation.
 6. Synthetic fixtures mirroring EXCEL_SOURCE_REGISTER (Ж, Э, С, Г, М) + real customer workbooks in data/customer/.
 """
@@ -502,40 +502,82 @@ def test_rules_query_does_not_invalidate_rules_on_newer_workbook_version():
     assert "NOT (a.manifest ? 'undone')" in source
 
 
-def test_issue48_tor_recognized_as_to_without_blocking_and_schedules():
-    """Issue #48: on pilot, ТОР/ТОр is treated as equivalent to ТО, does not block planning,
-    participates in load/scheduling, and records the out-of-scope early-repair limitation."""
-    from app.document_analysis.source_calendar import is_tor_kind, normalize_maintenance_kind, source_calendar
+def test_issue48_tor_requires_explicit_to_code_then_schedules():
+    """Issue #48: ТОР/ТОр must ask for the exact ТО subtype (or repair exclusion).
+
+    The parser must not silently map ТОР to an abstract TO: a blocking clarification
+    offers ТО1/ТО2/ТО3 or repair exclusion, and the selected option drives scheduling.
+    """
+    from app.document_analysis.source_calendar import is_tor_kind, normalize_maintenance_kind
     from app.scheduling.training_plan import optimize
 
-    assert normalize_maintenance_kind("ТОР") == "TO"
-    assert normalize_maintenance_kind("ТОр") == "TO"
-    assert normalize_maintenance_kind("ТО-р") == "TO"
-    assert normalize_maintenance_kind("ТО") == "TO"
+    assert normalize_maintenance_kind("ТОР") != "TO"
+    assert normalize_maintenance_kind("ТОр") != "TO"
     assert is_tor_kind("ТОР") is True
     assert is_tor_kind("ТОр") is True
     assert is_tor_kind("ТО1") is False
 
     raw = _build_monthly_workbook([
         {"num": 1, "title": "Текущий ремонт насоса", "kind": "ТОР", "frequency": "1/мес", "hours": 1.0, "marks": {7: "ТОР"}},
-        {"num": 2, "title": "Ревизия клеммника", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {12: "ТО"}},
+        {"num": 2, "title": "Ревизия клеммника", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {12: "ТОр"}},
     ])
-    plan = source_calendar(raw, sha256(raw).hexdigest())
+    doc = extract(raw, expected_sha256=sha256(raw).hexdigest())
+    plan = from_document(doc)
 
-    # Neither ТОР nor ТОр creates a blocking maintenance_kind clarification
     kind_clars = [c for c in plan["clarifications"] if c.get("kind") == "maintenance_kind"]
-    assert kind_clars == []
-    assert len(plan["tasks"]) == 2
-    assert plan["excluded"] == []
-    assert all(t["normalized_kind"] == "TO" for t in plan["tasks"])
-    assert any("ТОР" in note and "вне объёма пилота" in note for note in plan.get("review") or [])
+    assert len(kind_clars) == 1
+    clarification = kind_clars[0]
+    assert clarification["affected_rows"] == [4, 5]
+    assert clarification["blocking"] is True
+    assert clarification["options"] == [
+        "Плановое ТО1",
+        "Плановое ТО2",
+        "Плановое ТО3",
+        "Оставить как ТОР (ремонт, вне графика ТО)",
+    ]
+    assert "ТОР" in clarification["title"] and "ТОр" in clarification["title"]
+    detail = clarification["detail"].lower()
+    assert "то1" in detail and "то2" in detail and "то3" in detail
+    assert "автоматически" in detail
+    assert all(t["normalized_kind"] not in ("TO", "TO1", "TO2", "TO3") for t in plan["tasks"])
+    assert not any("приравнен к плановому ТО" in note for note in plan.get("review") or [])
+    assert any("ремонт" in note.lower() and "вне объёма пилота" in note for note in plan.get("review") or [])
 
-    # Both rows participate in scheduling without blocking
-    plan["workers"] = [{"slot": 1, "name": "Сотрудник 1"}]
-    jobs, loads = optimize(plan)
-    assert len(jobs) == 2
+    mapped = apply_overlay(
+        plan,
+        decisions=[{
+            "clarification_id": clarification["id"],
+            "kind": "maintenance_kind",
+            "status": "confirmed",
+            "option": "Плановое ТО2",
+            "payload": {"rows": clarification["affected_rows"]},
+        }],
+        rebuild=lambda ov: from_document(doc, overrides=ov),
+    )
+    assert {t["row"]: t["kind"] for t in mapped["tasks"]} == {4: "ТО2", 5: "ТО2"}
+    assert all(t["normalized_kind"] == "TO2" for t in mapped["tasks"])
+    assert not [c for c in mapped["clarifications"]
+                if c.get("kind") == "maintenance_kind" and c.get("status") in (None, "open", "partially_resolved")]
+    mapped["workers"] = [{"slot": 1, "name": "Сотрудник 1"}]
+    jobs, loads = optimize(mapped)
+    assert {j["row"] for j in jobs} == {4, 5}
     assert float(loads[6]) == 60.0   # day 7: 1.0 h = 60 min
     assert float(loads[11]) == 30.0  # day 12: 0.5 h = 30 min
+
+    excluded = apply_overlay(
+        plan,
+        decisions=[{
+            "clarification_id": clarification["id"],
+            "kind": "maintenance_kind",
+            "status": "confirmed",
+            "option": "Оставить как ТОР (ремонт, вне графика ТО)",
+            "payload": {"rows": clarification["affected_rows"]},
+        }],
+        rebuild=lambda ov: from_document(doc, overrides=ov),
+    )
+    assert excluded["tasks"] == []
+    assert {row["row"] for row in excluded["excluded"]} == {4, 5}
+    assert all("ремонт" in row["reason"].lower() for row in excluded["excluded"])
 
 
 

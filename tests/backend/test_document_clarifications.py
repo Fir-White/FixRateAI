@@ -526,13 +526,13 @@ def repro29_book():
     to2 = ["ТО2"] * 10 + [None] * 21
     weekly = ["ТО1" if d in (5, 12, 19, 26) else None for d in range(1, 32)]
     window = ["ТО1" if 5 <= d <= 10 else None for d in range(1, 32)]
-    nonstandard = ["ТО2*" if d == 15 else None for d in range(1, 32)]
+    tor = ["ТОр" if d == 15 else None for d in range(1, 32)]
     sheet.append(["1.1", "Осмотр щита", "ТО1", "1/мес", None, *(["ТО1" if d == 3 else None for d in range(1, 32)])])
     sheet.append(["1.2", "Чистка фильтра", "ТО2", "1/мес", None, *to2])
     sheet.append(["1.3", "Проверка связи", "ТО1", None, 0.5, *weekly])
     sheet.append(["1.4", "Годовая проверка", "ТО3", "1/год", None])
     sheet.append(["1.5", "Работа по событию", "ТО2", "по необходимости", 1, *window])
-    sheet.append(["1.6", "Ревизия клемм", "ТО2*", "1/мес", 1, *nonstandard])
+    sheet.append(["1.6", "Ревизия клемм", "ТОр", "1/мес", 1, *tor])
     return book_bytes(book)
 
 
@@ -649,3 +649,79 @@ def test_workbook_edit_preserves_confirmed_clarifications_and_reopens_only_chang
     v3_after_reset = admin.chief.get(path_v3 + "/clarifications").json()["items"]
     reopened = [c for c in v3_after_reset if c["kind"] == "calendar" and c.get("status") == "open"]
     assert reopened and reopened[0]["affected_rows"] == [8]
+
+
+def tor_schedule_book():
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "График ТО"
+    sheet["A1"] = "Система электроснабжения"
+    for i, label in enumerate(["№", "Наименование операции", "Вид ТО", "Периодичность", "Время на опер. Ч"], 1):
+        sheet.cell(3, i, label)
+    sheet.cell(2, 6, "Февраль 2027")
+    for day in range(1, 29):
+        sheet.cell(3, 5 + day, day)
+    marks = [None] * 28
+    marks[3] = "ТОР"
+    sheet.append(["1.1", "Текущий ремонт насоса", "ТОР", "1/мес", 1.0, *marks])
+    marks = [None] * 28
+    marks[10] = "ТОр"
+    sheet.append(["1.2", "Ревизия клеммника", "ТОр", "1/мес", 0.5, *marks])
+    return book_bytes(book)
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_issue48_tor_clarification_choice_is_saved_and_used(registration, workbook_site, managed):
+    register, engine, admin, ids = registration
+    raw, _ = tor_schedule_book()
+    (item,) = register(uuid4(), [("tor_february.xlsx", raw)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path = BASE + "/" + item["analysis_id"]
+    clars = admin.chief.get(path + "/clarifications").json()["items"]
+    card = next(c for c in clars if c.get("kind") == "maintenance_kind")
+    assert card["affected_rows"] == [4, 5]
+    assert card["options"] == [
+        "Плановое ТО1", "Плановое ТО2", "Плановое ТО3",
+        "Оставить как ТОР (ремонт, вне графика ТО)",
+    ]
+    response = clarify(admin.chief, path, card["id"], action="confirm",
+                       option="Плановое ТО2", rows=[4, 5], remember=True)
+    assert response.status_code == 200, response.text
+    assert response.json()["rule_id"]
+    cal = admin.chief.get(path + "/source-calendar").json()["calendar"]
+    tasks = {t["row"]: t for t in cal["tasks"]}
+    assert {t["kind"] for t in tasks.values()} == {"ТО2"}
+    assert {t["row"] for t in tasks.values()} == {4, 5}
+    assert all(t["normalized_kind"] == "TO2" for t in tasks.values())
+    assert not [c for c in cal.get("clarifications", [])
+                if c.get("kind") == "maintenance_kind" and c.get("status") in (None, "open", "partially_resolved")]
+    with engine.connect() as conn:
+        answers = conn.scalars(text("""SELECT answer->>'option' FROM site_clarification_rules
+            WHERE site_id=:site AND kind='maintenance_kind' AND active"""), dict(site=ids["site"])).all()
+    assert "Плановое ТО2" in answers
+    calc = admin.chief.post(path + "/training-plan", json=dict(
+        action="calculate", expected_revision=0, request_id=str(uuid4())))
+    assert calc.status_code == 200, calc.text
+
+    # The remembered ТО2 rule must apply to the next version without asking again.
+    versions = f"/api/v1/maintenance/workbooks/{item['book_id']}/versions"
+    saved_v2 = admin.chief.post(
+        versions + "/1/cells",
+        params={"include_analysis": "true"},
+        json=dict(sheet="График ТО", request_id=str(uuid4()),
+                  edits=[dict(row=1, values={"A": "Система электроснабжения (v2)"})]),
+    )
+    assert saved_v2.status_code == 200, saved_v2.text
+    v2_meta = saved_v2.json()["workbook"]
+    registered_v2 = admin.chief.post(
+        BASE + "/existing",
+        json=dict(request_id=str(uuid4()), book_id=item["book_id"], version=2,
+                  source_sha256=v2_meta["sha256"], external_consent=False, include_analysis=True),
+    )
+    assert registered_v2.status_code == 202, registered_v2.text
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path_v2 = BASE + "/" + registered_v2.json()["analysis_id"]
+    cal_v2 = admin.chief.get(path_v2 + "/source-calendar").json()["calendar"]
+    assert {t["row"]: t["kind"] for t in cal_v2["tasks"]} == {4: "ТО2", 5: "ТО2"}
+    assert not [c for c in cal_v2.get("clarifications", [])
+                if c.get("kind") == "maintenance_kind" and c.get("status") in (None, "open", "partially_resolved")]
