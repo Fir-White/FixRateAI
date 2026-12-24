@@ -578,6 +578,8 @@ def register_clarification_routes(app, views, base, load_plan):
                 raise HTTPException(403, "Объект недоступен.")
             v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
                               dict(key=str(receipt)))
+            v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+                              dict(key=f"catalog:{site}"))
             prior = v.session.scalar(text("""
                 SELECT after_snapshot FROM audit_events
                 WHERE site_id=:site AND actor_user_id=:actor AND entity_type='document_clarifications'
@@ -756,6 +758,12 @@ def register_clarification_routes(app, views, base, load_plan):
                            answer=json.dumps(answer, ensure_ascii=False, default=str), actor=actor))
             if command.action == "confirm":
                 updated = load_plan(analysis_id, response, v)["calendar"]
+                if updated and kind == "maintenance_kind":
+                    from .source_operations import bind_clarified_school_operations
+                    bind_clarified_school_operations(
+                        v, analysis_id, run["source_sha256"], updated, locked=True,
+                    )
+                    updated = load_plan(analysis_id, response, v)["calendar"]
                 if updated:
                     from .source_operations import sync_draft_rules
                     sync_draft_rules(v, analysis_id, run["source_sha256"], updated)

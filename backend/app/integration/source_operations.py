@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import text
 
+from app.document_analysis.maintenance_kinds import is_tor_kind
 from app.document_analysis.periodicity import parse_periodicity
 from app.document_analysis.source_calendar import normalize_maintenance_kind, source_calendar
 from app.schemas.registry import SystemCreate
@@ -243,6 +244,7 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
     if not plan or not plan.get("system") or len(plan["system"]) > 256 or not plan.get("source"):
         return
     recognized=[o for o in plan["tasks"]+plan["excluded"] if o.get("title") and o.get("kind")
+                and not is_tor_kind(o.get("kind") or "")
                 and o.get("sheet",plan["source"])==plan["source"] and o.get("parts")]
     unlinked = db.scalar(text("""SELECT EXISTS(
         SELECT 1 FROM site_source_operations
@@ -363,6 +365,15 @@ def _bind_school_operations(v, analysis, checksum, plan, *, _locked=False):
         SET manifest = manifest || CAST(:summary AS jsonb)
         WHERE site_id=:site AND analysis_id=:id"""),
         dict(site=site, id=analysis, summary=json.dumps(summary)))
+
+
+def bind_clarified_school_operations(v, analysis, checksum, plan, *, locked=True):
+    """Bind registry operations for rows resolved by clarifications.
+
+    ТОР/ТОр rows stay unbound until the engineer selects a concrete ТО1/ТО2/ТО3
+    or excludes them as repair; only the effective (clarified) plan is bound.
+    """
+    _bind_school_operations(v, analysis, checksum, plan, _locked=locked)
 
 
 def _template_identity(task):
@@ -713,6 +724,14 @@ def register_school_source(v, analysis, content, checksum, *, _locked=False):
             return
         store(db, site, analysis, plan)
     _bind_school_operations(v, analysis, checksum, plan, _locked=_locked)
+    if any(is_tor_kind(op.get("kind") or "") for op in plan.get("tasks", []) + plan.get("excluded", [])):
+        from .document_clarifications import resolve_effective_plan
+        effective = resolve_effective_plan(
+            v, analysis, plan, bytes(content), checksum,
+            training_site=bool(info["is_training"]), timezone=info["timezone"],
+        )
+        if effective is not plan:
+            _bind_school_operations(v, analysis, checksum, effective, _locked=_locked)
 
 
 def backfill_school_registry(v, analysis_id, *, _locked=False):

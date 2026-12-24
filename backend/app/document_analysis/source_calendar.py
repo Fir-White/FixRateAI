@@ -14,6 +14,12 @@ from app.document_analysis.duration_units import (
     minutes_to_hours_text,
 )
 from app.document_analysis.extract import _coord, extract
+from app.document_analysis.maintenance_kinds import (
+    is_tor_kind,
+    normalize_maintenance_kind,
+    tor_clarification,
+    tor_review_note,
+)
 from app.document_analysis.periodicity import (
     contiguous_window,
     expected_month_range,
@@ -43,16 +49,6 @@ _MONTH_TITLES = {
     5: "Май", 6: "Июнь", 7: "Июль", 8: "Август",
     9: "Сентябрь", 10: "Октябрь", 11: "Ноябрь", 12: "Декабрь",
 }
-_HOMOGLYPHS = str.maketrans({"Т": "T", "О": "O", "т": "T", "о": "O", "р":"P","Р":"P"})
-
-
-def normalize_maintenance_kind(value: str) -> str:
-    if not value:
-        return ""
-    cleaned = re.sub(r"[\s\-]+", "", value.strip()).translate(_HOMOGLYPHS).upper()
-    return cleaned
-
-
 def _column(index):
     name=""
     while index:
@@ -1149,6 +1145,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
         raise ValueError("Больше 2000 строк в исходном графике. Расчёт не сокращён.")
     tasks,excluded,windows=[],[],[]
     nonstandard_kinds={}
+    tor_rows=[]
+    tor_kinds=set()
     resource_rows=[]
     grouped_rows=[]
     row=day_row+1
@@ -1348,8 +1346,12 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
         raw_kind_before_override = kind
         if ov.get("kind") is not None:
             kind = str(ov["kind"]).strip()
-        if kind and not ov.get("exclude_nonstandard") and normalize_maintenance_kind(kind) not in ("TO1", "TO2", "TO3"):
-            nonstandard_kinds.setdefault(kind, []).append(row)
+        if kind and not ov.get("exclude_nonstandard"):
+            if is_tor_kind(kind):
+                tor_rows.append(row)
+                tor_kinds.add(kind)
+            elif normalize_maintenance_kind(kind) not in ("TO1", "TO2", "TO3"):
+                nonstandard_kinds.setdefault(kind, []).append(row)
 
         labels=[{
             "row": r,
@@ -1377,6 +1379,8 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
         daily = is_daily(periodicity)
         if ov.get("exclude_nonstandard"):
             reason = "Оставлено вне планового графика (ремонт)"
+        elif is_tor_kind(kind):
+            reason = "Требует уточнения вида ТО (ТОР/ТОр)"
         elif conflicting and not forced_window:
             reason="Противоречивые отметки"
         elif not kind:
@@ -1547,6 +1551,9 @@ def from_document(doc, *, training_site=False, timezone=None, scenario=None, ove
             "status": "open",
             "blocking": True,
         })
+    if tor_rows:
+        review.append(tor_review_note(tor_kinds, tor_rows))
+        clarifications.append(tor_clarification(tor_kinds, tor_rows, title))
     if norm_minutes_rows:
         review.append(
             f"Строки {', '.join(map(str, sorted(set(norm_minutes_rows))))}: значения ≥24 в столбце "

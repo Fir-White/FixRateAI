@@ -4,7 +4,7 @@ Covers:
 1. Original .xlsx bytes and SHA-256 remain immutable across parsing and overlays.
 2. Empty duration is NEVER converted to 0; row stays excluded until confirmed by engineer.
 3. Contiguous window marks (e.g. TO2 across days 1-10) become ONE job with window [1, 10], not 10 jobs.
-4. Nonstandard maintenance codes (ТОр, ТО2*) emit an interactive confirmation card, never auto-classified.
+4. Nonstandard and ТОР/ТОр maintenance codes emit an explicit clarification card, never auto-classified.
 5. Day/night rounds & complexes with child points sum without double-counting parent and request scope confirmation.
 6. Synthetic fixtures mirroring EXCEL_SOURCE_REGISTER (Ж, Э, С, Г, М) + real customer workbooks in data/customer/.
 """
@@ -145,7 +145,7 @@ def test_invariant_contiguous_window_is_single_job_not_ten_jobs():
 
 def test_invariant_nonstandard_codes_require_confirmation_not_autoclassified():
     raw = _build_monthly_workbook([
-        {"num": 1, "title": "Подтяжка клемм", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {7: "ТОр"}},
+        {"num": 1, "title": "Подтяжка клемм", "kind": "ТО9", "frequency": "1/мес", "hours": 0.5, "marks": {7: "ТО9"}},
         {"num": 2, "title": "Тепловизионный контроль", "kind": "ТО2*", "frequency": "1/кв", "hours": 1.0, "marks": {14: "ТО2*"}},
     ])
     doc = extract(raw, expected_sha256=sha256(raw).hexdigest())
@@ -154,22 +154,22 @@ def test_invariant_nonstandard_codes_require_confirmation_not_autoclassified():
     kind_clars = [c for c in plan["clarifications"] if c.get("kind") == "maintenance_kind"]
     assert len(kind_clars) == 2
     titles = {c["title"] for c in kind_clars}
-    assert "Нестандартный код «ТОр»" in titles
+    assert "Нестандартный код «ТО9»" in titles
     assert "Нестандартный код «ТО2*»" in titles
 
-    tor_clar = next(c for c in kind_clars if "ТОр" in c["title"])
+    to9_clar = next(c for c in kind_clars if "ТО9" in c["title"])
     to2star_clar = next(c for c in kind_clars if "ТО2*" in c["title"])
 
-    # Engineer confirms ТОр -> Плановое ТО1, and marks ТО2* -> Оставить вне графика (ремонт)
+    # Engineer confirms ТО9 -> Плановое ТО1, and marks ТО2* -> Оставить вне графика (ремонт)
     effective = apply_overlay(
         plan,
         decisions=[
             {
-                "clarification_id": tor_clar["id"],
+                "clarification_id": to9_clar["id"],
                 "kind": "maintenance_kind",
                 "status": "confirmed",
                 "option": "Плановое ТО1",
-                "payload": {"rows": tor_clar["affected_rows"]},
+                "payload": {"rows": to9_clar["affected_rows"]},
             },
             {
                 "clarification_id": to2star_clar["id"],
@@ -217,8 +217,8 @@ def test_synthetic_customer_register_anomalies_zh_e_s_g_m():
         # Contiguous window (ТО2 1-10)
         {"num": 2, "title": "Протяжка шин", "kind": "ТО2", "frequency": "1/кв", "hours": 2.0,
          "marks": {d: "ТО2" for d in range(1, 11)}},
-        # Nonstandard code (ТОр)
-        {"num": 3, "title": "Осмотр контактов", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {15: "ТОр"}},
+        # Nonstandard code (ТО2*)
+        {"num": 3, "title": "Осмотр контактов", "kind": "ТО2*", "frequency": "1/мес", "hours": 0.5, "marks": {15: "ТО2*"}},
         # Unmarked row for current month
         {"num": 4, "title": "Испытания изоляции", "kind": "ТО3", "frequency": "1/год", "hours": 3.0, "marks": {}},
     ])
@@ -398,7 +398,7 @@ def test_repro29_clarification_rules_survive_unrelated_edit_and_reopen_changed_r
     from app.integration.document_clarifications import _rule_match
 
     def make_repro_bytes(*, header="Система электроснабжения", row4_title="Осмотр щита",
-                         row9_kind="ТОр", drop_row8_marks=False):
+                         row9_kind="ТО2*", drop_row8_marks=False):
         rows = [
             {"num": "1.1", "title": row4_title, "kind": "ТО1", "frequency": "1/мес", "hours": None, "marks": {3: "ТО1"}},
             {"num": "1.2", "title": "Чистка фильтра", "kind": "ТО2", "frequency": "1/мес", "hours": None,
@@ -502,6 +502,92 @@ def test_rules_query_does_not_invalidate_rules_on_newer_workbook_version():
     assert "source_workbook_versions" not in source
     assert "a.state IN ('partial','completed')" in source
     assert "NOT (a.manifest ? 'undone')" in source
+
+
+def test_issue48_tor_requires_explicit_to_code_then_schedules():
+    """Issue #48: ТОР/ТОр must ask for the exact ТО subtype (or repair exclusion).
+
+    The parser must not silently map ТОР to an abstract TO: a blocking clarification
+    offers ТО1/ТО2/ТО3 or repair exclusion, and the selected option drives scheduling.
+    """
+    from app.document_analysis.source_calendar import is_tor_kind, normalize_maintenance_kind
+    from app.scheduling.training_plan import optimize
+
+    assert normalize_maintenance_kind("ТОР") != "TO"
+    assert normalize_maintenance_kind("ТОр") != "TO"
+    assert is_tor_kind("ТОР") is True
+    assert is_tor_kind("ТОр") is True
+    assert is_tor_kind("ТО1") is False
+
+    raw = _build_monthly_workbook([
+        {"num": 1, "title": "Текущий ремонт насоса", "kind": "ТОР", "frequency": "1/мес", "hours": 1.0, "marks": {7: "ТОР"}},
+        {"num": 2, "title": "Ревизия клеммника", "kind": "ТОр", "frequency": "1/мес", "hours": 0.5, "marks": {12: "ТОр"}},
+    ])
+    doc = extract(raw, expected_sha256=sha256(raw).hexdigest())
+    plan = from_document(doc)
+
+    kind_clars = [c for c in plan["clarifications"] if c.get("kind") == "maintenance_kind"]
+    assert len(kind_clars) == 1
+    clarification = kind_clars[0]
+    assert clarification["affected_rows"] == [4, 5]
+    assert clarification["blocking"] is True
+    assert clarification["options"] == [
+        "Плановое ТО1",
+        "Плановое ТО2",
+        "Плановое ТО3",
+        "Оставить как ТОР (ремонт, вне графика ТО)",
+    ]
+    assert "ТОР" in clarification["title"] and "ТОр" in clarification["title"]
+    detail = clarification["detail"].lower()
+    assert "то1" in detail and "то2" in detail and "то3" in detail
+    assert "автоматически" in detail
+    # Before the engineer picks ТО1/ТО2/ТО3 or repair, rows stay out of tasks
+    # and therefore out of scheduling and registry codes.
+    assert plan["tasks"] == []
+    excluded = {row["row"]: row for row in plan["excluded"]}
+    assert set(excluded) == {4, 5}
+    assert all("уточн" in row["reason"].lower() and "то" in row["reason"].lower()
+               for row in excluded.values())
+    assert all(row["readiness"]["planning"] is False for row in excluded.values())
+    assert plan["count"] == 0
+    assert not any("приравнен к плановому ТО" in note for note in plan.get("review") or [])
+    assert any("ремонт" in note.lower() and "вне объёма пилота" in note for note in plan.get("review") or [])
+
+    mapped = apply_overlay(
+        plan,
+        decisions=[{
+            "clarification_id": clarification["id"],
+            "kind": "maintenance_kind",
+            "status": "confirmed",
+            "option": "Плановое ТО2",
+            "payload": {"rows": clarification["affected_rows"]},
+        }],
+        rebuild=lambda ov: from_document(doc, overrides=ov),
+    )
+    assert {t["row"]: t["kind"] for t in mapped["tasks"]} == {4: "ТО2", 5: "ТО2"}
+    assert all(t["normalized_kind"] == "TO2" for t in mapped["tasks"])
+    assert not [c for c in mapped["clarifications"]
+                if c.get("kind") == "maintenance_kind" and c.get("status") in (None, "open", "partially_resolved")]
+    mapped["workers"] = [{"slot": 1, "name": "Сотрудник 1"}]
+    jobs, loads = optimize(mapped)
+    assert {j["row"] for j in jobs} == {4, 5}
+    assert float(loads[6]) == 60.0   # day 7: 1.0 h = 60 min
+    assert float(loads[11]) == 30.0  # day 12: 0.5 h = 30 min
+
+    excluded = apply_overlay(
+        plan,
+        decisions=[{
+            "clarification_id": clarification["id"],
+            "kind": "maintenance_kind",
+            "status": "confirmed",
+            "option": "Оставить как ТОР (ремонт, вне графика ТО)",
+            "payload": {"rows": clarification["affected_rows"]},
+        }],
+        rebuild=lambda ov: from_document(doc, overrides=ov),
+    )
+    assert excluded["tasks"] == []
+    assert {row["row"] for row in excluded["excluded"]} == {4, 5}
+    assert all("ремонт" in row["reason"].lower() for row in excluded["excluded"])
 
 
 def test_issue47_norm_hours_60_48_30_parsed_as_minutes_on_customer_book():
@@ -648,12 +734,12 @@ def test_issue47_export_declares_units_and_preserves_computed_values():
     )
     workbook = load_workbook(BytesIO(exported))
     calendar = workbook["Календарь ТО"]
-    assert [calendar.cell(3, col).value for col in range(1, 6)] == [
-        "№", "Наименование операции", "Вид ТО", "Периодичность", "Время на опер. Ч",
+    assert [calendar.cell(3, col).value for col in range(1, 7)] == [
+        "№", "Наименование операции", "Оборудование / раздел", "Вид ТО", "Периодичность", "Время на опер. Ч",
     ]
-    assert [calendar.cell(row, 5).value for row in (4, 5, 6)] == [0.5, 0.8, 1]
-    graph_headers = [cell.value for cell in workbook["График"][2]]
-    assert "Минуты Excel" in graph_headers and "Занято, мин" in graph_headers
+    assert [calendar.cell(row, 6).value for row in (4, 5, 6)] == [0.5, 0.8, 1]
+    day_headers = [cell.value for cell in workbook["По дням"][1]]
+    assert "Минуты по Excel" in day_headers and "Проход" in day_headers
     load_headers = [cell.value for cell in workbook["Смены"][1]]
     assert load_headers[:5] == ["Дата начала", "Сотрудник", "Занято, ч", "Занято, мин", "Фонд ТО, мин"]
     first_load = [workbook["Смены"].cell(2, col).value for col in range(1, 6)]
