@@ -51,12 +51,36 @@ def test_day_rows_are_sorted_and_carry_date_worker_equipment_points_and_order():
     assert rows[0] == DAY_HEADERS
     assert rows[1] == [
         "2027-01-01", 1, "Иванов И.И.", "08:15", "08:45", "ТО1", "Осмотр ВРУ",
-        "ВРУ-1", "5, 6", "1-1", 30, 30, 5, "НР-2027-01-001", "Выдан исполнителю",
+        "день", "ВРУ-1", "5, 6", "1-1", 30, 5, "да", "НР-2027-01-001", "Выдан исполнителю",
     ]
     assert rows[2] == [
         "2027-01-02", 2, "Петров П.П.", "09:00", "09:30", "ТО2", "Проверка ИБП",
-        "ИБП", "2, 3", "1-10", 45, 30, 8, "НР-2027-01-002", "Выдан исполнителю",
+        "день", "ИБП", "2, 3", "1-10", 45, 8, "нет", "НР-2027-01-002", "Выдан исполнителю",
     ]
+
+
+def test_day_rows_sort_overnight_after_midnight_by_full_start_and_show_pass():
+    source = _source()
+    plan = {
+        "state": "released",
+        "action": "assign",
+        "jobs": [
+            {"day": 2, "worker": 1, "start": "2027-01-02T08:15", "end": "2027-01-02T08:45",
+             "kind": "ТО1", "title": "Утренняя следующей смены", "period": "день", "minutes": 30,
+             "row": 5, "window": [1, 2], "points": [], "order": "НР-2"},
+            {"day": 1, "worker": 2, "start": "2027-01-02T01:30", "end": "2027-01-02T01:50",
+             "kind": "ТО2", "title": "Ночная после полуночи", "period": "ночь", "minutes": 20,
+             "row": 8, "window": [1, 2], "points": [], "order": "НР-3"},
+            {"day": 1, "worker": 1, "start": "2027-01-01T08:15", "end": "2027-01-01T08:45",
+             "kind": "ТО1", "title": "Утренняя первой смены", "period": "день", "minutes": 30,
+             "row": 5, "window": [1, 2], "points": [], "order": "НР-1"},
+        ],
+    }
+    rows = build_day_rows(source, plan)[1:]
+    assert [row[3] for row in rows] == ["08:15", "01:30", "08:15"]
+    assert [row[0] for row in rows] == ["2027-01-01", "2027-01-01", "2027-01-02"]
+    assert [row[1] for row in rows] == [1, 1, 2]
+    assert [row[7] for row in rows] == ["день", "ночь", "день"]
 
 
 def test_day_rows_fall_back_for_unlabelled_worker_and_draft_state():
@@ -74,8 +98,9 @@ def test_day_rows_fall_back_for_unlabelled_worker_and_draft_state():
     }
     row = build_day_rows(source, plan)[1]
     assert row[:5] == ["2027-01-03", 1, "Сотрудник 1", "10:00", "10:20"]
-    assert row[7] == "" and row[9] == "1-2"
-    assert row[13] == "" and row[14] == "Черновик"
+    assert row[7] == "день" and row[8] == ""
+    assert row[10] == "1-2" and row[11] == 20 and row[12] == 7
+    assert row[13] == "нет" and row[14] == "" and row[15] == "Черновик"
 
 
 def test_export_workbook_has_first_printable_day_sheet_and_keeps_other_sheets():
@@ -85,6 +110,7 @@ def test_export_workbook_has_first_printable_day_sheet_and_keeps_other_sheets():
     workbook = load_workbook(BytesIO(raw))
     assert workbook.sheetnames[0] == "По дням"
     assert workbook.active.title == "По дням"
+    assert "График" not in workbook.sheetnames
     sheet = workbook["По дням"]
     assert [cell.value for cell in sheet[1]] == DAY_HEADERS
     assert sheet.freeze_panes == "A2"
@@ -94,10 +120,12 @@ def test_export_workbook_has_first_printable_day_sheet_and_keeps_other_sheets():
     assert [sheet.cell(2, col).value for col in range(1, 8)] == [
         "2027-01-01", 1, "Иванов И.И.", "08:15", "08:45", "ТО1", "Осмотр ВРУ",
     ]
-    assert {"Календарь ТО", "График", "Смены", "Основание", "Наряды ТО"} <= set(workbook.sheetnames)
+    assert sheet.cell(2, 8).value == "день"
+    assert sheet.cell(2, 14).value == "да"
+    assert {"По дням", "Календарь ТО", "Смены", "Основание", "Наряды ТО"} <= set(workbook.sheetnames)
 
 
-def test_export_calendar_has_equipment_and_other_sheets_have_friendly_dates():
+def test_export_calendar_has_equipment_and_orders_have_friendly_dates():
     workbook = load_workbook(BytesIO(build_export_workbook(_source(), _plan(), revision=2)))
     calendar = workbook["Календарь ТО"]
     assert [cell.value for cell in calendar[3]][:7] == [
@@ -107,18 +135,6 @@ def test_export_calendar_has_equipment_and_other_sheets_have_friendly_dates():
     tasks = {row[1]: row for row in calendar.iter_rows(min_row=4, values_only=True)}
     assert tasks["Осмотр ВРУ"][2] == "ВРУ-1"
     assert tasks["Проверка ИБП"][2] == "ИБП"
-
-    graph = workbook["График"]
-    assert [cell.value for cell in graph[2]][:6] == [
-        "Дата", "Смена", "Сотрудник", "Начало", "Окончание", "Вид",
-    ]
-    graph_rows = list(graph.iter_rows(min_row=3, values_only=True))
-    first = next(row for row in graph_rows if row[0] == "2027-01-01")
-    assert list(first[:7]) == ["2027-01-01", 1, "Иванов И.И.", "08:15", "08:45", "ТО1", "Осмотр ВРУ"]
-    assert first[11] == "5, 6"
-    second = next(row for row in graph_rows if row[0] == "2027-01-02")
-    assert list(second[:5]) == ["2027-01-02", 2, "Петров П.П.", "09:00", "09:30"]
-    assert second[11] == "2, 3"
 
     orders = workbook["Наряды ТО"]
     assert [cell.value for cell in orders[1]][:5] == [
@@ -132,6 +148,9 @@ def test_export_calendar_has_equipment_and_other_sheets_have_friendly_dates():
 def test_export_basis_explains_scenarios_assumptions_and_missing_tor():
     workbook = load_workbook(BytesIO(build_export_workbook(_source(), _plan(), revision=2)))
     rows = {row[0]: row[1] for row in workbook["Основание"].iter_rows(values_only=True) if row[0]}
+    assert rows["Версия плана"] == "v2"
+    assert "Минуты по Excel" in rows["Минуты в плане"]
+    assert "округляется вверх" in rows["Минуты в плане"]
     assert "Предварительный сценарный расчёт" in rows["Статус расчёта"]
     assert "требуют подтверждения после тренировки" in rows["Статус расчёта"]
     assert "реальные смены, выходные" in rows["Исполнители и смены"]

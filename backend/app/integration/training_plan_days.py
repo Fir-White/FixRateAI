@@ -1,10 +1,11 @@
 """Flat day-by-day export of a training/service plan for print and external import."""
+from datetime import datetime, timedelta
 
 DAY_SHEET_TITLE = "По дням"
 DAY_HEADERS = [
     "Дата", "Смена", "Сотрудник", "Начало", "Окончание", "Вид ТО", "Работа",
-    "Оборудование / раздел", "Точки", "Окно, дни", "Минуты по Excel", "Длительность, мин",
-    "Строка Excel", "Наряд ТО", "Статус",
+    "Проход", "Оборудование / раздел", "Точки", "Окно, дни", "Минуты по Excel",
+    "Строка Excel", "Закреплено", "Наряд ТО", "Статус",
 ]
 
 
@@ -52,6 +53,32 @@ def job_date(job, dates):
     return date_only(job.get("start"))
 
 
+def _job_start_at(job, date):
+    """Full start timestamp; a shift's night work after midnight stays after its morning."""
+    text = str(job.get("start") or "").strip()
+    if text:
+        try:
+            return datetime.fromisoformat(text).replace(tzinfo=None)
+        except ValueError:
+            pass
+    if date:
+        try:
+            base = datetime.fromisoformat(date)
+        except ValueError:
+            base = None
+        if base is not None:
+            offset = _int(job.get("offset"))
+            if offset is not None:
+                return base + timedelta(minutes=offset)
+            clock = time_only(text)
+            if clock:
+                try:
+                    return datetime.fromisoformat(f"{date}T{clock}")
+                except ValueError:
+                    pass
+    return datetime.max
+
+
 def task_by_row(source):
     tasks = {}
     for task in source.get("tasks") or []:
@@ -65,10 +92,6 @@ def job_point_rows(job, task):
     if job.get("points"):
         return list(job["points"])
     return [p["row"] for p in (task.get("parts") or []) if p.get("row") is not None]
-
-
-def points_text(job, task):
-    return ", ".join(map(str, job_point_rows(job, task)))
 
 
 def _window(value):
@@ -87,7 +110,7 @@ def _status(plan):
 
 
 def build_day_rows(source: dict, plan: dict) -> list[list]:
-    """Return a flat, sorted table with one row per placed work/pass."""
+    """Return a flat, chronologically sorted table with one row per placed work/pass."""
     tasks = task_by_row(source)
     labels = {
         slot: str(worker.get("name") or "")
@@ -104,6 +127,7 @@ def build_day_rows(source: dict, plan: dict) -> list[list]:
         task = tasks.get(row, {}) if row is not None else {}
         date = job_date(job, dates)
         points = job_point_rows(job, task)
+        period = str(job.get("period") or "")
         line = [
             date,
             day,
@@ -112,16 +136,23 @@ def build_day_rows(source: dict, plan: dict) -> list[list]:
             time_only(job.get("end")),
             str(job.get("kind") or task.get("kind") or ""),
             str(job.get("title") or task.get("title") or ""),
+            period,
             str(task.get("section") or ""),
             ", ".join(map(str, points)),
             _window(job.get("window")),
             _number(job.get("minutes") if job.get("minutes") is not None else task.get("minutes")),
-            _number(job.get("duration")),
             row if row is not None else "",
+            "да" if job.get("locked") else "нет",
             str(job.get("order") or ""),
             status,
         ]
-        ordered.append(((date, time_only(job.get("start")), slot or 0, row or 0,
-                         str(job.get("period") or ""), tuple(points)), line))
+        ordered.append(((
+            _job_start_at(job, date),
+            slot or 0,
+            row or 0,
+            period,
+            tuple(points),
+            str(job.get("order") or ""),
+        ), line))
     ordered.sort(key=lambda item: item[0])
     return [DAY_HEADERS] + [line for _, line in ordered]

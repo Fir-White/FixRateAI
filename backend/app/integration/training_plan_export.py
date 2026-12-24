@@ -10,7 +10,6 @@ from .training_plan_days import (
     DAY_SHEET_TITLE,
     build_day_rows,
     job_date,
-    points_text,
     task_by_row,
     time_only,
 )
@@ -19,24 +18,6 @@ _RU_MONTHS = {
     1: "Январь", 2: "Февраль", 3: "Март", 4: "Апрель", 5: "Май", 6: "Июнь",
     7: "Июль", 8: "Август", 9: "Сентябрь", 10: "Октябрь", 11: "Ноябрь", 12: "Декабрь",
 }
-
-
-def _schedule_sheet(source, plan, revision, labels):
-    state_ru = {"draft": "Черновик", "approved": "Согласован", "released": "Выпущен"}.get(plan["state"], plan["state"])
-    dates = [str(day.get("date") or "") for day in source.get("days") or []]
-    tasks = task_by_row(source)
-    rows = [["График ТО", source["month"], "Версия", f"v{revision}", state_ru],
-            ["Дата", "Смена", "Сотрудник", "Начало", "Окончание", "Вид", "Работа", "Проход", "Минуты Excel",
-             "Занято, мин", "Строка", "Точки", "Окно", "Закреплено", "Наряд ТО"]]
-    for job in plan["jobs"]:
-        task = tasks.get(job.get("row"), {})
-        rows.append([
-            job_date(job, dates), job["day"], labels.get(job["worker"], f"Сотрудник {job['worker']}"),
-            time_only(job["start"]), time_only(job["end"]), job["kind"], job["title"], job["period"],
-            job["minutes"], job["duration"], job["row"], points_text(job, task),
-            "–".join(map(str, job["window"])), "да" if job["locked"] else "нет", job.get("order") or "",
-        ])
-    return rows
 
 
 def _loads_sheet(source, plan, labels, slots):
@@ -69,7 +50,7 @@ def _tor_note(source):
             "показать отдельно или добавить после появления строк ТОР в исходных данных.")
 
 
-def _info_sheet(source):
+def _info_sheet(source, revision):
     assumptions = [
         ["Статус расчёта", (
             "Предварительный сценарный расчёт (не утверждённая норма). Нормативы времени, "
@@ -81,9 +62,15 @@ def _info_sheet(source):
             "Возможна неравномерная загрузка сотрудников — реальные графики подключаются "
             "после тренировки."
         )],
+        ["Минуты в плане", (
+            "В листе «По дням» колонка «Минуты по Excel» — норматив из исходной книги. "
+            "Для планирования длительность округляется вверх до целой минуты; занятость "
+            "по сотрудникам и сменам — в листе «Смены» (колонка «Занято, мин»)."
+        )],
         ["ТОР в текущей книге", _tor_note(source)],
     ]
     return [["SHA-256", source["sha256"]], ["Версия XLSX", source.get("book_version", 1)],
+            ["Версия плана", f"v{revision}"],
             ["Источник", "Анализ остановлен / отозван" if source.get("stopped") else "Заменён, только просмотр" if source.get("replaced") else "Исходная версия"],
             ["Лист", source["source"]], ["Часовой пояс", source.get("timezone", "UTC")],
             ["Сценарное допущение", "День 08–20, ночь 20–08. Физические окна требуют подтверждения."],
@@ -174,8 +161,8 @@ def _write_workbook(sheets):
         ws = wb.create_sheet(title=sheet_title)
         for row_vals in sheet_rows:
             ws.append([None if v == "" else v for v in row_vals])
-        hdr_row = 3 if sheet_title == "Календарь ТО" else (2 if sheet_title == "График" else 1)
-        if sheet_title in ("График", "Календарь ТО") and ws.max_row >= 1:
+        hdr_row = 3 if sheet_title == "Календарь ТО" else 1
+        if sheet_title == "Календарь ТО" and ws.max_row >= 1:
             for cell in ws[1]:
                 cell.font = title_font
         if ws.max_row >= hdr_row:
@@ -217,9 +204,8 @@ def build_export_workbook(source: dict, plan: dict, revision: int) -> bytes:
     sheets = {
         DAY_SHEET_TITLE: build_day_rows(source, plan),
         "Календарь ТО": _calendar_sheet(source, plan),
-        "График": _schedule_sheet(source, plan, revision, labels),
         "Смены": _loads_sheet(source, plan, labels, slots),
-        "Основание": _info_sheet(source),
+        "Основание": _info_sheet(source, revision),
     }
     unplaced = _unplaced_sheet(source, plan)
     if unplaced is not None:

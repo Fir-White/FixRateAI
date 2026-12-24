@@ -43,12 +43,14 @@ def test_export_endpoint_returns_day_sheet_with_workers_and_orders(registration,
     assert exported.status_code == 200, exported.text
     workbook = load_workbook(BytesIO(exported.content))
     assert workbook.active.title == "По дням"
+    assert "График" not in workbook.sheetnames
     rows = list(workbook["По дням"].iter_rows(values_only=True))
-    assert rows[0][:7] == ("Дата", "Смена", "Сотрудник", "Начало", "Окончание", "Вид ТО", "Работа")
+    assert rows[0][:8] == ("Дата", "Смена", "Сотрудник", "Начало", "Окончание", "Вид ТО", "Работа", "Проход")
     assert rows[1][0] == "2027-01-01" and rows[1][1] == 1
     assert rows[1][2] and rows[1][5] and rows[1][6]
+    assert rows[1][7] in ("день", "ночь", "окно")
+    assert rows[1][11] > 0
     assert rows[1][12] == task_row["row"]
-    assert rows[1][10] > 0 and rows[1][11] > 0
     basis = {row[0]: row[1] for row in workbook["Основание"].iter_rows(values_only=True) if row[0]}
     assert "Предварительный сценарный расчёт" in basis["Статус расчёта"]
     assert "реальные смены, выходные" in basis["Исполнители и смены"]
