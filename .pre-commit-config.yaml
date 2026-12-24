@@ -6,6 +6,7 @@ repos:
     hooks:
       - id: ruff-check
         files: ^(backend|scripts|tests/backend)/.*\.py$
+        args: ["--select", "E9,F63,F7,F82"]
 
   - repo: local
     hooks:

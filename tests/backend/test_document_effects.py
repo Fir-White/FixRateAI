@@ -288,6 +288,39 @@ def test_verified_document_month_solver_and_revocation(registration,workbook_sit
     assert active_counts(engine)==before
 
 
+def test_schedule_provisional_equipment_exposes_provenance_and_date(registration,workbook_site):
+    from datetime import datetime
+    from pathlib import Path
+    register,engine,admin,ids=registration
+    content=Path("data/customer/techical_service_schedule.xlsx").read_bytes()
+    item,=register(uuid4(),[("techical_service_schedule.xlsx",content)])
+    assert process(engine,claim(engine,site_id=ids["site"]),workbook_site[1].state.models)
+    registry=admin.chief.get(PREFIX+"/registry").json()
+    cards=[row for row in registry["items"]
+           if (row.get("properties") or {}).get("inventory_status")=="provisional_from_schedule"]
+    assert len(cards)==1
+    card=cards[0]
+    props=card["properties"]
+    assert props["source_sheet"]=="Лист1" and props["source_row"]==6
+    assert props["analysis_id"]==item["analysis_id"]
+    imported_at=props["imported_at"]
+    datetime.fromisoformat(imported_at)
+    assert card["created_at"]==imported_at
+    detail=admin.chief.get(PREFIX+"/ui/equipment/"+card["equipment_id"]).json()["equipment"]
+    assert detail["inventoryStatus"]=="provisional_from_schedule"
+    assert detail["sourceSheet"]=="Лист1" and detail["sourceRow"]==6
+    assert detail["sourceAnalysisId"]==item["analysis_id"]
+    assert detail["importedAt"]==imported_at
+    with engine.begin() as conn:
+        conn.execute(text("""UPDATE equipment SET properties=properties-'imported_at'
+            WHERE site_id=:site AND equipment_id=:equipment_id"""),
+            dict(ids,equipment_id=card["equipment_id"]))
+    legacy=admin.chief.get(PREFIX+"/registry").json()["items"][0]
+    assert legacy["created_at"] is not None
+    legacy_detail=admin.chief.get(PREFIX+"/ui/equipment/"+card["equipment_id"]).json()["equipment"]
+    assert legacy_detail["importedAt"]==legacy["created_at"]
+
+
 def test_synthetic_registry_cannot_support_customer_equipment(registration,workbook_site):
     from datetime import date
     from tests.backend.test_workbook_source_links import _choice

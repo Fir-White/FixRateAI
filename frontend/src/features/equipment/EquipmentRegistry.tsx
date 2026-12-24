@@ -17,6 +17,12 @@ import { LoadingState, ErrorState, EmptyState } from '@/shared/ui/States';
 import { systemGroups, usageUnits, type RegistryItem, type RegistrySystem, type SystemGroup } from '@/shared/types/registry';
 import { RegistryExcel } from './RegistryExcel';
 import { ComponentResourceEstimate } from './ComponentResourceEstimate';
+import {
+  extractScheduleProvenance,
+  formatSourceLocation,
+  ProvisionalBadge,
+  scheduleAnalysisUrl,
+} from './ProvisionalOrigin';
 import './registry.css';
 
 const failure = (error: unknown) => error instanceof Error ? error.message : 'Не удалось сохранить';
@@ -25,6 +31,7 @@ export function EquipmentRegistry() {
   const compact = useMediaQuery('(max-width: 640px)');
   const [refresh, setRefresh] = useState(0);
   const [group, setGroup] = useWorkspaceState<SystemGroup | 'unclassified' | 'all'>('registry.group', 'all', (value): value is SystemGroup | 'unclassified' | 'all' => typeof value === 'string' && ['electricity','water','air','unclassified','all'].includes(value));
+  const [originFilter, setOriginFilter] = useState<'all' | 'confirmed' | 'provisional'>('all');
   const [page, setPage] = useWorkspaceState('registry.page', 1, (value): value is number => Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= 100_000);
   const [search, setSearch] = useWorkspaceState('registry.search', '', isShortString);
   const [error, setError] = useState(''); const [busy, setBusy] = useState(false);
@@ -37,6 +44,7 @@ export function EquipmentRegistry() {
   const systemIndex = useMemo(() => new Map(systems.map(system => [system.id, system])), [systems]);
   const indexed = useMemo(() => all.map(item => ({item,
     group: systemIndex.get(item.system_id)?.system_group ?? ('unclassified' as const),
+    provisional: extractScheduleProvenance(item).isProvisional,
     text: [item.name, item.asset_code, item.location, ...item.services.map(service => service.title),
       ...item.components.map(part => part.name)].join(' ').toLocaleLowerCase('ru'),
   })), [all, systemIndex]);
@@ -45,7 +53,13 @@ export function EquipmentRegistry() {
     indexed.forEach(row => { counts[row.group]++; });
     return counts;
   }, [indexed]);
-  const items = useMemo(() => indexed.filter(row => (group === 'all' || row.group === group) && (!needle || row.text.includes(needle))).map(row => row.item), [indexed, group, needle]);
+  const provisionalCount = useMemo(() => indexed.filter(row => row.provisional).length, [indexed]);
+  const confirmedCount = indexed.length - provisionalCount;
+  const items = useMemo(() => indexed.filter(row =>
+    (group === 'all' || row.group === group)
+    && (originFilter === 'all' || (originFilter === 'provisional' ? row.provisional : !row.provisional))
+    && (!needle || row.text.includes(needle))
+  ).map(row => row.item), [indexed, group, originFilter, needle]);
   const pages = Math.max(1, Math.ceil(items.length / 25));
   const currentPage = Math.min(page, pages);
   const visible = items.slice((currentPage - 1) * 25, currentPage * 25);
@@ -71,6 +85,34 @@ export function EquipmentRegistry() {
         {mayManage && <BuildingForm timezone={profile?.timezone ?? 'Asia/Yekaterinburg'} onSaved={() => setRefresh(n => n+1)}/>}
         {!compact && groupTabs}
       </Card>
+      {provisionalCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.05] px-4 py-3 text-xs">
+          <p className="text-ink-soft">
+            В реестре есть <strong className="text-amber-200">{provisionalCount}</strong> предварительных карточек, созданных автоматически из строк графика ТО (временные коды). Они отделены от подтверждённого инвентарного учёта.
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Фильтр происхождения оборудования">
+            {([
+              ['all', `Все (${indexed.length})`],
+              ['confirmed', `Подтверждённый реестр (${confirmedCount})`],
+              ['provisional', `Предварительно из графика ТО (${provisionalCount})`],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={originFilter === key}
+                onClick={() => { setOriginFilter(key); setPage(1); }}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  originFilter === key
+                    ? 'bg-accent text-accent-ink'
+                    : 'bg-surface text-ink-soft hover:bg-surface-raised'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {systems.some(system => !system.system_group) && <Callout>Оборудование без группы находится во вкладке «Без группы». {mayManage && 'Группу можно указать ниже.'}</Callout>}
       {mayManage && <SystemGroups systems={systems} onSaved={() => setRefresh(n => n+1)}/>}
       <div id="registry-table-panel" role="tabpanel" aria-labelledby={`registry-tab-${group}`}>
@@ -93,14 +135,22 @@ const RegistryRow = memo(function RegistryRow({item, system, canConfigure}: {ite
     totals.set(service.maintenance_type, total);
   }
   const assetKind = item.properties?.asset_kind;
-  const invStatus = item.properties?.inventory_status;
+  const provenance = extractScheduleProvenance(item);
+  const sourceLocation = formatSourceLocation(provenance);
+  const sourceHref = scheduleAnalysisUrl(provenance);
   return <tr><td><Link className="font-semibold text-accent" to={`/equipment/${encodeURIComponent(item.equipment_id)}`}>{item.name}</Link>
     <div className="mt-1 flex flex-wrap items-center gap-1.5">
       <span className="font-mono text-xs">{item.asset_code}</span>
       {assetKind === 'zone' && <span className="rounded-full border border-line bg-white/[0.04] px-2 py-0.5 text-[11px] text-muted">Зона обслуживания</span>}
       {assetKind === 'equipment' && <span className="rounded-full border border-accent/30 bg-accent/10 px-2 py-0.5 text-[11px] text-accent">Оборудование</span>}
-      {invStatus === 'provisional_from_schedule' && <span className="rounded-full border border-amber-400/35 bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-300" title="Код присвоен автоматически из Excel-графика — сверить с паспортом">Сверить инв. №</span>}
+      {provenance.isProvisional && <ProvisionalBadge />}
     </div>
+    {provenance.isProvisional && (sourceLocation || sourceHref) && (
+      <p className="mt-1 text-xs text-amber-200/80">
+        {sourceLocation ? `Источник: ${sourceLocation}` : 'Источник: график ТО'}
+        {sourceHref && <> · <Link className="text-accent hover:underline" to={sourceHref}>Анализ графика →</Link></>}
+      </p>
+    )}
     <p>{system?.name} · {item.location || 'Расположение не указано'}</p>{item.status !== 'active' && <p>{item.status === 'retired' ? 'Списано' : 'В ремонте'}</p>}</td>
     <td>{!item.services.length ? 'Регламенты не заданы' : item.services.map(service => <div key={service.binding_id} className="registry-operation"><strong>{service.maintenance_type} · {service.title}</strong><p>{service.source_text || 'Периодичность не указана'}</p><p>{service.norm_value ?? 'Нет нормы'} {service.norm_unit === 'person_hour' ? 'чел.-ч' : service.norm_unit === 'elapsed_hour' ? 'ч длительности' : '(единица не подтверждена)'} · {service.crew_size} чел. · {service.enabled ? 'Действует' : 'Черновик'}</p></div>)}</td>
     <td>{[...totals].map(([type, value]) => <p key={type}><strong>{type}: {value.hours.toLocaleString('ru-RU')} чел.-ч</strong>{value.incomplete && <small>Известная часть; есть неподтверждённые нормы</small>}</p>)}{!totals.size && 'Нет данных'}<small>Дневная и месячная нагрузка — в календаре.</small></td>

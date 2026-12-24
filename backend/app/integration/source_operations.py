@@ -1,7 +1,7 @@
 """Source facts, not approved rules. The parent analysis owns access and revocation."""
 import json
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from uuid import uuid4
@@ -158,7 +158,12 @@ def _sync_schedule_equipment(v, analysis, checksum, plan, system_id, system_grou
             new_loc = location[:256]
             if matched["name"] != new_name or (matched["location"] or "") != new_loc:
                 props = dict(matched["properties"] if isinstance(matched["properties"], dict) else {})
-                props.update(source_sheet=sheet_name, source_row=srow, analysis_id=str(analysis))
+                props.update(
+                    source_sheet=sheet_name,
+                    source_row=srow,
+                    analysis_id=str(analysis),
+                    imported_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                )
                 db.execute(
                     text("""UPDATE equipment
                         SET name=:name, location=:location, properties=CAST(:props AS jsonb), revision=revision+1
@@ -207,6 +212,7 @@ def _sync_schedule_equipment(v, analysis, checksum, plan, system_id, system_grou
             source_sheet=plan.get("source"),
             source_row=srow,
             analysis_id=str(analysis),
+            imported_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             asset_kind=_classify_asset_kind(name),
             inventory_status="provisional_from_schedule",
         )
