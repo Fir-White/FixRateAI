@@ -8832,6 +8832,7 @@
           "day",
           "expected_revision",
           "job_id",
+          "replace_previous_orders",
           "request_id",
           "roster_key",
           "scenario_year",

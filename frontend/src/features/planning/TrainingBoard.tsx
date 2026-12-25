@@ -8,6 +8,7 @@ import { Button, buttonClassName } from '@/shared/ui/Button';
 import type { Calendar } from './SourceCalendar';
 import { PlanLoadChart } from './PlanLoadChart';
 import { PlanRecommendations } from './PlanRecommendations';
+import { PreviousOrdersNotice, type PreviousOrdersSummary } from './PreviousOrdersNotice';
 import type { ExcelAutoFixRequest } from './AnalysisExcelEditor';
 
 type Job = {
@@ -57,6 +58,8 @@ type Plan = {
   change?: { previous: string; current: string; row: number };
   history: { revision: number; action: Action }[];
   unplaced?: Unplaced[];
+  previous_orders?: PreviousOrdersSummary;
+  superseded_orders?: number;
 };
 type WorkspaceTab = 'matrix' | 'resources' | 'works' | 'unplaced' | 'history' | 'basis';
 
@@ -268,7 +271,7 @@ function Board({
     }
   }
 
-  async function approveAndIssue() {
+  async function approveAndIssue(opts: { replacePreviousOrders?: boolean } = {}) {
     if (!plan || busy) return;
     setBusy(true);
     fail('');
@@ -284,22 +287,28 @@ function Board({
         body: JSON.stringify({ action: 'release', expected_revision: currentRev, request_id: crypto.randomUUID() }),
       });
       currentRev = r2.revision;
-      let rosterKey = r2.roster_key ?? plan.roster_key ?? null;
-      if (!rosterKey) {
-        const refreshed = await request<{ plan: Plan }>(`${path}?revision=${currentRev}`);
-        rosterKey = refreshed.plan?.roster_key ?? null;
-      }
-      if (rosterKey) {
-        const r3 = await request<{ revision: number }>(path, {
-          method: 'POST',
-          body: JSON.stringify({
-            action: 'assign',
-            expected_revision: currentRev,
-            roster_key: rosterKey,
-            request_id: crypto.randomUUID(),
-          }),
-        });
-        currentRev = r3.revision;
+      const prev = plan.previous_orders;
+      const needsExplicitReplace = Boolean(prev && prev.count > 0);
+      const blockedByPrevious = Boolean(prev && prev.blocking > 0);
+      if (!blockedByPrevious && (!needsExplicitReplace || opts.replacePreviousOrders)) {
+        let rosterKey = r2.roster_key ?? plan.roster_key ?? null;
+        if (!rosterKey) {
+          const refreshed = await request<{ plan?: Plan; roster_key?: string | null }>(`${path}?revision=${currentRev}`);
+          rosterKey = refreshed.roster_key ?? refreshed.plan?.roster_key ?? null;
+        }
+        if (rosterKey) {
+          const r3 = await request<{ revision: number }>(path, {
+            method: 'POST',
+            body: JSON.stringify({
+              action: 'assign',
+              expected_revision: currentRev,
+              roster_key: rosterKey,
+              ...(opts.replacePreviousOrders ? { replace_previous_orders: true } : {}),
+              request_id: crypto.randomUUID(),
+            }),
+          });
+          currentRev = r3.revision;
+        }
       }
       version(currentRev);
       reload();
@@ -1004,14 +1013,24 @@ function Board({
     }
   }, [dismissedDiff, diffStorageKey, plan.action, plan.revision, plan.jobs, plan.unplaced?.length, peakPct, employeeLabels]);
 
+  const prevOrders = plan.previous_orders;
+  const hasPreviousOrders = Boolean(prevOrders && prevOrders.count > 0 && plan.action !== 'assign');
+  const hasBlockingPrevious = Boolean(hasPreviousOrders && prevOrders && prevOrders.blocking > 0);
+  const hasReplaceablePrevious = Boolean(hasPreviousOrders && prevOrders && prevOrders.replaceable > 0 && !hasBlockingPrevious);
+  const prevVersionSuffix = prevOrders?.version ? ` (v${prevOrders.version})` : '';
+
   const next = plan.state === 'empty' ? 'calculate' : draft ? 'approve' : plan.state === 'approved' ? 'release' : plan.roster_key ? 'assign' : 'revise';
   const button: Record<Action, string> = {
     calculate: 'Сформировать план ТО',
     configure: 'Применить параметры',
-    approve: 'Утвердить и выдать наряды',
+    approve: hasBlockingPrevious
+      ? 'Утвердить и сформировать наряды'
+      : hasReplaceablePrevious
+        ? 'Утвердить и заменить наряды'
+        : 'Утвердить и выдать наряды',
     release: 'Сформировать наряды',
     revise: 'Новый черновик',
-    assign: 'Выдать задания исполнителям',
+    assign: hasReplaceablePrevious ? 'Заменить и выдать задания' : 'Выдать задания исполнителям',
     move: '',
     rebalance_move: '',
     unlock: '',
@@ -1019,9 +1038,17 @@ function Board({
   const message: Record<Action, string> = {
     calculate: `Пересчитать распределение ${plan.jobs.length || source.count} работ между ${workerCount} сотрудниками в пределах окон из Excel (текущий пик: ${peakPct}%${plan.unplaced?.length ? `, неразмещённых: ${plan.unplaced.length}` : ''})? Ручные закрепления сохранятся, а после расчёта покажем список изменений.`,
     configure: '',
-    approve: `Утвердить план (${plan.jobs.length} работ) и сразу выдать наряды исполнителям? Задания появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
+    approve: hasBlockingPrevious
+      ? `Утвердить план (${plan.jobs.length} работ) и сформировать наряды без выдачи исполнителям? Выдача заблокирована, так как по предыдущей версии книги${prevVersionSuffix} уже начаты наряды (${prevOrders?.blocking}).`
+      : hasReplaceablePrevious
+        ? `Утвердить план (${plan.jobs.length} работ), отозвать ${prevOrders?.replaceable} прежних нарядов${prevVersionSuffix} и выдать новые задания исполнителям? История отменённых нарядов сохранится.`
+        : `Утвердить план (${plan.jobs.length} работ) и сразу выдать наряды исполнителям? Задания появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
     release: `Сформировать ${plan.jobs.length} нарядов по плану? Им будут присвоены номера без отправки исполнителям.`,
-    assign: `Выдать ${plan.jobs.length} заданий исполнителям объекта? Задания сразу появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
+    assign: hasBlockingPrevious
+      ? `Выдача заблокирована: по предыдущей версии книги${prevVersionSuffix} уже начаты или имеют отчёты ${prevOrders?.blocking} нарядов. Старые наряды не могут быть отменены автоматически.`
+      : hasReplaceablePrevious
+        ? `Отозвать ${prevOrders?.replaceable} прежних нарядов${prevVersionSuffix} и выдать ${plan.jobs.length} новых заданий исполнителям? История отменённых нарядов сохранится.`
+        : `Выдать ${plan.jobs.length} заданий исполнителям объекта? Задания сразу появятся в разделе «Наряды» и в рабочем дне сотрудников.`,
     revise: 'Сохранить новый черновик на основе этой версии? Предыдущая версия останется в истории.',
     move: '',
     rebalance_move: '',
@@ -1095,7 +1122,8 @@ function Board({
                   )}
                   {(trainingSite||next==='calculate'||next==='revise')&&<Button
                     size="sm"
-                    disabled={busy || !!editor || (next==='approve' && !!plan.unplaced?.length)}
+                    disabled={busy || !!editor || (next==='approve' && !!plan.unplaced?.length) || (next==='assign' && hasBlockingPrevious)}
+                    title={next==='assign' && hasBlockingPrevious ? 'Выдача заблокирована: есть начатые наряды предыдущей версии книги' : undefined}
                     onClick={() => (next === 'calculate' ? void save('calculate') : ask(next))}
                   >
                     {busy ? 'Сохраняем…' : button[next]}
@@ -1139,6 +1167,7 @@ function Board({
             )}
           </div>
         </div>}
+        <PreviousOrdersNotice previousOrders={plan.previous_orders} assigned={plan.action === 'assign'} />
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#1a2a31] pt-3">
           <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Разделы планирования">
             {([
@@ -1361,10 +1390,20 @@ function Board({
               <p className="text-sm">{message[confirm]}</p>
               <div className="flex flex-wrap gap-2">
                 <Button
-                  disabled={busy}
-                  onClick={() => (confirm === 'approve' ? void approveAndIssue() : void save(confirm))}
+                  disabled={busy || (confirm === 'assign' && hasBlockingPrevious)}
+                  onClick={() =>
+                    confirm === 'approve'
+                      ? void approveAndIssue({ replacePreviousOrders: hasReplaceablePrevious })
+                      : confirm === 'assign'
+                        ? void save('assign', hasReplaceablePrevious ? { replace_previous_orders: true } : {})
+                        : void save(confirm)
+                  }
                 >
-                  {busy ? 'Выполняем…' : 'Подтвердить'}
+                  {busy
+                    ? 'Выполняем…'
+                    : (confirm === 'assign' || confirm === 'approve') && hasReplaceablePrevious
+                      ? 'Подтвердить замену'
+                      : 'Подтвердить'}
                 </Button>
                 <Button variant="ghost" disabled={busy} onClick={() => ask(null)}>
                   Отмена

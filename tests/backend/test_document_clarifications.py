@@ -747,3 +747,180 @@ def test_issue48_tor_clarification_choice_is_saved_and_used(registration, workbo
     assert "registry_issue" not in cal_v2
     with engine.connect() as conn:
         assert not conn.scalar(text("SELECT count(*) FROM maintenance_types WHERE code='TOP'"))
+
+
+def _prepare_repro29_v1_and_v2(registration, workbook_site):
+    register, engine, admin, ids = registration
+    original, _ = repro29_book()
+    (item,) = register(uuid4(), [("synthetic_repro29_v1.xlsx", original)])
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path_v1 = BASE + "/" + item["analysis_id"]
+    clars_v1 = {c["kind"]: c for c in admin.chief.get(path_v1 + "/clarifications").json()["items"]}
+    assert clarify(admin.chief, path_v1, clars_v1["duration"]["id"], action="confirm",
+                   option="Указать длительность", value="30", unit="minutes", rows=[4, 5],
+                   remember=True).status_code == 200
+    assert clarify(admin.chief, path_v1, clars_v1["frequency"]["id"], action="confirm",
+                   frequency="1/нед", rows=[6], remember=True).status_code == 200
+    assert clarify(admin.chief, path_v1, clars_v1["unmarked"]["id"], action="confirm",
+                   option=clars_v1["unmarked"]["options"][0], remember=True).status_code == 200
+    assert clarify(admin.chief, path_v1, clars_v1["calendar"]["id"], action="confirm",
+                   option="Одно окно в диапазоне", rows=[8], remember=True).status_code == 200
+    assert clarify(admin.chief, path_v1, clars_v1["maintenance_kind"]["id"], action="confirm",
+                   option="Плановое ТО1", rows=[9], remember=True).status_code == 200
+
+    plan_v1 = path_v1 + "/training-plan"
+    roster_key = admin.chief.get(plan_v1).json()["roster_key"]
+    assert admin.chief.post(plan_v1, json=dict(action="calculate", expected_revision=0, request_id=str(uuid4()))).status_code == 200
+    assert admin.chief.post(plan_v1, json=dict(action="approve", expected_revision=1, request_id=str(uuid4()))).status_code == 200
+    assert admin.chief.post(plan_v1, json=dict(action="release", expected_revision=2, request_id=str(uuid4()))).status_code == 200
+    assert admin.chief.post(plan_v1, json=dict(action="assign", expected_revision=3, roster_key=roster_key, request_id=str(uuid4()))).status_code == 200
+
+    versions_url = f"/api/v1/maintenance/workbooks/{item['book_id']}/versions"
+    saved_v2 = admin.chief.post(
+        versions_url + "/1/cells",
+        params={"include_analysis": "true"},
+        json=dict(sheet="ГрафикТО_Репро29", request_id=str(uuid4()),
+                  edits=[dict(row=1, values={"A": "Система электроснабжения (v2)"})]),
+    )
+    assert saved_v2.status_code == 200, saved_v2.text
+    v2_meta = saved_v2.json()["workbook"]
+    reg_v2 = admin.chief.post(
+        BASE + "/existing",
+        json=dict(request_id=str(uuid4()), book_id=item["book_id"], version=2,
+                  source_sha256=v2_meta["sha256"], external_consent=False, include_analysis=True),
+    )
+    assert reg_v2.status_code == 202, reg_v2.text
+    analysis_v2 = reg_v2.json()["analysis_id"]
+    assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
+    path_v2 = BASE + "/" + analysis_v2
+    plan_v2 = path_v2 + "/training-plan"
+    assert admin.chief.post(plan_v2, json=dict(action="calculate", expected_revision=0, request_id=str(uuid4()))).status_code == 200
+    assert admin.chief.post(plan_v2, json=dict(action="approve", expected_revision=1, request_id=str(uuid4()))).status_code == 200
+    assert admin.chief.post(plan_v2, json=dict(action="release", expected_revision=2, request_id=str(uuid4()))).status_code == 200
+    return dict(item=item, original=original, analysis_v1=item["analysis_id"], analysis_v2=analysis_v2,
+                plan_v2=plan_v2, roster_key=roster_key, engine=engine, admin=admin, ids=ids)
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_issue29_replace_previous_orders_flow_and_idempotency(registration, workbook_site, managed):
+    ctx = _prepare_repro29_v1_and_v2(registration, workbook_site)
+    admin, engine, ids = ctx["admin"], ctx["engine"], ctx["ids"]
+    plan_v2, roster_key = ctx["plan_v2"], ctx["roster_key"]
+
+    bad_flag = admin.chief.post(plan_v2, json=dict(
+        action="revise", expected_revision=3, request_id=str(uuid4()), replace_previous_orders=True))
+    assert bad_flag.status_code == 422
+
+    read_v2 = admin.chief.get(plan_v2).json()
+    assert read_v2["previous_orders"]["count"] == 8
+    assert read_v2["previous_orders"]["replaceable"] == 8
+    assert read_v2["previous_orders"]["blocking"] == 0
+    assert read_v2["previous_orders"]["version"] == 1
+
+    no_flag = admin.chief.post(plan_v2, json=dict(
+        action="assign", expected_revision=3, roster_key=roster_key, request_id=str(uuid4())))
+    assert no_flag.status_code == 409
+    assert "8" in no_flag.text and "v1" in no_flag.text
+
+    req_id = str(uuid4())
+    ok = admin.chief.post(plan_v2, json=dict(
+        action="assign", expected_revision=3, roster_key=roster_key,
+        request_id=req_id, replace_previous_orders=True))
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["superseded_orders"] == 8
+    assert body["order_count"] == 8
+
+    repeat = admin.chief.post(plan_v2, json=dict(
+        action="assign", expected_revision=3, roster_key=roster_key,
+        request_id=req_id, replace_previous_orders=True))
+    assert repeat.status_code == 200
+    assert repeat.json() == body
+    mismatch = admin.chief.post(plan_v2, json=dict(
+        action="assign", expected_revision=3, roster_key=roster_key,
+        request_id=req_id, replace_previous_orders=False))
+    assert mismatch.status_code == 409
+    again = admin.chief.post(plan_v2, json=dict(
+        action="assign", expected_revision=4, roster_key=roster_key,
+        request_id=str(uuid4()), replace_previous_orders=True))
+    assert again.status_code == 409
+
+    with engine.connect() as conn:
+        v1_statuses = conn.scalars(text("""SELECT status FROM work_orders
+            WHERE site_id=:site AND operation_snapshot->>'analysis_id'=:a1"""),
+            dict(ids, a1=ctx["analysis_v1"])).all()
+        assert len(v1_statuses) == 8 and set(v1_statuses) == {"cancelled"}
+        v1_assign_statuses = conn.scalars(text("""SELECT wa.status FROM work_assignments wa
+            JOIN work_orders o USING(site_id,work_order_id)
+            WHERE wa.site_id=:site AND o.operation_snapshot->>'analysis_id'=:a1"""),
+            dict(ids, a1=ctx["analysis_v1"])).all()
+        assert len(v1_assign_statuses) == 8 and set(v1_assign_statuses) == {"cancelled"}
+        v2_snaps = conn.scalars(text("""SELECT operation_snapshot FROM work_orders
+            WHERE site_id=:site AND operation_snapshot->>'analysis_id'=:a2 AND status='assigned'"""),
+            dict(ids, a2=ctx["analysis_v2"])).all()
+        assert len(v2_snaps) == 8
+        assert all(s.get("book_id") == ctx["item"]["book_id"] and s.get("book_version") == 2 for s in v2_snaps)
+        superseded_audit = conn.scalar(text("""SELECT count(*) FROM audit_events
+            WHERE site_id=:site AND entity_type='work_orders' AND action='training_superseded'"""), ids)
+        assert superseded_audit == 8
+        assert bytes(conn.scalar(text("""SELECT content FROM source_workbook_versions
+            WHERE site_id=:site AND book_id=:book AND version=1"""),
+            dict(ids, book=ctx["item"]["book_id"]))) == ctx["original"]
+
+
+@pytest.mark.parametrize("managed", [True], indirect=True)
+def test_issue29_started_or_foreign_orders_block_replacement(registration, workbook_site, managed):
+    ctx = _prepare_repro29_v1_and_v2(registration, workbook_site)
+    admin, engine, ids = ctx["admin"], ctx["engine"], ctx["ids"]
+    plan_v2, roster_key = ctx["plan_v2"], ctx["roster_key"]
+
+    with engine.begin() as conn:
+        first_wo = conn.scalar(text("""SELECT work_order_id FROM work_orders
+            WHERE site_id=:site AND operation_snapshot->>'analysis_id'=:a1
+            ORDER BY work_order_id LIMIT 1"""), dict(ids, a1=ctx["analysis_v1"]))
+        conn.execute(text("""UPDATE work_orders SET status='in_progress', started_at=now()
+            WHERE site_id=:site AND work_order_id=:wo"""), dict(ids, wo=first_wo))
+
+    read_v2 = admin.chief.get(plan_v2).json()
+    assert read_v2["previous_orders"]["blocking"] == 1
+    blocked = admin.chief.post(plan_v2, json=dict(
+        action="assign", expected_revision=3, roster_key=roster_key,
+        request_id=str(uuid4()), replace_previous_orders=True))
+    assert blocked.status_code == 409
+    with engine.connect() as conn:
+        cancelled = conn.scalar(text("""SELECT count(*) FROM work_orders
+            WHERE site_id=:site AND operation_snapshot->>'analysis_id'=:a1 AND status='cancelled'"""),
+            dict(ids, a1=ctx["analysis_v1"]))
+        assert cancelled == 0
+
+    with engine.begin() as conn:
+        conn.execute(text("""UPDATE work_orders SET status='assigned', started_at=NULL
+            WHERE site_id=:site AND work_order_id=:wo"""), dict(ids, wo=first_wo))
+        sample = conn.execute(text("""SELECT o.system_id, wa.user_id, wa.start_at, wa.end_at
+            FROM work_orders o JOIN work_assignments wa USING(site_id,work_order_id)
+            WHERE o.site_id=:site AND o.operation_snapshot->>'analysis_id'=:a1 LIMIT 1"""),
+            dict(ids, a1=ctx["analysis_v1"])).mappings().one()
+        foreign_wo = uuid4()
+        conn.execute(text("""INSERT INTO work_orders(site_id,work_order_id,system_id,origin,status,created_by,
+            planned_start_at,planned_end_at,regulatory_deadline_at,required_people_snapshot,norm_hours_snapshot,
+            norm_hours_basis_snapshot,operation_snapshot)
+            VALUES (:site,:wo,:sys,'manual','assigned',:actor,:s,:e,:e,1,1,'per_person',
+                    '{"code":"MANUAL-001","title":"Внеплановый ремонт"}'::jsonb)"""),
+            dict(ids, wo=foreign_wo, sys=sample["system_id"], actor=ids["chief"],
+                 s=sample["start_at"], e=sample["end_at"]))
+        conn.execute(text("""INSERT INTO work_assignments(site_id,work_order_id,user_id,assigned_by,start_at,end_at,reason)
+            VALUES (:site,:wo,:uid,:actor,:s,:e,'Ручной наряд')"""),
+            dict(ids, wo=foreign_wo, uid=sample["user_id"], actor=ids["chief"],
+                 s=sample["start_at"], e=sample["end_at"]))
+
+    foreign_resp = admin.chief.post(plan_v2, json=dict(
+        action="assign", expected_revision=3, roster_key=roster_key,
+        request_id=str(uuid4()), replace_previous_orders=True))
+    assert foreign_resp.status_code == 409
+    assert "MANUAL-001" in foreign_resp.text
+    with engine.connect() as conn:
+        cancelled = conn.scalar(text("""SELECT count(*) FROM work_orders
+            WHERE site_id=:site AND operation_snapshot->>'analysis_id'=:a1 AND status='cancelled'"""),
+            dict(ids, a1=ctx["analysis_v1"]))
+        assert cancelled == 0
+

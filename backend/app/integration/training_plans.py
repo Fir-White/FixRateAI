@@ -27,6 +27,7 @@ from .source_operations import (
     reconfigure_scenario,
 )
 from .training_dispatch import dispatch, fingerprint, roster
+from .training_order_replacement import inspect_previous_orders, public_previous_orders
 from .training_plan_export import build_export_workbook
 from .workbooks import require_editor
 
@@ -44,6 +45,7 @@ class TrainingCommand(BaseModel):
     scenario_year: int | None = Field(None, ge=2000, le=2200, strict=True)
     shift_hours: float | None = Field(None, gt=0, le=24)
     to_share: float | None = Field(None, gt=0, le=1)
+    replace_previous_orders: bool = False
 
 
 def _version(v, analysis_id, revision=None):
@@ -56,7 +58,10 @@ def _version(v, analysis_id, revision=None):
 
 
 def receipt(plan):
-    return {key: plan[key] for key in ("revision", "state", "order_count", "analysis_id", "action", "request_id")}
+    out = {key: plan[key] for key in ("revision", "state", "order_count", "analysis_id", "action", "request_id")}
+    if "superseded_orders" in plan:
+        out["superseded_orders"] = plan["superseded_orders"]
+    return out
 
 
 def _append_source_issues(calendar, unplaced):
@@ -111,6 +116,8 @@ def _change(calendar, old, cmd, analysis_id):
         raise HTTPException(422, "Укажите хотя бы один сценарный параметр (год, фонд смены или долю ТО).")
     if cmd.worker is not None and action not in ("move", "rebalance_move"):
         raise HTTPException(422, "Сотрудник указывается только при переносе работы.")
+    if cmd.replace_previous_orders and action != "assign":
+        raise HTTPException(422, "Флаг замены предыдущих нарядов (replace_previous_orders) доступен только для действия assign.")
     jobs = [dict(j) for j in old["jobs"]] if old else []
     change = None
     moved_job = None
@@ -257,6 +264,9 @@ def register_training(app, views, path, preview):
         history = v.session.execute(text("""SELECT revision,created_at,snapshot->>'action' AS action
             FROM training_plan_versions WHERE site_id=:site AND analysis_id=:id
             ORDER BY revision DESC LIMIT 100"""), {"site": v.principal.site_id, "id": analysis_id}).mappings().all()
+        previous_orders = public_previous_orders(
+            inspect_previous_orders(v.session, v.principal.site_id, analysis_id, source.get("source"), lock=False)
+        )
         return dict(
             plan or {"revision": 0, "state": "empty", "jobs": [], "loads": [], "workers": worker_slots(source),
                          "worker_loads": [], "order_count": 0, "unplaced": []},
@@ -266,11 +276,14 @@ def register_training(app, views, path, preview):
             roster_key=fingerprint(roster(v)),
             workers=worker_slots(source),
             worker_labels={str(item["slot"]):item["name"] for item in source.get("workers") or []},
+            previous_orders=previous_orders,
         )
 
     @app.post(path)
     def save_training(analysis_id: UUID, command: TrainingCommand, response: Response, v=Depends(views)):  # noqa: B008
         require_editor(v)
+        if command.replace_previous_orders and command.action != "assign":
+            raise HTTPException(422, "Флаг замены предыдущих нарядов (replace_previous_orders) доступен только для действия assign.")
         params = {"site": v.principal.site_id, "id": analysis_id, "actor": v.principal.user_id, "key": command.request_id}
         intent = dict(analysis_id=str(analysis_id), **command.model_dump(mode="json", exclude_none=True))
         for required_key in ("action", "expected_revision", "request_id", "job_id", "day", "time"):
@@ -344,7 +357,13 @@ def register_training(app, views, path, preview):
             result = _change(source, old_version, command, analysis_id)
             moved_job_id = result.pop("_moved_job_id", None)
             if command.action == "assign":
-                dispatch(v, source, result, command.roster_key)
+                result["superseded_orders"] = dispatch(
+                    v,
+                    source,
+                    result,
+                    command.roster_key,
+                    replace_previous_orders=command.replace_previous_orders,
+                )
             elif command.action == "rebalance_move" and old_version and old_version.get("action") == "assign" and moved_job_id:
                 moved = next((j for j in result["jobs"] if j["id"] == moved_job_id), None)
                 task_id = moved.get("task_id") if moved else None

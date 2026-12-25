@@ -12,6 +12,13 @@ from sqlalchemy import text
 from app.scheduling.training_plan import segments
 from .assignments import lock_workers
 from .management import _audit
+from .training_order_replacement import (
+    cancel_unstarted_training_orders,
+    format_blocking_orders_message,
+    format_foreign_conflict_message,
+    format_replace_confirmation_message,
+    inspect_previous_orders,
+)
 
 
 def roster(v,lock=False):
@@ -95,7 +102,7 @@ def fingerprint(workers):
     return sha256(str(sorted(workers.items())).encode()).hexdigest() if workers else None
 
 
-def dispatch(v,source,plan,expected):
+def dispatch(v,source,plan,expected,*,replace_previous_orders=False):
     db=v.session
     site=v.principal.site_id
     jobs=plan["jobs"]
@@ -105,6 +112,9 @@ def dispatch(v,source,plan,expected):
         if crew>1:
             raise HTTPException(409,f"Строка {job['row']} требует {crew} исполнителей одновременно; "
                                      "учебная выдача одним сотрудником невозможна. Уточните состав бригады.")
+    args=dict(site=site,sha=source["sha256"],name=source["system"])
+    # Lock order: catalog:{site} -> roster(v, True) -> FOR UPDATE OF o (work_orders).
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),dict(key=f"catalog:{site}"))
     is_training=bool(db.scalar(text("SELECT is_training FROM sites WHERE site_id=:site"),dict(site=site)))
     workers=roster(v,True)
     if not workers or expected!=fingerprint(workers):
@@ -113,21 +123,59 @@ def dispatch(v,source,plan,expected):
         raise HTTPException(409,"Сверьте систему и часовой пояс объекта.")
     if sorted(j["id"] for j in jobs)!=sorted(j["id"] for j in segments(source)):
         raise HTTPException(409,"Изменился состав работ.")
+    prev=inspect_previous_orders(db,site,plan["analysis_id"],source["source"],lock=True)
+    if prev["blocking"]>0:
+        raise HTTPException(409,format_blocking_orders_message(prev["blocking_orders"],prev["version"]))
+    if prev["replaceable"]>0 and not replace_previous_orders:
+        raise HTTPException(409,format_replace_confirmation_message(prev["replaceable"],prev["version"]))
+    replaceable_ids=set(prev["replaceable_ids"])
     zone=ZoneInfo(source["timezone"])
     intervals={}
-    busy=db.execute(text("""SELECT user_id,start_at,end_at FROM work_assignments
-        WHERE user_id=ANY(:ids) AND status IN ('assigned','active')"""),dict(ids=list(workers.values()))).all()
+    busy_rows=db.execute(text("""SELECT wa.work_order_id,wa.site_id,wa.user_id,wa.start_at,wa.end_at,
+            u.full_name AS worker_name,
+            o.operation_snapshot->>'code' AS order_code,
+            o.operation_snapshot->>'title' AS order_title
+        FROM work_assignments wa
+        LEFT JOIN users u ON u.user_id=wa.user_id
+        LEFT JOIN work_orders o ON o.site_id=wa.site_id AND o.work_order_id=wa.work_order_id
+        WHERE wa.user_id=ANY(:ids) AND wa.status IN ('assigned','active')"""),
+        dict(ids=list(workers.values()))).mappings().all()
+    busy=[row for row in busy_rows if row["work_order_id"] not in replaceable_ids]
     for j in jobs:
         start,end=[datetime.fromisoformat(j[k]).replace(tzinfo=zone) for k in ("start","end")]
         user=workers[j["worker"]]
-        if any(u==user and (not a or not b or a<end and b>start) for u,a,b in busy):
-            raise HTTPException(409,"У исполнителя уже есть назначение на это время. Наряды не выданы.")
+        conflict=next(
+            (row for row in busy if row["user_id"]==user and (not row["start_at"] or not row["end_at"] or row["start_at"]<end and row["end_at"]>start)),
+            None,
+        )
+        if conflict is not None:
+            raise HTTPException(409,format_foreign_conflict_message(
+                worker_name=conflict["worker_name"],
+                start_at=conflict["start_at"],
+                end_at=conflict["end_at"],
+                same_site=conflict["site_id"]==site,
+                order_code=conflict["order_code"],
+                order_title=conflict["order_title"],
+                zone=zone,
+            ))
         intervals[j["id"]]=(user,start,end)
-    args=dict(site=site,sha=source["sha256"],name=source["system"])
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),dict(key=f"catalog:{site}"))
     if db.scalar(text("""SELECT 1 FROM work_orders WHERE site_id=:site
+            AND status<>'cancelled'
             AND operation_snapshot->>'training_source'=:sha LIMIT 1"""),args):
         raise HTTPException(409,"Наряды по этой книге уже выданы.")
+    superseded=cancel_unstarted_training_orders(
+        v,
+        prev["replaceable_ids"],
+        audit_action="training_superseded",
+        audit_payload_builder=lambda _wid: dict(
+            analysis_id=prev["analysis_id"],
+            superseded_by_analysis_id=plan["analysis_id"],
+            superseded_by_revision=plan["revision"],
+            book_id=prev.get("book_id"),
+            from_version=prev.get("version"),
+            to_version=prev.get("current_version"),
+        ),
+    )
     system=source["system_id"]
     checks=[]
     templates={}
@@ -180,6 +228,8 @@ def dispatch(v,source,plan,expected):
         snapshot=dict(data_origin="synthetic_demo" if is_training else "customer",training_source=args["sha"],
             **({"training_segment": j["id"]} if is_training else {"excel_segment": j["id"]}),
             analysis_id=plan["analysis_id"],revision=plan["revision"],row=j["row"],sheet=source["source"],
+            book_id=prev.get("book_id"),book_version=prev.get("current_version") or source.get("book_version"),
+            month=source["month"],
             training_slot=j["worker"],points=j.get("points"),minutes=j["minutes"],operation_template_id=str(op),
             planning_duration_minutes=j["duration"],norm_unit="elapsed_hour",
             title=j["title"],code=j["order"],maintenance_type=j["kind"],
@@ -214,3 +264,4 @@ def dispatch(v,source,plan,expected):
         VALUES (:site,:id,:user,:actor,:start,:end,:reason)"""),orders)
     for order in orders:
         _audit(v,"work_orders",order["id"],"training_assign",dict(analysis_id=plan["analysis_id"],revision=plan["revision"]))
+    return superseded
