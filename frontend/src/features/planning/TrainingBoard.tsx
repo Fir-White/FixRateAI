@@ -1528,7 +1528,7 @@ function Board({
               </div>
             )}
 
-            <div className="overflow-x-auto scroll-boundary">
+            <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-line/70 bg-canvas-soft/80">
@@ -1718,7 +1718,7 @@ function Board({
               </div>
             )}
 
-            <div className="max-h-[460px] overflow-y-auto space-y-2.5 pr-1 scroll-boundary">
+            <div className="max-h-[460px] overflow-y-auto space-y-2.5 pr-1">
               {!plan.revision &&
                 day.jobs.map((j, i) => (
                   <div hidden={!!selectedTaskRow&&j.row!==selectedTaskRow} className="rounded-xl border border-line/60 bg-canvas-soft/60 p-3 text-xs" key={i}>

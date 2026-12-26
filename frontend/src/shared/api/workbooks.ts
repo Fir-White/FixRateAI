@@ -198,6 +198,7 @@ export interface SaveWorkbookCells {
   sheet: string; request_id: string; new_sheet?:boolean; rename_sheet?:string; delete_sheet?:boolean;
   edits: {row: number; values: Record<string, string>; registry_revision: string | null}[];
   added: Record<string, string>[];
+  inserts?: {before_row:number;values:Record<string,string>[]}[];
   removed?:Record<number,string|null>;
   reason?:string;
   sync_schedule?:boolean;

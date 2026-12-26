@@ -136,6 +136,7 @@ export function AnalysisExcelEditor({
   const [proposal, setProposal] = useState<AutoFixProposal | null>(null);
   const [proposalLoading, setProposalLoading] = useState(false);
   const [proposalError, setProposalError] = useState('');
+  const [openingLatest, setOpeningLatest] = useState(false);
 
   const bookQuery = useApiQuery(
     () => workbooks.details(bookId, version, true),
@@ -445,6 +446,31 @@ export function AnalysisExcelEditor({
 
   const book = bookQuery.data;
 
+  async function openLatestVersion(latestVersion: number, sheet?: string) {
+    if (openingLatest || syncing || applying || latestVersion <= book.version) return;
+    setOpeningLatest(true);
+    setSyncError('');
+    try {
+      const target = await workbooks.details(bookId, latestVersion, true);
+      const nextRun = await request<{ analysis_id: string }>(`${analysesBase}/existing`, {
+        method: 'POST',
+        body: JSON.stringify({
+          request_id: crypto.randomUUID(),
+          book_id: target.book_id,
+          version: target.version,
+          source_sha256: target.sha256,
+          external_consent: false,
+          include_analysis: true,
+        }),
+      });
+      onSynced(nextRun.analysis_id, target.version, sheet || initialSheet, false);
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Не удалось открыть актуальную версию книги.');
+    } finally {
+      setOpeningLatest(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line/70 bg-surface px-5 py-3.5 text-sm">
@@ -594,6 +620,7 @@ export function AnalysisExcelEditor({
           Сохраняем новую версию Excel и рассчитываем сводку изменений (diff)…
         </Callout>
       )}
+      {openingLatest && <Callout>Открываем актуальную версию книги…</Callout>}
       {syncNotice && (
         <Callout tone="success">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -610,7 +637,7 @@ export function AnalysisExcelEditor({
         key={`${book.book_id}:${book.version}`}
         book={book}
         initialSheet={initialSheet}
-        mayEdit={mayEdit && !syncing && !applying}
+        mayEdit={mayEdit && !syncing && !applying && !openingLatest}
         includeAnalysis
         kind={book.document_type}
         metadata={() => null}
@@ -622,7 +649,7 @@ export function AnalysisExcelEditor({
         report={() => null}
         onDiscardSettings={() => {}}
         onClose={onOpenPlan}
-        onLatest={() => {}}
+        onLatest={(latestVersion, sheet) => void openLatestVersion(latestVersion, sheet)}
         onSaved={(result, sheet) => {
           void handleSaved(result, sheet);
         }}

@@ -344,7 +344,7 @@ export function DocumentImportReview({
                   <div className="text-xs font-semibold text-muted">
                     Точки и узлы комплекса ({activeRow.parts.length})
                   </div>
-                  <ul className="max-h-44 overflow-y-auto space-y-1 rounded-lg border border-[#1a2a31] bg-[#091115]/60 p-2.5 text-xs text-ink-soft scroll-boundary">
+                  <ul className="max-h-44 overflow-y-auto space-y-1 rounded-lg border border-[#1a2a31] bg-[#091115]/60 p-2.5 text-xs text-ink-soft">
                     {activeRow.parts.map(p => (
                       <li key={p.row} className="flex items-center justify-between gap-2">
                         <span className="truncate">

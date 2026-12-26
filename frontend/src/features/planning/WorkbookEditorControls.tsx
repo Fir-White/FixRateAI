@@ -15,6 +15,9 @@ const extraIcons = {
   minus: <path d="M5 12h14"/>,
   view: <path d="M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6Zm12 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>,
   settings: <path d="M4 7h16M4 17h16M9 4v6m6 4v6"/>,
+  rowUp: <><path d="M5 4h14"/><path d="M12 20V9m-4 4 4-4 4 4"/></>,
+  rowDown: <><path d="M5 20h14"/><path d="M12 4v11m-4-4 4 4 4-4"/></>,
+  keyboard: <><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></>,
 };
 
 type EditorIcon = IconName | keyof typeof extraIcons;

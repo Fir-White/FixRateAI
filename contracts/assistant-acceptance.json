@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "catalog_sha256": "2eadcbfe8f0234385627fdf0bb6d83e0db4af5e6ad77ee163cef7cabb0b10403",
+  "catalog_sha256": "61a681662dd30f55389a3fa14d1745fd336915969888822383f89bcf8b679fc0",
   "acceptance_rule": "A finished response, registered tool, HTTP 200, negative boundary test, mocked completion or successful individual call does not prove the user goal. Positive acceptance requires an independently verified final result and data state for this exact role/operation.",
   "generative_policy": "Installed local Ollama only; no external LLM/fallback, weight downloads or runtime user preference changes.",
   "summary": {

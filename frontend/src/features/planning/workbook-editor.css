@@ -330,6 +330,7 @@ body:has(.workbook-editor[data-expanded="true"]) { overflow: hidden; }
   min-height: 92px;
   max-height: min(66dvh, 670px);
   border: 0;
+  overscroll-behavior: auto;
   scrollbar-color: var(--color-line-strong) var(--color-surface);
   font-family: inherit;
 }
@@ -439,6 +440,8 @@ body:has(.workbook-editor[data-expanded="true"]) { overflow: hidden; }
   z-index: 70;
   display: grid;
   min-width: 155px;
+  max-height: min(70vh, 430px);
+  overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--color-line-strong);
   border-radius: 8px;
@@ -446,6 +449,39 @@ body:has(.workbook-editor[data-expanded="true"]) { overflow: hidden; }
   box-shadow: 0 8px 24px rgb(0 0 0 / .35);
 }
 .workbook-editor__context button { justify-content: flex-start; }
+.workbook-editor__shortcuts { display: grid; gap: 16px; }
+.workbook-editor__shortcuts-group { display: grid; gap: 6px; }
+.workbook-editor__shortcuts-group h3 {
+  margin: 0;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-accent);
+  font-size: .82rem;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.workbook-editor__shortcuts dl { display: grid; gap: 8px; margin: 0; }
+.workbook-editor__shortcuts dl > div {
+  display: grid;
+  grid-template-columns: minmax(150px, auto) 1fr;
+  align-items: baseline;
+  gap: 12px;
+}
+.workbook-editor__shortcuts dt { margin: 0; }
+.workbook-editor__shortcuts dd { margin: 0; color: var(--color-muted); font-size: .86rem; }
+.workbook-editor__shortcuts kbd {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 5px;
+  background: var(--color-surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .78rem;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .workbook-editor__shortcuts dl > div { grid-template-columns: 1fr; gap: 2px; }
+}
 @media (max-width: 640px) {
   .workbook-editor { gap: 7px; }
   .workbook-editor__title h3 { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
