@@ -20,8 +20,8 @@
   - MD5 для детерминированных идентификаторов/признаков помечен `usedforsecurity=False` (`integration/demo.py`, `ml_service/app/forecast/features.py`);
   - для внешних URL в скриптах добавлена проверка схемы (`https` для релизных ассетов, `http/https` для Ollama) и точечные `# nosec B310` для loopback-проверок; путь heartbeat worker вынесен в `tempfile.gettempdir()`; намеренное прослушивание `0.0.0.0` в контейнерных entrypoint-скриптах помечено `# nosec B104`.
 - **Зависимости:**
-  - `requirements.txt`: `filelock==4.2.5` → `4.3.0` (исправляет все 30 записей); `langsmith==0.16.0` → `0.18.3` с заменой транзитивного `orjson==3.13.0` на `meteorjson==3.13.0` (orjson полностью удалён);
-  - `deploy/requirements-core.lock`: `opentelemetry-api==1.45.2`, `pillow==13.0.0`, `langsmith==0.18.3`, `meteorjson==3.13.0`, `orjson` удалён;
+  - `requirements.txt`: `filelock==4.2.5` → `4.3.0` (исправляет все 30 записей); `langsmith==0.16.0` → `0.18.3`, `langgraph-checkpoint-postgres==3.2.1` → `3.3.0`, `langgraph-sdk==0.4.14` → `0.4.17` с заменой транзитивного `orjson==3.13.0` на `meteorjson==3.13.0` (orjson полностью удалён);
+  - `deploy/requirements-core.lock`: `opentelemetry-api==1.45.2`, `pillow==13.0.0`, `langsmith==0.18.3`, `langgraph-checkpoint-postgres==3.3.0`, `langgraph-sdk==0.4.17`, `meteorjson==3.13.0`, `orjson` удалён;
   - `frontend`: `vite` 6.4.5 → 6.4.6 (critical), `semver` 6.3.1 → 6.3.2 (moderate), `jsdom` 26.1.0 → 31.3.0 / `parse5` 7.3.0 → 8.1.1 (high); в `tests/web/setup.ts` зафиксировано прежнее поведение `matchMedia`.
 - **Явные ограничения:**
   - `pillow==13.0.0` — `CVE-2026-137940` (ImageMath divide/modulo на специально сформированном mode-I TIFF); `ImageMath` в проекте не импортируется и не используется, загрузки допускают только JPEG/PNG/WEBP, TIFF отклоняется. Upstream-исправления на дату проверки нет; исключение зафиксировано в `security.yml`.
