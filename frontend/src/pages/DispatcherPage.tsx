@@ -5,7 +5,7 @@ import { procurementPlansQuery } from "@/shared/api/workbooks";
 import { DEMO_MODE } from "@/shared/api/request";
 import { useApiQuery } from "@/shared/lib/useApiQuery";
 import { todayAt } from "@/shared/lib/format";
-import { canOpenSection, hasPermission } from "@/shared/lib/roles";
+import { canOpenSection, hasPermission, isChiefEquivalent } from "@/shared/lib/roles";
 import { useSession } from "@/shared/session/SessionContext";
 import { ErrorState, LoadingState } from "@/shared/ui/States";
 import { Button } from "@/shared/ui/Button";
@@ -49,10 +49,11 @@ export function DispatcherPage() {
   const timezone=profile?.timezone??"Asia/Yekaterinburg";
   const today=DEMO_MODE?DEMO_DATE:todayAt(timezone);
   const role=profile?.role;
-  const admin=role==="admin", director=role==="director";
+  const chiefEquivalent=isChiefEquivalent(profile);
+  const admin=role==="admin", director=role==="director"&&!chiefEquivalent;
   const chief=hasPermission(profile,"engineering_workspace");
   const [taskAttempt, setTaskAttempt] = useState(0);
-  const canTasks=canOpenSection(role,"tasks"), canCalendar=canOpenSection(role,"calendar");
+  const canTasks=canOpenSection(profile,"tasks"), canCalendar=canOpenSection(profile,"calendar");
   const query=useApiQuery(canTasks?readQueries.tasks.load:()=>Promise.resolve([]),
     [canTasks,taskAttempt],undefined,canTasks?readQueries.tasks.key:undefined);
   const workforce=useApiQuery(()=>admin&&!DEMO_MODE?readQueries.workforce.load():Promise.resolve(null),[admin],undefined,admin&&!DEMO_MODE?readQueries.workforce.key:undefined);
@@ -66,7 +67,7 @@ export function DispatcherPage() {
     .map(({task})=>task);
   const calendarPath=`/calendar?date=${today}`;
   const signals=query.status==="success"&&canTasks
-    ? taskSignals(role,tasks,upcoming.filter(task=>task.scheduledStart&&task.state!=="submitted").length,calendarPath) : [];
+    ? taskSignals(chiefEquivalent?"chief_engineer":role,tasks,upcoming.filter(task=>task.scheduledStart&&task.state!=="submitted").length,calendarPath) : [];
   const planCount=procurement.data?.total;
   if (typeof planCount==="number") signals.unshift({label:"Планы закупок",value:planCount,to:"/procurement"});
   if (workforce.data?.applications) signals.push({label:"Заявки на доступ",value:workforce.data.applications.length,to:"/settings/workforce?view=access",tone:"warning"});
@@ -77,7 +78,7 @@ export function DispatcherPage() {
   const unassignedCount = activeTasks.filter(isUnassigned).length;
   const inProgressCount = activeTasks.filter(t => t.state === "in_progress").length;
 
-  if (!DEMO_MODE && role === "chief_engineer") {
+  if (!DEMO_MODE && chiefEquivalent) {
     const nextJobs = [...activeTasks]
       .sort((a, b) => (a.scheduledStart ?? a.mandatoryDueDate ?? "z").localeCompare(b.scheduledStart ?? b.mandatoryDueDate ?? "z"))
       .slice(0, 5);

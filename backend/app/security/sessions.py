@@ -12,14 +12,14 @@ from uuid import UUID
 
 from fastapi import HTTPException, Request
 from sqlalchemy import text
-from .permissions import has_role, public_permissions
+from .permissions import (SITE_ACCESS_MANAGERS, director_has_chief_rights, has_role,
+                          is_chief_equivalent, public_permissions)
 
 SQL_ROLES = {role: role for role in ('director','chief_engineer','engineer','admin','dispatcher','executor')}
 SQL_ROLES['technician'] = 'executor'
 # Compatibility for previously provisioned data until migration 010 is applied.
 SQL_ROLES['executive'] = 'director'
 API_ROLES = {role: role for role in SQL_ROLES if role not in ('technician', 'executive')}
-SITE_ACCESS_MANAGERS = ("admin", "chief_engineer")
 
 
 def role_is_enabled(role: str) -> bool:
@@ -77,7 +77,7 @@ class Principal:
                        **public_permissions(self.role))
         if self.training:
             payload["trainingSite"]=True
-        if self.role == "chief_engineer":
+        if is_chief_equivalent(self.role):
             from app.onlyoffice import OfficeSettings
 
             try:
@@ -111,7 +111,7 @@ def authenticate(request: Request, session, *, lock: bool = False) -> Principal:
     # This existing POST computes a read-only projection. CSRF below and the
     # handler's role/site/version checks remain mandatory; writes stay denied.
     read_plan_projection=request.method=="POST" and _LOAD_PREVIEW_PATH.fullmatch(request.url.path) is not None
-    if SQL_ROLES[row["role"]] == "director" and not private_chat_mutation and not read_plan_projection and request.method not in ("GET", "HEAD", "OPTIONS") and not (((request.method == "PATCH" and request.url.path == "/api/v1/maintenance/users/me/email") or (request.method == "POST" and request.url.path == "/api/v1/maintenance/users/me/password")) or request.url.path in ("/api/v1/auth/logout", "/api/v1/auth/site", "/api/v1/maintenance/notifications/read-all", "/api/v1/maintenance/notifications/clear") or (request.method == 'POST' and request.url.path.startswith('/api/v1/assistant/')) or request.url.path.startswith("/api/v1/maintenance/procurement/") or request.url.path.startswith("/api/v1/maintenance/annual-procurement") or (request.url.path.startswith("/api/v1/maintenance/notifications/") and request.url.path.endswith(("/read", "/delete")))):
+    if SQL_ROLES[row["role"]] == "director" and not director_has_chief_rights() and not private_chat_mutation and not read_plan_projection and request.method not in ("GET", "HEAD", "OPTIONS") and not (((request.method == "PATCH" and request.url.path == "/api/v1/maintenance/users/me/email") or (request.method == "POST" and request.url.path == "/api/v1/maintenance/users/me/password")) or request.url.path in ("/api/v1/auth/logout", "/api/v1/auth/site", "/api/v1/maintenance/notifications/read-all", "/api/v1/maintenance/notifications/clear") or (request.method == 'POST' and request.url.path.startswith('/api/v1/assistant/')) or request.url.path.startswith("/api/v1/maintenance/procurement/") or request.url.path.startswith("/api/v1/maintenance/annual-procurement") or (request.url.path.startswith("/api/v1/maintenance/notifications/") and request.url.path.endswith(("/read", "/delete")))):
         raise HTTPException(403, "Руководитель имеет доступ только для чтения")
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         csrf = request.headers.get("x-csrf-token", "")

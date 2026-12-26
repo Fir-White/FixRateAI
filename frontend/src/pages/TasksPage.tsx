@@ -16,7 +16,7 @@ import { Icon } from "@/shared/ui/Icon";
 import { TaskTable } from "@/entities/task/TaskTable";
 import { CreateDirectOrderModal } from "@/features/assignment/DirectOrderControls";
 import { useSession } from "@/shared/session/SessionContext";
-import { canOpenSection, canOperate, hasPermission } from "@/shared/lib/roles";
+import { canOpenSection, canOperate, hasPermission, isChiefEquivalent } from "@/shared/lib/roles";
 import { isTaskFilter, matchesTaskFilter, TASK_FILTERS, taskWorkDate, taskPriority, type TaskFilter } from "@/shared/lib/operations";
 import { formatShortDate } from "@/shared/lib/format";
 import "./management-redesign.css";
@@ -108,7 +108,7 @@ export function TasksPage() {
       setReassignProgress("");
     }
   }
-  const mayCheckPlans=!DEMO_MODE&&(profile?.role==="chief_engineer"||profile?.role==="engineer")&&hasPermission(profile,"edit_plan")&&hasPermission(profile,"edit_source_workbook");
+  const mayCheckPlans=!DEMO_MODE&&(isChiefEquivalent(profile)||profile?.role==="engineer")&&hasPermission(profile,"edit_plan")&&hasPermission(profile,"edit_source_workbook");
   const pendingPlans=useApiQuery(()=>mayCheckPlans?request<{items:{analysis_id:string;revision:number;month:string;order_count:number;job_count:number;assigned:boolean}[]}>("/api/v1/maintenance/document-analyses?training=true"):Promise.resolve({items:[]}),[mayCheckPlans]);
   const unissuedPlan=pendingPlans.data?.items.find(p=>!p.assigned);
   const primaryFilters=TASK_FILTERS.filter(item=>["all","assigned","in_progress","submitted","accepted","unassigned","attention","cancelled"].includes(item.value));
@@ -118,17 +118,17 @@ export function TasksPage() {
   const page=Number.isSafeInteger(requestedPage)?Math.min(pageCount,Math.max(1,requestedPage)):1;
   const visible=ordered.slice((page-1)*25,page*25);
   return <div className="space-y-6 fr-task-page">
-    <PageHeader title="Наряды и назначения" description={profile?.role==="director"?"Обязательные сроки, выполнение работ и решения инженера.":"Назначайте бригады, контролируйте оборудование и сроки."}
+    <PageHeader title="Наряды и назначения" description={profile?.role==="director"&&!isChiefEquivalent(profile)?"Обязательные сроки, выполнение работ и решения инженера.":"Назначайте бригады, контролируйте оборудование и сроки."}
       actions={<>
-        {!DEMO_MODE&&canOperate(profile?.role)&&<Button onClick={()=>setCreateOpen(true)}><Icon name="plus" size={16}/>Создать наряд</Button>}
-        {!DEMO_MODE&&canOperate(profile?.role)&&assigneeOptions.length>=2&&<Button variant="secondary" onClick={()=>{
+        {!DEMO_MODE&&canOperate(profile)&&<Button onClick={()=>setCreateOpen(true)}><Icon name="plus" size={16}/>Создать наряд</Button>}
+        {!DEMO_MODE&&canOperate(profile)&&assigneeOptions.length>=2&&<Button variant="secondary" onClick={()=>{
           setReassignOpen(v=>!v);setReassignError("");setReassignNotice("");
           if(!fromExec&&assigneeOptions[0])setFromExec(assignee||assigneeOptions[0][0]);
           if(!toExec&&assigneeOptions[1])setToExec(assigneeOptions[1][0]);
         }}>Заменить исполнителя</Button>}
         <Link to="/calendar" className={buttonClassName("secondary")}><Icon name="calendar" size={16}/>Календарь</Link>{hasPermission(profile,"order_table")&&
         <Link to="/planning?mode=orders" className={buttonClassName("secondary")}>Редактировать наряды</Link>}
-        {canOpenSection(profile?.role,"quality")&&<Link to="/quality" className={buttonClassName("secondary")}>Открыть приёмку</Link>}</>}/>
+        {canOpenSection(profile,"quality")&&<Link to="/quality" className={buttonClassName("secondary")}>Открыть приёмку</Link>}</>}/>
     {createdOrder&&<Callout tone="success">Создан наряд <strong>{createdOrder.code}</strong> («{createdOrder.title}»).{' '}
       <Link className="font-semibold underline" to={`/tasks/${createdOrder.id}`}>Открыть карточку наряда →</Link></Callout>}
     {reassignNotice&&<Callout tone="success">{reassignNotice}</Callout>}

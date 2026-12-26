@@ -7,7 +7,7 @@ from sqlalchemy import text
 from app.catalog_decisions import assess
 from app.schemas.catalog_decisions import (DecisionCommand, DecisionInput, DecisionRecord,
     DecisionProgress, DecisionHistory, BindingOptions)
-from app.security.permissions import permission_profile, permits
+from app.security.permissions import is_operational_profile, permits
 from .catalog_imports import READ_ROLES
 from .management import PREFIX, _guard, _edit, _audit
 
@@ -121,7 +121,7 @@ def register_routes(app,views):
             revision=old['revision'] if old else 0
             if command.expected_revision != revision:
                 raise HTTPException(409,'REVISION_CONFLICT: строка изменена. Откройте актуальную версию; введённые значения сохранены в форме')
-            if (old and old['confirmed'] and permission_profile() == 'mvp'
+            if (old and old['confirmed'] and is_operational_profile()
                     and not permits(v.principal.role,'approve_exception')):
                 raise HTTPException(403,'Подтверждённая строка изменяется только отдельным согласованием')
             payload=command.decision.model_dump(mode='json')

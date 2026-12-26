@@ -17,7 +17,7 @@ from sqlalchemy import select, text, delete, update, or_
 from sqlalchemy.dialects.postgresql import insert
 from app.db.session import service_transaction
 from app.security.sessions import Principal, has_role
-from app.security.permissions import permission_profile, permits
+from app.security.permissions import chief_equivalent_roles, is_operational_profile, permits
 from .instruction_rag import ENTITY_TYPE as INSTRUCTION_EVENT
 
 PREFIX='/api/v1/maintenance'
@@ -85,22 +85,22 @@ def notification_scope(v):
 
     table = v.models["maintenance_notifications"]
     site_id, user_id = v.principal.site_id, v.principal.user_id
+    edit_source = permits(v.principal.role, "edit_source_workbook")
     visible = table.event_key.not_like(f"{NOTICE_PREFIX}%")
-    if v.principal.role == "chief_engineer":
+    if edit_source:
         members, users, sites = (v.models[key] for key in ("site_memberships", "users", "sites"))
         still_chief = select(1).select_from(members).join(users, users.user_id == members.user_id).join(
             sites, sites.site_id == members.site_id,
-        ).where(members.site_id == site_id, members.user_id == user_id, members.role == "chief_engineer",
+        ).where(members.site_id == site_id, members.user_id == user_id,
+                members.role.in_(chief_equivalent_roles()),
                 members.is_active, users.is_active, sites.is_active).exists()
         visible = or_(visible, still_chief)
     configured = table.event_key.not_like(f"{CONFIGURED_PREFIX}%")
-    if v.principal.role == "chief_engineer":
+    if edit_source:
         configured = or_(configured, visibility(site_id,user_id))
     documents=table.event_key.not_like("document-analysis:%")
-    if v.principal.role=="chief_engineer":
-        from app.security.permissions import permits
-        if permits(v.principal.role,"edit_source_workbook"):
-            documents=or_(documents,still_chief)
+    if edit_source:
+        documents=or_(documents,still_chief)
     return table, (table.site_id == site_id, table.user_id == user_id, visible, configured,documents)
 
 
@@ -160,7 +160,7 @@ def validate_acceptance(v,order,report,payload):
                 approved_by=str(v.principal.user_id),reason=payload.late_reason,approved_at=now.isoformat()))
         elif late_acceptance_needs_chief(order, report.work_report_id, now):
             reason = ('просроченная приёмка требует отдельного согласования вне оперативного профиля MVP'
-                      if permission_profile() == 'mvp' else 'нужно разрешение главного инженера с причиной задержки')
+                      if is_operational_profile() else 'нужно разрешение главного инженера с причиной задержки')
             raise HTTPException(409, f'LATE_ACCEPTANCE_REQUIRES_CHIEF: {reason}')
 
 

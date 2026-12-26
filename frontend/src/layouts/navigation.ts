@@ -1,4 +1,4 @@
-import type { Role } from "@/shared/types/domain";
+import type { Role, SessionProfile } from "@/shared/types/domain";
 import type { IconName } from "@/shared/ui/Icon";
 import { homePathForRole } from "@/shared/lib/roles";
 
@@ -44,15 +44,31 @@ const navigationByRole = {
   executor: { primary: ["myTasks", "calendar"], more: ["equipment", "myReports", "myShifts"] },
 } as const satisfies Record<Role, { primary: readonly Section[]; more: readonly Section[] }>;
 
-export function workspaceNavigation(role: Role,_training=false) {
+export function workspaceNavigation(role: Role, _training = false, permissionProfile?: SessionProfile["permissionProfile"]) {
   const { primary, more } = navigationByRole[role];
+  const pilotDirector = role === "director" && permissionProfile === "pilot";
   const home: NavigationItem = {
     to: homePathForRole(role),
-    label: role === "director" ? "Обзор объекта" : role === "executor" ? "Мой день" : "Рабочий день",
-    phoneLabel: role === "director" ? "Обзор" : "День",
+    label: role === "director" && !pilotDirector ? "Обзор объекта" : role === "executor" ? "Мой день" : "Рабочий день",
+    phoneLabel: role === "director" && !pilotDirector ? "Обзор" : "День",
     icon: "dashboard",
     group: role === "executor" ? "Моя работа" : "Работа",
     end: true,
+  };
+  if (pilotDirector) return {
+    primary: [
+      home,
+      {...sections.scheduleFiles, to: "/documents", label: "Документы", phoneLabel: "Файлы"},
+      {...sections.equipment, label: "Объект", phoneLabel: "Объект"},
+      {...sections.planning, label: "Планирование"},
+      {...sections.tasks, label: "Наряды", activePaths: ["/quality", "/calendar"]},
+    ],
+    more: [
+      {...sections.workforce, label: "Команда и смены", phoneLabel: "Команда"},
+      {...sections.reports, label: "Аналитика"},
+      sections.statistics,
+      sections.profile,
+    ],
   };
   if(role==='director')return {
     primary:[

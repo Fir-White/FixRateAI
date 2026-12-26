@@ -4,7 +4,7 @@
 |---|---|---|
 | **Development** | `compose.yaml`, сборка из исходников | Без автоматического seed при прямом `docker compose up`; по умолчанию профиль полномочий `legacy`. Только loopback. |
 | **Demo** | `compose.yaml` + `compose.demo.yaml`, отдельный Compose project | Профиль `mvp`, v4, локальный режим. Учебное заполнение выполняется явно и только в новом проекте. |
-| **Deployment / Core** | `deploy/compose.yaml` или Quick Start ZIP, образы по digest | Первый администратор через `/setup`, без seed, автоустановки моделей и платного AI. API, PostgreSQL и worker не имеют опубликованных портов. |
+| **Deployment / Core** | `deploy/compose.yaml` или Quick Start ZIP, образы по digest | Первый администратор через `/setup`, без seed, автоустановки моделей и платного AI. API, PostgreSQL и worker не имеют опубликованных портов. Для согласованного пилота равенство прав `director` ≈ `chief_engineer` включается явно `FIXRATE_PERMISSION_PROFILE=pilot` (по умолчанию остаётся `mvp`); см. [ADR](../decisions/2026-12-26--pilot-director-chief-rights.md). |
 | **Ollama** | `compose.ollama.yaml` поверх исходного Compose или внешний локальный Ollama для Core | Укажите имя и SHA‑256 заранее загруженной модели. Для анализа фотографий требуется vision‑модель; доступность чата не гарантирует CV. |
 | **Cloud (закрытый)** | `compose.cloud.yaml` из исходников либо `deploy/compose.cloud.yaml` поверх Core | Явный выбор AI Tunnel и локальный секрет. Только частный loopback‑стенд; публичный доступ требует проверенного учёта расходов и отдельного допуска. |
 

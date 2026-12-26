@@ -1,6 +1,6 @@
 import { useEffect,useState } from 'react';
 import { Link,useSearchParams } from 'react-router-dom';
-import {canOpenSection} from '@/shared/lib/roles';
+import {canOpenSection,isChiefEquivalent} from '@/shared/lib/roles';
 import { DEMO_MODE } from '@/shared/api/request';
 import { procurementPlansQuery, workbooks } from '@/shared/api/workbooks';
 import { useApiQuery } from '@/shared/lib/useApiQuery';
@@ -76,7 +76,7 @@ export function ProcurementPage() {
   const scope=`${profile?.userId}:${profile?.siteId}:${profile?.role}`;
   return <div className="space-y-6">
     <PageHeader title="Закупки" description={profile?.siteName}/>
-    {params.get('workspace')&&canOpenSection(profile?.role,'planning')&&<Link className="text-sm text-accent underline"
+    {params.get('workspace')&&canOpenSection(profile,'planning')&&<Link className="text-sm text-accent underline"
       to={`/planning?${new URLSearchParams({mode:'workspace',workspace:params.get('workspace')!})}`}>Вернуться к подготовке обслуживания</Link>}
     {DEMO_MODE ? <EmptyState title="Нет сохранённых планов" description="Планы закупок доступны на рабочем сервере."/>
       : <div key={scope} className="space-y-4">
@@ -89,7 +89,7 @@ export function ProcurementPage() {
           <AnnualProcurementBoard/>
         </div>}
         {(visited.demand||section==='demand')&&<div hidden={section!=='demand'} inert={section!=='demand'}>
-          <DemandWorkspace role={profile?.role??'director'} scope={scope}/>
+          <DemandWorkspace role={profile?.role??'director'} mayWrite={isChiefEquivalent(profile)} scope={scope}/>
         </div>}
         {(visited.xlsx||section==='xlsx')&&<div hidden={section!=='xlsx'} inert={section!=='xlsx'}><ProcurementPlans/></div>}
       </div>}

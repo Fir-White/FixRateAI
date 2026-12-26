@@ -29,7 +29,7 @@ from app.security.sessions import (
 )
 from app.scheduling.recurrence import pattern_description,occurrence_dates,occurrence_pairs
 from app.scheduling.shifts import expand_shift,employment_availability
-from app.security.permissions import permission_profile, permits
+from app.security.permissions import is_operational_profile, permits, site_access_manager_roles
 from .assignments import _lock
 from .calendar import _json_value, configured_pattern, checklist_for_rule, legacy_slot_issue
 from .photo_evidence import photo_policy_field
@@ -297,7 +297,7 @@ def save_service(v,equipment_id,data,binding_id=None,*,_locked=False):
         if binding_id:
             old=v.one('rule_equipment',binding_id=binding_id,equipment_id=equipment_id)
             _lock(v,'rule_equipment',binding_id=binding_id)
-            if (permission_profile() == 'mvp' and not permits(v.principal.role,'approve_service')
+            if (is_operational_profile() and not permits(v.principal.role,'approve_service')
                     and old.rule.publication_status == 'published'):
                 raise HTTPException(403,'Утверждённый регламент изменяется только отдельным согласованием')
             if old.rule.schedule_parameters.get('catalog_publication_id'):
@@ -717,7 +717,7 @@ def register_workforce_routes(app,views,db):
             _revision(row,command.expected_revision)
             if not role_is_enabled(command.role):
                 raise HTTPException(403,'Роль отключена серверным профилем')
-            enabled_managers = tuple(role for role in SITE_ACCESS_MANAGERS
+            enabled_managers = tuple(role for role in site_access_manager_roles()
                 if role_is_enabled(role))
             if row.is_active and SQL_ROLES.get(row.role) in enabled_managers and (command.role not in enabled_managers or not command.is_active):
                 # Serialize revocations even when two managers change different memberships.
@@ -790,7 +790,7 @@ def register_workforce_routes(app,views,db):
             if not command.is_active:
                 if user_id==v.principal.user_id:
                     raise HTTPException(409,'Нельзя отключить собственную учётную запись.')
-                enabled_managers=tuple(role for role in SITE_ACCESS_MANAGERS
+                enabled_managers=tuple(role for role in site_access_manager_roles()
                     if role_is_enabled(role))
                 if member.is_active and SQL_ROLES.get(member.role) in enabled_managers:
                     v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),

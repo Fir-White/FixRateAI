@@ -10,7 +10,7 @@ export interface SessionProfile {
   name: string;
   email: string;
   role: Role;
-  permissionProfile?: "mvp";
+  permissionProfile?: "mvp" | "pilot";
   permissions?: string[];
   siteName: string;
   timezone: string;

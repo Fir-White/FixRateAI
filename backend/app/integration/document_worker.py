@@ -18,7 +18,7 @@ from app.document_analysis.gigachat import GigaChat, DocumentBudget, ProviderErr
 from app.document_analysis.gigachat import Claim, analysis_digest, auto_release_enabled, released_cells, technical_cells
 from app.document_analysis.ir import build_ir, bind_material_rows
 from app.config import RuntimeSettings
-from app.security.permissions import permits
+from app.security.permissions import chief_equivalent_roles, permits
 from app.security.sessions import role_is_enabled
 
 
@@ -48,17 +48,12 @@ def claim(engine, *, site_id=None,external=None):
 
 
 def _authorized(conn, job):
-    if not role_is_enabled("chief_engineer") or not permits("chief_engineer", "edit_source_workbook"):
-        return False
-    for query in (
-        "SELECT is_active FROM users WHERE user_id=:requested_by FOR SHARE",
-        """SELECT is_active AND role='chief_engineer' FROM site_memberships
-           WHERE site_id=:site_id AND user_id=:requested_by FOR SHARE""",
-        "SELECT is_active FROM sites WHERE site_id=:site_id FOR SHARE",
-    ):
-        if not conn.scalar(text(query), job):
-            return False
-    return True
+    roles = [role for role in chief_equivalent_roles() if role_is_enabled(role) and permits(role, "edit_source_workbook")]
+    if not roles:return False
+    row = conn.execute(text("""SELECT (u.is_active AND m.is_active AND s.is_active) AS active,m.role
+        FROM users u JOIN site_memberships m ON m.user_id=u.user_id AND m.site_id=:site_id
+        JOIN sites s ON s.site_id=m.site_id WHERE u.user_id=:requested_by FOR SHARE OF u,m,s"""), job).mappings().first()
+    return bool(row and row["active"] and row["role"] in roles)
 
 
 def _finish(conn, job, *, manifest=None, error=None):

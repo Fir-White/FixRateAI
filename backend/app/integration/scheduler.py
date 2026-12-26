@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 import asyncio
 import logging
 from sqlalchemy import select,text
+from app.security.permissions import chief_equivalent_roles
 from app.security.sessions import Principal
 from .projections import Views
 from .analyst import notify_event,audit
@@ -55,7 +56,7 @@ def tick(app):
                 who=Principal(author.user_id,site.site_id,'executor',author.full_name,author.email,site.name,site.timezone)
                 revision=order.revision;task_id=order.work_order_id;session.commit()
                 app.state.automatic_photo_review(task_id,revision,who)
-            if member.role!='chief_engineer':continue
+            if member.role not in chief_equivalent_roles():continue
             plans=[p for p in v.rows('schedule_plans',period_year=day.year,period_month=day.month) if p.status=='approved']
             if not plans:continue
             approved=max(plans,key=lambda p:p.revision)

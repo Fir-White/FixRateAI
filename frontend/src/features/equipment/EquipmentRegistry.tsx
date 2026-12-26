@@ -63,7 +63,7 @@ export function EquipmentRegistry() {
   const pages = Math.max(1, Math.ceil(items.length / 25));
   const currentPage = Math.min(page, pages);
   const visible = items.slice((currentPage - 1) * 25, currentPage * 25);
-  const canConfigure = canOpenSection(profile?.role,'service_settings');
+  const canConfigure = canOpenSection(profile,'service_settings');
   const groupLabel = group === 'all' ? 'Все системы' : group === 'unclassified' ? 'Без группы' : systemGroups[group];
   const searchField = <label className="space-y-1 text-sm"><FieldCaption>Поиск оборудования, работы или детали</FieldCaption>
     <Input aria-label="Поиск по реестру" value={search} onChange={e => {setSearch(e.target.value);setPage(1);}} placeholder="Название, номер или расположение"/>
@@ -123,7 +123,7 @@ export function EquipmentRegistry() {
         <div className="flex gap-2"><Button variant="secondary" disabled={currentPage === 1} onClick={() => setPage(currentPage-1)}>Предыдущая страница оборудования</Button><Button variant="secondary" disabled={currentPage === pages} onClick={() => setPage(currentPage+1)}>Следующая страница оборудования</Button></div>
       </nav>}
       <RegistryExcel mayImport={mayManage} onSaved={() => setRefresh(n => n+1)}/>
-      {canOpenSection(profile?.role,"planning")&&<Link to="/planning" className={buttonClassName('ghost')}>Перейти в планирование →</Link>}
+      {canOpenSection(profile,"planning")&&<Link to="/planning" className={buttonClassName('ghost')}>Перейти в планирование →</Link>}
     </>}
   </div>;
 }

@@ -13,7 +13,7 @@ import { RegistrationPage } from "@/pages/RegistrationPage";
 const SetupPage = lazy(() => import("@/pages/SetupPage").then(module => ({ default: module.SetupPage })));
 import { HomeRedirect } from "@/pages/HomeRedirect";
 import { NotFoundPage } from "@/pages/NotFoundPage";
-import { SECTION_ROLES } from "@/shared/lib/roles";
+import { SECTION_ROLES, type Permission } from "@/shared/lib/roles";
 import type { Role } from "@/shared/types/domain";
 
 const DispatcherPage = lazyPage(pageLoaders.DispatcherPage);
@@ -43,11 +43,11 @@ const AuthLayout = lazy(() => import("@/pages/AuthLayout").then(module => ({ def
 function WorkspaceAccess() {
   const location = useLocation();
   // Nested executor routes inherit the restriction declared on their parent.
-  const match = matchRoutes(routes, location)?.find(({ route }) => route.handle?.roles);
-  const roles: readonly Role[] | undefined = match?.route.handle?.roles;
+  const match = matchRoutes(routes, location)?.find(({ route }) => route.handle?.roles || route.handle?.permission);
+  const handle = (match?.route.handle ?? {}) as { roles?: readonly Role[]; permission?: Permission };
 
   return (
-    <RequireRole roles={roles}>
+    <RequireRole roles={handle.roles} permission={handle.permission}>
       <WorkspaceLayout />
     </RequireRole>
   );
@@ -77,12 +77,12 @@ const routes = createRoutesFromElements(
           <Route path="/dispatcher" handle={{ roles: SECTION_ROLES.dispatcher }} element={<DispatcherPage />} />
           <Route path="/equipment" element={<EquipmentPage />} />
           <Route path="/planning" handle={{ roles: SECTION_ROLES.planning }} element={<PlanningPage />} />
-          <Route path="/documents" handle={{ roles: ["chief_engineer", "engineer"] }} element={<PlanningPage />} />
+          <Route path="/documents" handle={{ roles: SECTION_ROLES.documents, permission: "edit_source_workbook" }} element={<PlanningPage />} />
           <Route path="/procurement" handle={{ roles: SECTION_ROLES.procurement }} element={<ProcurementPage />} />
-          <Route path="/planning/upload" handle={{ roles: ["chief_engineer"] }} element={<PlanningPage />} />
+          <Route path="/planning/upload" handle={{ roles: ["chief_engineer"], permission: "edit_source_workbook" }} element={<PlanningPage />} />
           <Route path="/equipment/:equipmentId" element={<EquipmentDetailPage />} />
-          <Route path="/settings/equipment" handle={{ roles: SECTION_ROLES.service_settings }} element={<ServiceSettingsPage />} />
-          <Route path="/settings/workforce" handle={{ roles: SECTION_ROLES.workforce_settings }} element={<WorkforceSettingsPage />} />
+          <Route path="/settings/equipment" handle={{ roles: SECTION_ROLES.service_settings, permission: "edit_service" }} element={<ServiceSettingsPage />} />
+          <Route path="/settings/workforce" handle={{ roles: SECTION_ROLES.workforce_settings, permission: "site_access" }} element={<WorkforceSettingsPage />} />
           <Route path="/my-shifts" handle={{ roles: SECTION_ROLES.executor }} element={<PersonalShiftsPage />} />
           <Route path="/calendar" handle={{ roles: SECTION_ROLES.calendar }} element={<CalendarPage />} />
           <Route path="/tasks" handle={{ roles: SECTION_ROLES.tasks }} element={<TasksPage />} />
@@ -91,8 +91,8 @@ const routes = createRoutesFromElements(
           <Route path="/reports" handle={{ roles: SECTION_ROLES.reports }} element={<ReportsPage />} />
           <Route path="/statistics" handle={{ roles: SECTION_ROLES.statistics }} element={<ReportsPage />} />
           <Route path="/comparisons/:runId" handle={{ roles: SECTION_ROLES.comparisons }} element={<ComparisonDetailPage />} />
-          <Route path="/quality" handle={{ roles: SECTION_ROLES.quality }} element={<QualityPage />} />
-          <Route path="/quality/:taskId" handle={{ roles: SECTION_ROLES.quality }} element={<QualityTaskPage />} />
+          <Route path="/quality" handle={{ roles: SECTION_ROLES.quality, permission: "review_report" }} element={<QualityPage />} />
+          <Route path="/quality/:taskId" handle={{ roles: SECTION_ROLES.quality, permission: "review_report" }} element={<QualityTaskPage />} />
         </Route>
 
         <Route path="/executor" handle={{ roles: SECTION_ROLES.executor }} element={<ExecutorLayout />} >

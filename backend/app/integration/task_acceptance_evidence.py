@@ -3,7 +3,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.assistant.task_execution import missing_report
-from app.security.permissions import permission_profile
+from app.security.permissions import is_operational_profile
 from .photo_evidence import file_available, photo_requirements
 
 
@@ -61,7 +61,7 @@ def inspect(views, task_id, revision, execution_id, storage_root):
                       for kind in sorted((set(task['requiredActs']) & present) - verified))
     if task['lateAcceptanceBlocked']:
         acceptance.append('Просроченная приёмка требует отдельного согласования вне оперативного профиля MVP'
-                          if permission_profile() == 'mvp' else 'Для просроченной приёмки требуется разрешение главного инженера с причиной')
+                          if is_operational_profile() else 'Для просроченной приёмки требуется разрешение главного инженера с причиной')
     orders = views.models['work_orders']
     current = views.session.scalar(select(orders.revision).where(
         orders.site_id==views.principal.site_id,orders.work_order_id==task_id))

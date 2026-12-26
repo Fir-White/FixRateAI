@@ -11,7 +11,7 @@ import { managementApi } from "@/shared/api/management";
 import { DEMO_MODE } from "@/shared/api/request";
 import { useApiQuery } from "@/shared/lib/useApiQuery";
 import { formatDate,todayAt } from "@/shared/lib/format";
-import { ROLE_LABELS } from "@/shared/lib/roles";
+import { ROLE_LABELS, hasPermission } from "@/shared/lib/roles";
 import { useSession } from "@/shared/session/SessionContext";
 import type { Role } from "@/shared/types/domain";
 import type { CrewRecord,ShiftRule,StaffMember,Workforce } from "@/shared/types/management";
@@ -42,7 +42,7 @@ function LiveWorkforceSettingsPage() {
   const query=useApiQuery(readQueries.workforce.load,[refresh],undefined,readQueries.workforce.key);
   const tasksQuery=useApiQuery(readQueries.tasks.load,[],undefined,readQueries.tasks.key);
   const allTasks: MaintenanceTask[] = tasksQuery.status==="success" ? tasksQuery.data.filter(t=>t.state!=="cancelled") : [];
-  const isAdmin = profile?.role === "admin" || profile?.role === "chief_engineer";
+  const isAdmin = profile?.role === "admin" || profile?.role === "chief_engineer" || hasPermission(profile,"site_access");
   const managesAccess=query.data?.capabilities?.manage_access===true;
   const pendingApps = query.data?.applications?.length ?? 0;
   const sections: [string,string][] = isAdmin

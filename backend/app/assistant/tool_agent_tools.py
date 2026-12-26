@@ -15,7 +15,7 @@ from app.schemas.catalog_decisions import DecisionPatch
 from app.schemas.portfolio import DraftRevisionRef
 from app.schemas.workbook_preparation import SourceRowLinksPreview, WorkbookNormReviewCommand
 from app.integration.order_table import Preview as WorksheetPreview
-from app.security.permissions import has_role, permission_profile, permits
+from app.security.permissions import has_role, is_operational_profile, permits
 from . import service
 from .attachments import MAX_FILE, jpeg_input, owned, content as attachment_content
 from .inventory_report import label
@@ -911,12 +911,12 @@ class ToolSession:
             self.definition.update(ENGINEER)
             if files:
                 self.definition.pop('propose_assignment')
-        if permission_profile() == 'mvp' and permits(principal.role, 'review_report'):
+        if is_operational_profile() and permits(principal.role, 'review_report'):
             self.definition['propose_report_review'] = (ProposedReportReview,
                 'По явной просьбе инженера подготовить решение о приёмке или возврате текущего отчёта. '
                 'Сначала прочитайте наряд, попытку и ревизию. Не додумывайте основание или результат проверки. '
                 'Не согласует просрочку. Запись возможна только после клика человека.')
-        if permission_profile() == 'mvp' and permits(principal.role, 'prepare_catalog'):
+        if is_operational_profile() and permits(principal.role, 'prepare_catalog'):
             self.definition['propose_catalog_draft'] = (ProposedCatalogDraft,
                 'Только по явной просьбе подготовить изменение черновика конкретной строки Excel. '
                 'Возьмите идентификатор каталога из ссылки /planning?catalog=… и точный номер исходной строки. '

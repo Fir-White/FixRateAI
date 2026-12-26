@@ -11,6 +11,7 @@ import { formatDate } from "@/shared/lib/format";
 import { useSiteDateTime } from "@/shared/lib/useSiteDateTime";
 import { PageHeader } from "@/shared/ui/PageHeader";
 import { useSession } from "@/shared/session/SessionContext";
+import { isOperationalProfile } from "@/shared/lib/roles";
 import { Card, CardHeader } from "@/shared/ui/Card";
 import { ErrorState, LoadingState } from "@/shared/ui/States";
 import { Button, buttonClassName } from "@/shared/ui/Button";
@@ -86,7 +87,7 @@ export function QualityTaskPage() {
   const hasDocuments = !!task.requiredActs?.length || !!execution?.acts?.length;
   const canReview = !DEMO_MODE && !!query.data.allowedActions?.includes("review");
   const canAnalyze = !DEMO_MODE && !!query.data.allowedActions?.includes("photo_review");
-  const lateMvp = profile?.permissionProfile === "mvp" && task.lateAcceptanceBlocked;
+  const lateMvp = isOperationalProfile(profile) && task.lateAcceptanceBlocked;
 
   const handleDecision = async (verdict: "accepted" | "rejected") => {
     setPendingDecision(null);

@@ -13,6 +13,7 @@ import { PlanningPages } from './PlanningChoices';
 import { Link } from 'react-router-dom';
 import { buttonClassName } from '@/shared/ui/Button';
 import { invalidateApiQueries } from '@/shared/lib/apiQueryCache';
+import { isOperationalProfile } from '@/shared/lib/roles';
 import { useSession } from '@/shared/session/SessionContext';
 
 const states={prepared:'Ожидает утверждения',approved:'Утверждено',rejected:'Отклонено',published:'Опубликовано'};
@@ -36,7 +37,7 @@ export default function PublicationPanel({record,mayEdit,mayApprove,timezone}:{r
     <h4 className="font-semibold">Утверждение и публикация</h4>
     <p className="text-sm">{portfolio?'Инструкции и чек-листы действующих регламентов берутся из сохранённой версии. Проверьте их и дополните меры безопасности. Для строк Excel подготовьте процедуру отдельно.':'Подготовьте инструкции и чек-листы.'} Уполномоченный согласующий проверяет состав, часы, даты и бригады. Утверждение предложения и публикация — отдельные действия. Только публикация создаёт задания и уведомляет исполнителей.</p>
     {!mayApprove&&<Callout><p>У вашей учётной записи нет права утверждать и выпускать этот план.</p>
-      {profile?.permissionProfile==='mvp'?<p>В текущем профиле полномочия согласующего не настроены. Требуется отдельное согласование прав; название роли не разрешает выпуск.</p>:
+      {isOperationalProfile(profile)?<p>В текущем профиле полномочия согласующего не настроены. Требуется отдельное согласование прав; название роли не разрешает выпуск.</p>:
         <p>Утверждение выполняет уполномоченный согласующий с доступом к этому объекту.</p>}
       <p>{mayEdit?'Можно продолжать подготовку черновика и сохранить предложение без выпуска.':'Доступен просмотр сохранённых предложений.'}</p>
     </Callout>}

@@ -4,6 +4,7 @@
 
 | Дата | ID | Тема | Статус |
 |---|---|---|---|
+| 2026-12-26 | [ADR-2026-12-26-pilot-director-chief-rights](2026-12-26--pilot-director-chief-rights.md) | Права руководителя уровня главного инженера на пилоте (`FIXRATE_PERMISSION_PROFILE=pilot`) | Принято |
 | 2026-11-13 | [ADR-2026-11-13-task-based-workspace](2026-11-13--task-based-workspace.md) | Навигация по задачам ролей и последовательные сценарии планирования/исполнения | Принято |
 | 2026-11-13 | [ADR-2026-11-13-catalog-publication-gateway](2026-11-13--catalog-publication-gateway.md) | Immutable предложение и первичная атомарная публикация конечного каталожного состава | Принято |
 | 2026-11-02 | [ADR-2026-11-02-mobile-aurora-canvas](2026-11-02--mobile-aurora-canvas.md) | Ограниченный Canvas мобильной Aurora в общем lifecycle; перенесено в dev 04.11.2026 | Принято |

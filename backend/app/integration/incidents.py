@@ -13,7 +13,7 @@ from sqlalchemy import select,text
 from app.files import validate_upload
 from app.storage import safe_storage_path
 from app.security.sessions import has_role
-from app.security.permissions import permits
+from app.security.permissions import is_chief_equivalent, permits
 from .analyst import audit,Reason
 
 class IncidentAnalysis(BaseModel):
@@ -66,7 +66,7 @@ def register_incident_routes(app,views):
 
     @app.post(prefix,status_code=201)
     def create(equipment_id:UUID=Form(...),description:str=Form(...),file:UploadFile|None=File(None),v=Depends(views)):
-        if v.principal.role not in ('executor','chief_engineer','engineer','dispatcher'):raise HTTPException(403,'Нет права создания обращения')
+        if v.principal.role not in ('executor','chief_engineer','engineer','dispatcher') and not is_chief_equivalent(v.principal.role):raise HTTPException(403,'Нет права создания обращения')
         equipment=v.one('equipment',equipment_id=equipment_id)
         if v.principal.role=='executor' and equipment_id not in v.visible_equipment_ids():raise HTTPException(404,'Оборудование не найдено')
         if not 1<=len(description.strip())<=10000:raise HTTPException(422,'Укажите описание до 10000 символов')

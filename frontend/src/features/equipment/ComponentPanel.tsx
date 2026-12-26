@@ -72,7 +72,7 @@ function ScopedComponentPanel({equipmentId,onChanged}:{equipmentId:string;onChan
     {query.status === 'error' && <ErrorState description={query.error}/>}
     {query.status === 'success' && !query.data.length && <Callout>Детали пока не внесены. Укажите установленную деталь и её известную наработку. Норматив ресурса можно добавить при установке, если есть источник.</Callout>}
     {snapshot.current.map(part=><fieldset key={part.component_id} disabled={query.status!=='success'} className="min-w-0">
-      <PartCard part={part} mayEdit={mayEdit} mayRecord={profile?.role !== 'director'} today={today} onSaved={saved}/>
+      <PartCard part={part} mayEdit={mayEdit} mayRecord={profile?.role !== 'director' || hasPermission(profile,'edit_equipment')} today={today} onSaved={saved}/>
     </fieldset>)}
   </section>;
 }

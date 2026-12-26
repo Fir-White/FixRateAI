@@ -5,7 +5,7 @@ import { useSession } from '@/shared/session/SessionContext';
 import { DEMO_MODE } from '@/shared/api/request';
 import { PageHeader } from '@/shared/ui/PageHeader';
 import { Callout } from '@/shared/ui/Callout';
-import { canOpenSection,hasPermission } from '@/shared/lib/roles';
+import { canOpenSection,hasPermission,isChiefEquivalent,isOperationalProfile } from '@/shared/lib/roles';
 import { PlanningNavigation } from '@/features/planning/PlanningNavigation';
 import {SavedTrainingPlans} from '@/features/planning/SavedTrainingPlans';
 import { LoadingState } from '@/shared/ui/States';
@@ -34,10 +34,10 @@ export function PlanningPage() {
   const [openError,setOpenError]=useState('');
   const openingScope=useRef('');
   const mayEditPlan=hasPermission(profile,'edit_plan');
-  const mayImport=profile?.permissionProfile==='mvp'?hasPermission(profile,'prepare_catalog'):mayEditPlan;
+  const mayImport=isOperationalProfile(profile)?hasPermission(profile,'prepare_catalog'):mayEditPlan;
   const mayEditOrders=hasPermission(profile,'order_table');
   const mayApprove=hasPermission(profile,'approve_exception');
-  const mayReadWorkbooks=profile?.role==='chief_engineer'||profile?.role==='engineer';
+  const mayReadWorkbooks=profile?.role==='engineer'||hasPermission(profile,'edit_source_workbook');
   const mayEditWorkbooks=hasPermission(profile,'edit_source_workbook');
   const mode=documentsPage?'documents':params.get('mode'),requestedMonth=params.get('order_month')??'';
   const bookId=params.get('book')??'',version=Number(params.get('version')??1);
@@ -49,8 +49,8 @@ export function PlanningPage() {
   }
   const listSearch=listParams.toString();
   const listPath='/planning'+(listSearch?'?'+listSearch:'');
-  const calendar=canOpenSection(profile?.role,'calendar');
-  const mayReadProcurement=canOpenSection(profile?.role,'procurement');
+  const calendar=canOpenSection(profile,'calendar');
+  const mayReadProcurement=canOpenSection(profile,'procurement');
   const workspaceId=params.get('workspace')??'';
   const activeMode=uploadPage?'workbooks':mode==='documents'&&mayEditWorkbooks?'documents':!bookId&&(mode==='workspace'||(!mode&&workspaceId))?'workspace':mode==='requirements'?'requirements':mode==='orders'&&mayEditOrders?'orders':
     mode==='catalog'||(!mode&&(params.has('catalog')||params.has('draft')))||profile?.role==='admin'?'catalog':mayReadWorkbooks?'workbooks':'home';
@@ -97,7 +97,7 @@ export function PlanningPage() {
     return '/planning?'+query;
   }
   if(uploadPage&&!mayEditWorkbooks)return <Navigate to="/planning" replace/>;
-  const unifiedChief=!DEMO_MODE&&profile?.role==='chief_engineer'&&hasPermission(profile,'edit_plan');
+  const unifiedChief=!DEMO_MODE&&isChiefEquivalent(profile)&&hasPermission(profile,'edit_plan');
   const unifiedDocuments=mode==='documents'&&!bookId&&!workspaceId;
   const unifiedPlans=!mode&&!bookId&&!workspaceId&&!params.has('catalog')&&!params.has('draft')&&!uploadPage&&!params.has('upload_type');
   if(unifiedChief&&(unifiedDocuments||unifiedPlans)){
@@ -180,7 +180,7 @@ export function PlanningPage() {
       {(activeMode==='requirements'||visited.has('requirements'))&&<div hidden={activeMode!=='requirements'} inert={activeMode!=='requirements'}><RequirementsPanel mayApprove={mayApprove} mayEdit={mayEditPlan} maySources={mayEditWorkbooks} workspace={portfolioWorkspace}
         timezone={profile?.timezone??'UTC'} catalogId={params.get('requirements_catalog')??''}
         initialStart={params.get('requirements_start')??undefined} initialEnd={params.get('requirements_end')??undefined}
-        mayConfigure={canOpenSection(profile?.role,'service_settings')} mayViewTasks={canOpenSection(profile?.role,'tasks')}
+        mayConfigure={canOpenSection(profile,'service_settings')} mayViewTasks={canOpenSection(profile,'tasks')}
         onCatalog={id=>update({requirements_catalog:id})} onCalculate={(start,end)=>update({requirements_start:start,requirements_end:end})}
         onPrepare={()=>update({mode:'catalog',catalog:params.get('requirements_catalog'),stage:'prepare',draft:null,revision:null,view:null})}/></div>}
       {activeMode==='orders'&&bookId&&mayEditWorkbooks&&
