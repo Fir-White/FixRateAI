@@ -155,7 +155,7 @@ export function EquipmentRegistry({ siteName, siteId }: { siteName?: string; sit
                   </div>
                 </div>
 
-                <div className="max-h-[680px] overflow-y-auto p-3 space-y-2.5 scroll-boundary">
+                <div className="max-h-[680px] overflow-y-auto p-3 space-y-2.5">
                   <div className="flex items-center justify-between px-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">
                     <span className="truncate">{siteName || profile?.siteName || 'Текущий объект'}</span>
                     <span className="tabular-nums">{items.length}</span>

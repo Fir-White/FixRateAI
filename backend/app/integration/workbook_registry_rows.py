@@ -137,7 +137,7 @@ def _draft_archive(v, record, reason):
                      change_type="revoked", payload={"reason": reason})
 
 
-def apply_related(v, title, rows, fields, command):
+def apply_related(v, title, rows, fields, command, inserted=None):
     originals = {number: {key: cell["value"] for key, cell in cells.items()} for number, cells in rows[1:]}
     touched = set(command.removed) | {item.row for item in command.edits}
     records = read_related(v,title,[(n,values) for n,values in originals.items() if n in touched],fields)
@@ -173,6 +173,8 @@ def apply_related(v, title, rows, fields, command):
     for item in command.edits:
         record = related(item.row, item.registry_revision)
         changes.append((item.row, record, item.values))
+    for number, values in (inserted or {}).items():
+        changes.append((number, None, values))
     changes.extend((None, None, values) for values in command.added)
     candidates = []
     for number, record, values in changes:

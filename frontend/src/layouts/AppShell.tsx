@@ -17,6 +17,7 @@ import { ROLE_LABELS, canOpenSection, homePathForRole, hasPermission } from "@/s
 import type { Role } from "@/shared/types/domain";
 import { usePageEntry } from "@/shared/motion/usePageEntry";
 import { useScrollBoundary } from "@/shared/lib/useScrollBoundary";
+import { usePageScrollChain } from "@/shared/lib/usePageScrollChain";
 import { isBoolean, useWorkspaceState } from "@/shared/lib/workspaceState";
 import { isAuthEntryNavigation } from "@/shared/motion/authEntry";
 import { Sidebar } from "./Sidebar";
@@ -49,6 +50,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
   const contentRef = useRef<HTMLElement>(null);
   const topbarRef = useRef<HTMLElement>(null);
   useScrollBoundary(topbarRef);
+  usePageScrollChain();
   usePageEntry(contentRef, location.key, isAuthEntryNavigation(location.state, navigationType));
   const [menuOpen, setMenuOpen] = useWorkspaceState("sidebar.mobile-open", false, isBoolean);
   const [sidebarCollapsed, setSidebarCollapsed] = useWorkspaceState("sidebar.desktop-collapsed", false, isBoolean);

@@ -2,31 +2,30 @@
 
 ### Why
 
-Встроенный редактор Excel в FixRate AI (`WorkbookDataGrid.tsx`, `WorkbookWorkspace.tsx`, `AnalysisExcelEditor.tsx`, `WorkbookEditorControls.tsx`) сейчас ощущается как незаконченный инструмент: новые строки добавляются только в конец листа, горячие клавиши и привычные табличные операции почти не работают. Быстро поправить график ТО или реестр без выгрузки в Excel неудобно.
+Встроенный редактор Excel в FixRate AI (`WorkbookDataGrid.tsx`, `WorkbookWorkspace.tsx`, `AnalysisExcelEditor.tsx`, `WorkbookEditorControls.tsx`) позволял добавлять строки только в конец листа, а табличные горячие клавиши и контекстные действия были ограничены. Быстро поправить график ТО или реестр без выгрузки в Excel было неудобно.
 
 ### What Changes
 
-- **Вставка строк в любое место документа:** «вставить строку выше/ниже» для выбранной строки и добавление в конец; для управляемых листов — сохранение структуры, формул, объединений, стилей и нумерации; защищённые ячейки и служебные заголовки не ломаются; после сохранения создаётся новая версия.
-- **Удаление и очистка строки в середине** с подтверждением и проверкой защиты/формул.
-- **Горячие клавиши:** навигация стрелками, Tab/Shift+Tab, Enter, F2/ввод, Delete/Backspace, Ctrl+C/Ctrl+V/Ctrl+X, Ctrl+Z/Ctrl+Y (undo/redo до сохранения), Ctrl+S, Esc; понятная подсказка и контекстное меню по правому клику (вставить строку выше/ниже, удалить, копировать/вставить, очистить).
-- **Выделение диапазона и буфер обмена:** выделение мышью и Shift+стрелками, копирование/вставка диапазона, поддержка вставки TSV из Excel.
-- **Сохранность черновика:** несохранённые правки не теряются при переключении вкладок/этапов; понятные ошибки сервера и защита от параллельного изменения версии.
-- Сохраняются серверная валидация, права, неизменяемость исходного XLSX, аудит и существующие сценарии (`include_analysis`, синхронизация с планом, реестром и документами объекта).
+- **Вставка строк в любое место листа:** кнопки «Вставить строку выше/ниже», пункты контекстного меню, клавиши `Insert` (ниже текущей) и `Ctrl+Shift++` (выше текущей). Вставленные строки нумеруются в порядке будущего листа, остаются в черновике и отправляются на сервер отдельным полем `inserts` (`before_row`, `values`). Поддерживаются обычные листы, а также листы реестров и связанных данных; вставка выше заголовка реестра запрещена.
+- **Сохранность XLSX при сдвиге строк:** backend-модуль `workbook_rows.py` сдвигает строки и ячейки, формулы и ссылки (включая ссылки с других листов), объединения, автофильтр, сортировку, гиперссылки, условное форматирование, проверки данных, защищённые диапазоны, разрывы страниц, `definedName`, `calcChain` и `dimension`. Оркестрация сохранения (`workbook_inserts.py`, `workbook_grid.py`, `workbook_registry_rows.py`) переназначает `edits`/`removed` на сдвинутые строки и копирует ссылки `source_workbook_equipment` с учётом сдвига. Защищённые листы, таблицы, графика и объекты, вставка внутрь объединений/формул массива или общей формулы отклоняются с 422.
+- **Готовность таблицы без пагинации:** API ячеек отдаёт весь лист за один ответ (`limit = числу строк`, `offset = 0`); из футера убраны страницы и дозагрузка, редактор сразу получает все строки и не перестраивается при перелистывании.
+- **Скролл без ловушки:** при прокрутке колесом над таблицей, матрицей или другим вложенным скроллом сначала прокручивается вложенная область, а после достижения её края — остаток импульса передаётся родительским контейнерам и странице (по вертикали и горизонтали). У таблиц/матриц снят `scroll-boundary`, у модальных окон и боковых панелей он сохранён.
+- **Контракт сохранения:** `WorkbookCellsSave` и frontend-тип `SaveWorkbookCells` расширены полем `inserts`; лимиты — до 100 строк и 1000 ячеек за сохранение, отдельная проверка сочетания с `new_sheet`/переименованием/удалением листа. Повтор `request_id` идемпотентен, устаревшая версия и несовпадение правок дают 409.
+- **Управление и горячие клавиши:** контекстное меню ячейки (копировать/вставить, вставить строку выше/ниже, очистить ячейки, поля и удаление строки, автоподбор размеров, закрепление), кнопка и модальное окно «Горячие клавиши» (`?`), полный набор навигации и редактирования: `Enter`/`Shift+Enter`, `Home`/`End`, `Ctrl+Home`/`Ctrl+End`, `Ctrl+стрелки`, `Shift+PageUp/PageDown`, `Ctrl+A`, `Shift+Space`/`Ctrl+Space`, `Ctrl+PageUp/PageDown` (листы), `F2`, `F3`/`Shift+F3`, `Shift+F10`/`ContextMenu`, `Delete`/`Backspace`, `Ctrl+X`, `Ctrl+Z`/`Ctrl+Y`/`Ctrl+Shift+Z`, `Ctrl+S`, `Ctrl+F`, `Esc`; подсказка разбита на группы. Буквенные сочетания используют физический `event.code` (работают в русской раскладке), после загрузки листа первая ячейка получает автофокус, а копирование/вырезание/вставка работают и при фокусе на панели инструментов (через события редактора и fallback буфера); для архивной/read-only версии вставка показывает понятное сообщение.
+- **Архивная версия в документе:** если открыт анализ старой версии книги (`v4` при актуальной `v5`), редактор показывает `Архивная версия · актуальная vN` и кнопку `Актуальная версия vN`. В `AnalysisExcelEditor` кнопка теперь реально открывает анализ последней версии через `/existing` и сохраняет вкладку «Таблица Excel»/лист; раньше `onLatest` был пустым no-op.
+- **Черновик и пользовательские сценарии:** несохранённые правки, включая вставленные строки, сохраняются при работе с редактором и учитываются в dirty/save/undo/redo; после вставки фокус переходит на новую строку. `include_analysis`, синхронизация с планом/реестром, аудит (`inserted`, `removed`, `last_row`) и неизменяемость исходного XLSX сохранены.
 
 ### Impact
 
-- Затрагивает `openspec/specs/source-workbook/spec.md`; контракт неизменяемости оригинала и серверных проверок сохраняется.
-- Frontend: `frontend/src/features/planning/WorkbookDataGrid.tsx`, `WorkbookWorkspace.tsx`, `AnalysisExcelEditor.tsx`, `WorkbookEditorControls.tsx` и связанные UI-тесты.
-- Backend: точечная доработка `backend/app/workbook_cells.py` и `backend/app/integration/workbook_grid.py` для операций вставки/удаления строк в середине листа; при необходимости — тесты PostgreSQL/API.
-- Границы: не заменяет исходную книгу и не добавляет автоприёмку или обход прав.
+- Обновлён `openspec/specs/source-workbook/spec.md`: добавлено требование «Вставка строк в сохранённую книгу» со сценариями успешной вставки, запрещённой структуры и идемпотентности/конфликта версии.
+- Backend: новые модули `backend/app/workbook_rows.py`, `backend/app/integration/workbook_inserts.py`; изменены `backend/app/schemas/workbooks.py`, `backend/app/integration/workbook_grid.py`, `backend/app/integration/workbook_registry_rows.py`; новый тест `tests/backend/test_workbook_rows.py`; в `contracts/assistant-tools.json` добавлено поле `inserts` для `workbook_cells_save`. Ответ `GET .../cells` теперь содержит весь лист (`limit = числу строк`, `offset = 0`), без пагинации.
+- Frontend: изменены `frontend/src/features/planning/WorkbookDataGrid.tsx`, `WorkbookEditorControls.tsx`, `workbook-editor.css`, `frontend/src/shared/api/workbooks.ts`, `frontend/src/layouts/AppShell.tsx`, `frontend/src/features/planning/AnalysisExcelEditor.tsx`; вынесены `workbookRows.ts`, `workbookHotkeys.ts`, `WorkbookGridParts.tsx`, `WorkbookEditorMenus.tsx`, `workbookScheduleSummary.ts`, `frontend/src/shared/lib/usePageScrollChain.ts`; добавлены тесты `tests/web/unit/features/planning/workbookRows.test.ts`, `tests/web/unit/features/planning/workbookHotkeys.test.ts`, `tests/web/unit/shared/lib/usePageScrollChain.test.ts`. Убраны `scroll-boundary` у таблиц/матриц (`TrainingBoard.tsx`, `EquipmentTree.tsx`, `DocumentImportReview.tsx`, `calendar-v2.css`) для сквозной прокрутки страницы.
+- Миграций БД нет; исходный XLSX и предыдущие версии не изменяются.
+- Ограничения: полный Playwright-сценарий desktop/mobile и ручная проверка в браузере в этой сессии не запускались; поле `inserts` в `contracts/assistant-tools.json` и acceptance-контракт перегенерированы после синхронизации ветки с `dev` (#56 добавил недостающий `workbook_version_restore`).
 
-### Открытые вопросы
+### Проверка
 
-- Нужна ли вставка строк на всех листах или только на рабочих (`График ТО`, `Реестр`)?
-- Undo/redo только локально до сохранения или через серверные версии?
-- При вставке строки нужно ли автоматически копировать формулы/стили/формат и нумерацию соседних строк?
-- Приоритет относительно #29 (сейчас в Rework) и #43.
-
-### Статус
-
-Backlog, assignee `krangras`. Связано: #29, #43.
+- Backend после синхронизации с `dev`: `py -3.11 scripts/verify.py --agent-only --pytest-target tests/backend/test_workbook_rows.py tests/backend/test_workbooks.py tests/backend/test_workbook_structure.py tests/backend/test_workbook_editor.py tests/backend/test_workbook_version_diff.py tests/backend/test_workbook_preparation.py tests/backend/test_workbook_source_links.py tests/backend/test_assistant_capabilities.py tests/backend/test_assistant_acceptance_matrix.py` — **92 passed, 5 skipped**; `architecture`, `orchestration_scenarios`, `compileall`, `pip_check` — PASS.
+- Frontend: `npm --prefix frontend run typecheck` — PASS; `tests/web/unit/features/planning` + `usePageScrollChain.test.ts` — **231 passed (30 files)**; `npm --prefix frontend run build` — PASS.
+- Ранее выполненный локальный smoke в Chromium: пагинация отсутствует, все строки доступны сразу, `Ctrl+End` переводит на `H147`, `F2` открывает редактор, `Ctrl+A` выделяет диапазон, справка показывает группы горячих клавиш; проверены автофокус A1, `Ctrl+C`/`Ctrl+V`, копирование из панели инструментов и русская раскладка (`event.code`); на реальной книге проверено переключение архивной версии `v4 → v5`.
+- Итоговый полный Playwright-сценарий вставки строк на desktop и mobile остаётся не выполненным.

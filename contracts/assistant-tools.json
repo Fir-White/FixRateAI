@@ -10472,6 +10472,7 @@
           "document_type",
           "edits",
           "expected_type",
+          "inserts",
           "new_sheet",
           "publish_schedule",
           "reason",

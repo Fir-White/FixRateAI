@@ -16,6 +16,7 @@ from app.schemas.management import EquipmentCreate, EquipmentEdit
 from app.schemas.workbooks import WorkbookCellsResult, WorkbookCellsSave
 from app.workbook_appearance import workbook_appearance
 from app.workbook_cells import add_sheet, cell_is_protected, change_sheet_structure, column_index, patch_sheet, sheet_parts, sheet_protection
+from .workbook_inserts import copy_workbook_links, plan_row_inserts
 from .management import _edit, save_equipment
 from .registry import lock_registry_catalog
 from .registry_excel import EQ, GROUP_LABELS, PART, WORK
@@ -143,7 +144,7 @@ def link_registry_rows(v, book, version, sheets):
         _save_links(v, book, version, title, {row: record["equipment_id"] for row, record in records.items() if record})
 
 
-def _sync(v, book, version, title, sheet_rows, fields, command):
+def _sync(v, book, version, title, sheet_rows, fields, command, inserted=None):
     lock_registry_catalog(v.session, v.principal.site_id)
     originals = {number: _values(cells) for number, cells in sheet_rows[1:]}
     records = _records(v, book, version, title,
@@ -151,11 +152,12 @@ def _sync(v, book, version, title, sheet_rows, fields, command):
     all_columns = {field: column for column, field in fields.items()}
     systems = {row.code: row for row in v.rows("engineering_systems")}
     updates, added, links = {}, [], {}
-    ordered = [(item.row, item.registry_revision, item.values, False) for item in command.edits]
-    ordered += [(max(number for number, _ in sheet_rows) + i + 1, None, values, True)
-                for i, values in enumerate(command.added)]
+    ordered = [(item.row, item.registry_revision, item.values, False, False) for item in command.edits]
+    ordered += [(number, None, values, True, True) for number, values in (inserted or {}).items()]
+    last_row = max((number for number, _ in sheet_rows), default=0)
+    ordered += [(last_row + i + 1, None, values, True, False) for i, values in enumerate(command.added)]
     dirty = set()
-    for number, revision, values, is_new in ordered:
+    for number, revision, values, is_new, explicit in ordered:
         if not is_new and number not in originals:
             raise HTTPException(422, f"Строка {number}: заголовок или отсутствующая строка.")
         if any(fields.get(column) not in WRITABLE for column in values):
@@ -201,7 +203,10 @@ def _sync(v, book, version, title, sheet_rows, fields, command):
                 merged[all_columns[field]] = str(value)
         diff = {column: value for column, value in merged.items() if value != original.get(column, "")}
         if is_new:
-            added.append(diff)
+            if explicit:
+                updates[number] = diff
+            else:
+                added.append(diff)
         else:
             updates[number] = diff
     return updates, added, links
@@ -230,7 +235,7 @@ def register_routes(app, views):
                         continue
                     if len(matches) == 500:
                         return dict(matches=matches, truncated=True)
-                    matches.append(dict(sheet=title, number=number, key=key, offset=index // PORTION * PORTION))
+                    matches.append(dict(sheet=title, number=number, key=key, offset=0))
         return dict(matches=matches, truncated=False)
 
     @app.get(path)
@@ -249,11 +254,8 @@ def register_routes(app, views):
         registered = bool(fields or related)
         headers = _values(rows[0][1]) if registered else {}
         display = rows[1:] if registered else rows
-        if row is not None:
-            found = next((index for index, (number, _cells) in enumerate(display) if number == row), None)
-            if found is not None:
-                offset = found // PORTION * PORTION
-        page = display[offset:offset + PORTION]
+        # The browser editor loads the full sheet in one response: no page offset.
+        page = display
         records = (_records(v, book_id, version, title, [(n, _values(cells)) for n, cells in page], fields)
                    if fields and latest == version else {})
         related_rows = (read_related(v,title,[(n,_values(cells)) for n,cells in page],related,reading=True)
@@ -280,11 +282,11 @@ def register_routes(app, views):
                     if len(matches) == 500:
                         truncated = True
                         break
-                    matches.append(dict(number=number, key=key, offset=index // PORTION * PORTION))
+                    matches.append(dict(number=number, key=key, offset=0))
                 if truncated:
                     break
         response.headers.update(CACHE)
-        return dict(sheets=names, sheet=title, total=len(display), limit=PORTION, offset=offset, latest_version=latest, registry=registered,
+        return dict(sheets=names, sheet=title, total=len(display), limit=len(display), offset=0, latest_version=latest, registry=registered,
                     registry_kind="equipment" if fields else "maintenance" if related and title==WORKS else "part" if related else None,
                     appearance=appearance, matches=matches, matches_truncated=truncated,
                     can_add=max((n for n, _ in rows), default=0)<1048576 and not cell_is_protected("A", max((n for n, _ in rows), default=0)+1, spans),
@@ -314,6 +316,8 @@ def register_routes(app, views):
         actor, site = v.principal.user_id, v.principal.site_id
         identity = uuid5(NAMESPACE_URL, f"fixrate:workbook-cells:{site}:{actor}:{book_id}:{command.request_id}")
         identity_fields = command.model_dump(mode="json")
+        if not command.inserts:
+            identity_fields.pop("inserts")
         if command.schedule_options is None:
             identity_fields.pop("schedule_options")
         if command.publish_schedule:
@@ -371,18 +375,27 @@ def register_routes(app, views):
                 related = columns_for(title, rows)
             updates, added, links = ({event.row: event.values for event in command.edits}, command.added, {})
             affected = 0
+            removed = command.removed
+            plan = plan_row_inserts(command, content, title, rows, spans, registered=bool(fields or related))
+            if plan is not None:
+                outcome, command = plan
+                content, rows, spans = outcome.content, outcome.rows, outcome.spans
+                removed = command.removed
+            inserted = outcome.inserted if plan is not None else None
             if fields:
-                if command.removed:
+                if removed:
                     raise HTTPException(422,"Оборудование выводят из эксплуатации через поле «Состояние».")
-                updates, added, links = _sync(v, book_id, version, title, rows, fields, command)
+                updates, added, links = _sync(v, book_id, version, title, rows, fields, command, inserted=inserted)
                 affected = len(links)
             elif related:
                 lock_registry_catalog(v.session,v.principal.site_id)
-                updates, added, affected = apply_related(v,title,rows,related,command)
+                updates, added, affected = apply_related(v,title,rows,related,command,inserted=inserted)
+            elif plan is not None:
+                updates, added = {**outcome.edits, **outcome.inserted}, command.added
             try:
                 updated = content
-                if updates or added or command.removed:
-                    updated = patch_sheet(content,title,rows,spans,updates,added,command.removed,validate_result=False)
+                if updates or added or removed:
+                    updated = patch_sheet(content,title,rows,spans,updates,added,removed,validate_result=False)
                 _, final_sheets = _checked(original["filename"], updated)
             except ValueError as error:
                 raise HTTPException(422, str(error)) from None
@@ -407,11 +420,8 @@ def register_routes(app, views):
             saved = append_version(v, book_id, current, updated, sha256(updated).hexdigest(), options,
                                    sheet_count=len(final_sheets), include_analysis=include_analysis)
             if saved["version"] != current:
-                v.session.execute(text("""
-                    INSERT INTO source_workbook_equipment(site_id,book_id,version,sheet_name,row_number,equipment_id)
-                    SELECT site_id,book_id,:version,sheet_name,row_number,equipment_id FROM source_workbook_equipment
-                    WHERE site_id=:site AND book_id=:book AND version=:base
-                """), dict(site=site, book=book_id, base=current, version=saved["version"]))
+                copy_workbook_links(v, book_id, current, saved["version"], title,
+                                    outcome.blocks if plan is not None else [])
             _save_links(v, book_id, saved["version"], title, links)
             last_row = max((number for number, _ in rows), default=0) + len(added)
             schedule = None
@@ -422,7 +432,8 @@ def register_routes(app, views):
             v.repo.add("audit_events", audit_event_id=identity, site_id=site, actor_type="user", actor_user_id=actor,
                        entity_type="source_workbooks", entity_id=book_id, action="save_cells",
                        after_snapshot=dict(digest=digest, base=version, version=saved["version"],
-                                           registry_saved=affected, last_row=last_row, removed=len(command.removed), reason=command.reason,
+                                           registry_saved=affected, last_row=last_row, removed=len(removed), reason=command.reason,
+                                           inserted=sum(len(item.values) for item in command.inserts),
                                            renamed_sheet=command.rename_sheet, deleted_sheet=command.sheet if command.delete_sheet else None,
                                            schedule=schedule, document_type=saved["document_type"]))
             return dict(workbook=saved, registry_saved=affected, last_row=last_row, schedule=schedule)

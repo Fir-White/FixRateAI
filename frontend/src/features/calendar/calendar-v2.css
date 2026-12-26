@@ -28,7 +28,7 @@
 .fr-content-v2 .fr-calendar-disclaimer { font-size: 14px; }
 .fr-content-v2 .fr-matrix-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .fr-content-v2 .fr-matrix-controls p { flex-basis: 100%; color: var(--fr2-muted); font-size: 13px; }
-.fr-content-v2 .fr-matrix-scroll { overflow: auto; max-width: 100%; }
+.fr-content-v2 .fr-matrix-scroll { overflow: auto; max-width: 100%; overscroll-behavior: auto; }
 .fr-content-v2 .fr-matrix-scroll table { table-layout: fixed; border-collapse: collapse; width: max-content; font-size: 14px; }
 .fr-content-v2 .fr-matrix-scroll th, .fr-content-v2 .fr-matrix-scroll td { width: 72px; min-width: 72px; padding: 12px 8px; border: 1px solid var(--fr2-line); vertical-align: top; overflow-wrap: anywhere; }
 .fr-content-v2 .fr-matrix-scroll th:first-child { width: 300px; min-width: 300px; max-width: 300px; text-align: left; font-weight: 400; position: sticky; left: 0; z-index: 1; background: var(--fr2-surface); box-shadow: 1px 0 var(--fr2-line); }

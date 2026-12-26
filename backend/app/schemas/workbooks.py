@@ -145,6 +145,12 @@ class WorkbookScheduleOptions(BaseModel):
     )
 
 
+class WorkbookRowInsert(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    before_row: int = Field(ge=1, le=1048576)
+    values: list[dict[ColumnName, CellValue]] = Field(min_length=1, max_length=100)
+
+
 class WorkbookCellsSave(BaseModel):
     model_config = ConfigDict(extra="forbid")
     sheet: str = Field(min_length=1, max_length=255)
@@ -155,6 +161,7 @@ class WorkbookCellsSave(BaseModel):
     edits: list[WorkbookRowEdit] = Field(default_factory=list, max_length=100)
     added: list[dict[ColumnName, CellValue]] = Field(default_factory=list, max_length=100)
     removed: dict[int, str | None] = Field(default_factory=dict, max_length=100)
+    inserts: list[WorkbookRowInsert] = Field(default_factory=list, max_length=100)
     reason: str | None = Field(default=None, min_length=1, max_length=2000)
     sync_schedule: bool = False
     document_type: WorkbookType | None = None
@@ -169,13 +176,21 @@ class WorkbookCellsSave(BaseModel):
         if (self.document_type is None) != (self.expected_type is None) or (self.document_type is not None and not self.sync_schedule):
             raise ValueError("Укажите исходный и новый тип графика при сохранении.")
         if self.rename_sheet is not None or self.delete_sheet:
-            if (self.rename_sheet is not None and self.delete_sheet) or self.new_sheet or self.edits or self.added or self.removed:
+            if (self.rename_sheet is not None and self.delete_sheet) or self.new_sheet or self.edits or self.added or self.removed or self.inserts:
                 raise ValueError("Структуру книги меняют отдельно от других правок.")
             return self
+        if self.inserts and self.new_sheet:
+            raise ValueError("Новый лист нельзя одновременно заполнять вставкой строк.")
+        inserted_count = sum(len(item.values) for item in self.inserts)
+        if inserted_count + len(self.added) > 100:
+            raise ValueError("За одно сохранение можно добавить не более 100 строк.")
         if len({item.row for item in self.edits}) != len(self.edits):
             raise ValueError("Повтор строки в правках.")
-        cells = [value for change in (*[item.values for item in self.edits], *self.added) for value in change.values()]
-        if (not cells and not self.new_sheet and not self.removed and not self.sync_schedule) or len(cells) > 1000 or sum(map(len, cells)) > 250000:
+        cells = [value for change in (*[item.values for item in self.edits], *self.added,
+                                      *(values for item in self.inserts for values in item.values))
+                 for value in change.values()]
+        if ((not cells and not self.new_sheet and not self.removed and not self.sync_schedule
+             and not inserted_count) or len(cells) > 1000 or sum(map(len, cells)) > 250000):
             raise ValueError("За одно сохранение можно изменить до 1000 ячеек.")
         if any(not values or not any(value.strip() for value in values.values()) for values in self.added):
             raise ValueError("Заполните новые строки или уберите их.")

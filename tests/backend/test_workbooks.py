@@ -311,13 +311,14 @@ def test_workbook_search_and_safe_sheet_changes_preserve_versions(workbook_site)
     versions = f"{BASE}/{identity}/versions"
     endpoint = versions + "/1/cells"
     view = chief.get(endpoint, params={"find": "НАЙТИ НАСОС"}).json()
-    assert view["matches"] == [dict(number=111, key="A", offset=100)]
+    assert len(view["rows"]) == 111
+    assert view["matches"] == [dict(number=111, key="A", offset=0)]
     located = chief.get(endpoint, params={"row": 111}).json()
-    assert located["offset"] == 100 and any(row["number"] == 111 for row in located["rows"])
+    assert located["offset"] == 0 and len(located["rows"]) == 111 and any(row["number"] == 111 for row in located["rows"])
     search = chief.get(versions + "/1/search", params={"q": "насос"})
     assert search.status_code == 200
     assert search.json() == {"matches": [
-        dict(sheet="Январь", number=111, key="A", offset=100),
+        dict(sheet="Январь", number=111, key="A", offset=0),
         dict(sheet="Февраль", number=1, key="A", offset=0),
     ], "truncated": False}
     assert view["appearance"]["can_rename"] and view["appearance"]["can_delete"]
