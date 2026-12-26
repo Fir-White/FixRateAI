@@ -17,7 +17,7 @@
 - **Исправления по Bandit:**
   - добавлен закреплённый `defusedxml==0.7.1` в `requirements.txt` и `deploy/requirements-core.lock`;
   - разбор XLSX/DOCX/XML переведён на `defusedxml` с `forbid_dtd=True`: `catalog_excel.py`, `instruction_files.py`, `integration/source_import.py`, `workbook_cells.py`, а также `scripts/export_erd.py` и `scripts/validate_artifacts.py` (доверенные draw.io-артефакты);
-  - MD5 для детерминированных идентификаторов/признаков помечен `usedforsecurity=False` (`integration/demo.py`, `ml_service/app/forecast/features.py`);
+  - MD5 для детерминированных идентификаторов/признаков помечен `usedforsecurity=False` (`integration/demo.py`, `ml_service/app/forecast/features.py`); ложное срабатывание CodeQL на `demo_id` подавлено inline-комментарием `# codeql[py/weak-sensitive-data-hashing]` с обоснованием (детерминированный UUID синтетических демо-данных, не security-хеш).
   - для внешних URL в скриптах добавлена проверка схемы (`https` для релизных ассетов, `http/https` для Ollama) и точечные `# nosec B310` для loopback-проверок; путь heartbeat worker вынесен в `tempfile.gettempdir()`; намеренное прослушивание `0.0.0.0` в контейнерных entrypoint-скриптах помечено `# nosec B104`.
 - **Зависимости:**
   - `requirements.txt`: `filelock==4.2.5` → `4.3.0` (исправляет все 30 записей);
