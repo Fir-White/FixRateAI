@@ -124,6 +124,7 @@ def extra_tools(T,P,ALL,PLAN,EDIT,OPERATE):
       T('workbook_norm_decide','Принять, исправить на подтверждённое основание или отклонить кандидат нормы Excel; не утверждает регламент и не публикует ППР','POST',VERSION+'/preparation/row-links/{row}/norm-review',CHIEF,'write'),
       T('workbook_versions','Получить историю версий исходной книги Excel','GET',VERSIONS,('chief_engineer','engineer')),
       T('workbook_version','Проверить метаданные указанной версии книги','GET',VERSION,('chief_engineer','engineer')),
+      T('workbook_version_restore','Восстановить выбранную сохранённую версию книги Excel как новую версию; требуется подтверждение','POST',VERSION+'/restore',CHIEF,'write',before='workbook_version'),
       T('workbook_version_diff','Сравнить две сохранённые версии Excel. Только сводка и защищённая ссылка; без содержимого ячеек','GET',VERSION+'/diff',('chief_engineer','engineer')),
       T('workbook_download','Скачать указанную версию книги Excel','GET',VERSION+'/xlsx',('chief_engineer','engineer')),
       T('workbook_cells','Показать лист и строки сохранённого Excel, включая связанную версию оборудования','GET',VERSION+'/cells',('chief_engineer','engineer')),

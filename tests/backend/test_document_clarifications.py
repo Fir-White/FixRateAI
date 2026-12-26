@@ -327,7 +327,8 @@ def test_staffing_preview_and_partial_plan_with_unplaced_reasons(registration, w
     assert enough["current"]["deficit_minutes"] == 0.0
     with engine.connect() as conn:
         assert conn.scalar(text("SELECT count(*) FROM training_plan_versions WHERE site_id=:site"), ids) == 0
-        assert conn.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"), ids) == 0
+        # #29 creates provisional equipment cards from the three timed child points of the route.
+        assert conn.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"), ids) == 3
 
     # Unknown durations stay visible and are not counted as zero load.
     unknown_book, _ = schedule_book()
@@ -510,7 +511,8 @@ def test_norm_scope_and_group_scope_answers_recompute_plan(registration, workboo
     assert [float(split_tasks[row]["minutes"]) for row in (5, 6, 7)] == [180.0, 180.0, 180.0]
     assert all(split_tasks[row].get("split_from") == 4 for row in (5, 6, 7))
     with engine.connect() as conn:
-        assert conn.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"), ids) == 0
+        # #29 creates provisional equipment cards from the three timed child points of the route.
+        assert conn.scalar(text("SELECT count(*) FROM equipment WHERE site_id=:site"), ids) == 3
 
 
 def repro29_book():
@@ -536,11 +538,21 @@ def repro29_book():
     return book_bytes(book)
 
 
+def _add_training_worker(workbook_site, ids):
+    from tests.backend.test_draft_plans import worker
+    user = worker(workbook_site, "Учебный исполнитель")
+    with workbook_site[0].begin() as conn:
+        conn.execute(text("INSERT INTO training_site_workers(site_id,slot,user_id) VALUES (:site,1,:user)"),
+                     dict(ids, user=user))
+    return user
+
+
 @pytest.mark.parametrize("managed", [True], indirect=True)
 def test_workbook_edit_preserves_confirmed_clarifications_and_reopens_only_changed_rows(
     registration, workbook_site, managed
 ):
     register, engine, admin, ids = registration
+    _add_training_worker(workbook_site, ids)
     original, _ = repro29_book()
     (item,) = register(uuid4(), [("synthetic_repro29_v1.xlsx", original)])
     assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
@@ -563,6 +575,8 @@ def test_workbook_edit_preserves_confirmed_clarifications_and_reopens_only_chang
 
     # Calculate, approve, release and assign work orders on v1.
     plan_api = path_v1 + "/training-plan"
+    roster_key = admin.chief.get(plan_api).json()["roster_key"]
+    assert roster_key
     assert admin.chief.post(plan_api, json=dict(action="calculate", expected_revision=0,
                                                 request_id=str(uuid4()))).status_code == 200
     assert admin.chief.post(plan_api, json=dict(action="approve", expected_revision=1,
@@ -570,6 +584,7 @@ def test_workbook_edit_preserves_confirmed_clarifications_and_reopens_only_chang
     assert admin.chief.post(plan_api, json=dict(action="release", expected_revision=2,
                                                 request_id=str(uuid4()))).status_code == 200
     assert admin.chief.post(plan_api, json=dict(action="assign", expected_revision=3,
+                                                roster_key=roster_key,
                                                 request_id=str(uuid4()))).status_code == 200
     with engine.connect() as conn:
         orders_before = conn.scalar(text("SELECT count(*) FROM work_orders WHERE site_id=:site"), ids)
@@ -620,7 +635,7 @@ def test_workbook_edit_preserves_confirmed_clarifications_and_reopens_only_chang
         params={"include_analysis": "true"},
         json=dict(sheet="ГрафикТО_Репро29", request_id=str(uuid4()), edits=[
             dict(row=4, values={"B": "Новая операция без нормы"}),
-            dict(row=9, values={"C": "ТО2"}),
+            dict(row=9, values={"C": "ТО2", "T": "ТО2"}),
         ]),
     )
     assert saved_v3.status_code == 200, saved_v3.text
@@ -637,7 +652,9 @@ def test_workbook_edit_preserves_confirmed_clarifications_and_reopens_only_chang
     path_v3 = BASE + "/" + analysis_v3
     v3_clars = admin.chief.get(path_v3 + "/clarifications").json()["items"]
     open_v3 = [c for c in v3_clars if c.get("status") in (None, "open", "partially_resolved")]
-    assert len(open_v3) == 1 and open_v3[0]["kind"] == "duration" and open_v3[0]["affected_rows"] == [4]
+    assert len(open_v3) == 1 and open_v3[0]["kind"] == "duration" and open_v3[0]["affected_rows"] == [4], [
+        (c["kind"], c.get("affected_rows"), c.get("status"), c.get("detail")) for c in open_v3
+    ]
     v3_tasks = {t["row"]: t for t in admin.chief.get(path_v3 + "/source-calendar").json()["calendar"]["tasks"]}
     assert float(v3_tasks[5]["minutes"]) == 30.0
     assert v3_tasks[9]["kind"] == "ТО2"
@@ -751,6 +768,7 @@ def test_issue48_tor_clarification_choice_is_saved_and_used(registration, workbo
 
 def _prepare_repro29_v1_and_v2(registration, workbook_site):
     register, engine, admin, ids = registration
+    _add_training_worker(workbook_site, ids)
     original, _ = repro29_book()
     (item,) = register(uuid4(), [("synthetic_repro29_v1.xlsx", original)])
     assert process(engine, claim(engine, site_id=ids["site"]), workbook_site[1].state.models)
@@ -905,7 +923,7 @@ def test_issue29_started_or_foreign_orders_block_replacement(registration, workb
             planned_start_at,planned_end_at,regulatory_deadline_at,required_people_snapshot,norm_hours_snapshot,
             norm_hours_basis_snapshot,operation_snapshot)
             VALUES (:site,:wo,:sys,'manual','assigned',:actor,:s,:e,:e,1,1,'per_person',
-                    '{"code":"MANUAL-001","title":"Внеплановый ремонт"}'::jsonb)"""),
+                    '{"code":"MANUAL-001","title":"Внеплановый ремонт","training_segment":"manual-foreign"}'::jsonb)"""),
             dict(ids, wo=foreign_wo, sys=sample["system_id"], actor=ids["chief"],
                  s=sample["start_at"], e=sample["end_at"]))
         conn.execute(text("""INSERT INTO work_assignments(site_id,work_order_id,user_id,assigned_by,start_at,end_at,reason)

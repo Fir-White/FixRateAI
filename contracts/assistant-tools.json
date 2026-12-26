@@ -10139,6 +10139,47 @@
       "operator": "unavailable"
     },
     {
+      "name": "workbook_version_restore",
+      "title": "Восстановить выбранную сохранённую версию книги Excel как новую версию; требуется подтверждение",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/restore",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.restore_version",
+      "operation_id": "restore_version_api_v1_maintenance_workbooks__book_id__versions__version__restore_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "include_analysis"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "workbook_version",
+      "operator": "unavailable"
+    },
+    {
       "name": "workbook_version_diff",
       "title": "Сравнить две сохранённые версии Excel. Только сводка и защищённая ссылка; без содержимого ячеек",
       "method": "GET",

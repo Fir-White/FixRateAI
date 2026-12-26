@@ -692,7 +692,7 @@ def register_clarification_routes(app, views, base, load_plan):
                       AND (
                           (analysis_id=:analysis OR (:profile <> '' AND profile_signature=:profile))
                           AND (match->>'clarification_id'=:clarification OR match->>'clarification_id' IS NULL)
-                          OR (:rule_id IS NOT NULL AND rule_id=CAST(:rule_id AS uuid))
+                          OR rule_id=CAST(:rule_id AS uuid)
                       )
                 """), dict(site=site, analysis=analysis_id, kind=kind,
                            clarification=clarification_id, profile=plan.get("profile_signature") or "",
