@@ -1,5 +1,13 @@
 # Запуск и эксплуатация
 
+## Локальный ИИ-контур по умолчанию (issue #39)
+
+Основной рабочий режим — `FIXRATE_LLM_LOCAL_ONLY=1` (так задают `compose.yaml`, `compose.ollama.yaml`, `scripts/start_local.py` и `.env.example`). В этом режиме внешние ИИ-провайдеры (AI Tunnel, GigaChat и любые внешние API) отключены fail-closed: их конфигурация и клиенты не создаются, сетевой вызов не выполняется, а вызывающий код получает явную ошибку `EXTERNAL_LLM_DISABLED` или статус `unavailable`. Единый разбор флага и проверка находятся в `ml_service/app/providers/policy.py`; помощник `start_local.py` принудительно включает локальный профиль, очищает внешние ключи и при наличии `var/ollama-chat/model.json` подставляет закреплённые `OLLAMA_CHAT_MODEL`/`OLLAMA_CHAT_DIGEST` и `OLLAMA_VISION_*`.
+
+Подготовка локальной модели выполняется отдельной командой (не HTTP-запросом приложения): `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start_ollama_chat.ps1` запускает Ollama на `127.0.0.1:11434`, скачивает/фиксирует `qwen3.5:4b-q4_K_M` (digest в `var/ollama-chat/model.json`), после чего запросы не требуют интернета. На машине с RTX 4050 Laptop 6 ГБ закреплённая модель проходит текстовые, JSON-schema, tool-calling и vision-проверки; digest модели проверяется перед каждым вызовом, `OLLAMA_NO_CLOUD=1`, скачивание весов во время запроса запрещено. Результаты замеров и ограничения качества — в `tests/backend/test_document_local_ai.py` и `docs/service/verification.md`.
+
+Документный семантический анализ (`DOCUMENT_AI_PROVIDER=local`) использует локальный транспорт `backend/app/document_analysis/local_ai.py` через ту же закреплённую Ollama. Если модель недоступна, не настроена или вернула ошибку, worker сохраняет детерминированный результат `analyze_local` и добавляет явный код `LOCAL_AI_*` в `manifest.issues`; внешний провайдер не вызывается и данные книги не покидают машину. Для локального фотоанализа и расчёта ТО по умолчанию используются `PHOTO_REVIEW_PROVIDER=ollama` и `FORECAST_PROVIDER=rf`; готовый локальный vision-профиль включается `scripts/prepare_local_vision.py` и `start_local.py --local-vision`. Облачный контур включается только явным `--cloud-ai` или `FIXRATE_CLOUD_AI=true` и отдельным допуском по TL04.
+
 ## Диагностика GigaChat для документов
 
 Адаптер пока не подключён к загрузке книг. Из корня в PowerShell задайте `$env:PYTHONPATH='backend'` и запустите `python -m app.document_analysis.gigachat`. Без флагов сеть не используется. Для Compose в уже запущенном контейнере: `docker compose exec app python -m app.document_analysis.gigachat`. Наличие ключа не разрешает обработку документов.

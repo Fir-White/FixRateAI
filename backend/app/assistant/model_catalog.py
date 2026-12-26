@@ -7,6 +7,7 @@ from urllib.error import HTTPError,URLError
 from urllib.parse import urlsplit
 from fastapi import HTTPException
 from ml_service.app.providers.aitunnel import AITunnelConfig,NoRedirect
+from ml_service.app.providers.policy import is_local_only
 
 MODEL=re.compile(r'^[A-Za-z0-9._][A-Za-z0-9._:/-]{0,127}$')
 DIGEST=re.compile(r'^(?:sha256:)?[0-9a-f]{64}$')
@@ -54,6 +55,8 @@ def local_catalog():
     return sorted(rows,key=lambda row:row['id'].casefold())
 
 def cloud_catalog():
+    if is_local_only():
+        raise CatalogFailure('EXTERNAL_LLM_DISABLED')
     config=AITunnelConfig.from_environment('chat')
     if not config.api_key:raise CatalogFailure('AITUNNEL_NOT_CONFIGURED')
     allowed=request_json(config.base_url+'/models',key=config.api_key)
@@ -89,6 +92,14 @@ def cache_for(app):
 
 def provider_catalog(app,provider,refresh=False):
     cache=cache_for(app)
+    if provider != 'ollama' and is_local_only():
+        return {
+            "id": provider,
+            "name": 'Локальные модели' if provider == 'ollama' else 'AI Tunnel',
+            "status": 'unavailable',
+            "models": [],
+            "error_code": 'EXTERNAL_LLM_DISABLED',
+        }
     key=(provider,hashlib.sha256((os.environ.get('AITUNNEL_API_KEY') or os.environ.get('AI_TUNNEL_API_KEY') or '').encode()).hexdigest()) if provider=='aitunnel' else (provider,os.environ.get('OLLAMA_CHAT_BASE_URL',os.environ.get('OLLAMA_BASE_URL','http://127.0.0.1:11434')))
     with cache.provider_locks[provider]:
         with cache.lock:hit=cache.entries.get(key)
@@ -114,6 +125,8 @@ def catalog(app,refresh=False,q=''):
     return dict(providers=providers)
 
 def validate_choice(app,provider,model):
+    if provider != 'ollama' and is_local_only():
+        raise HTTPException(503, 'EXTERNAL_LLM_DISABLED: выбран локальный режим, внешние ИИ-провайдеры отключены.')
     group=provider_catalog(app,provider)
     if group['status']!='ready':raise HTTPException(503,'Не удалось проверить список моделей этого провайдера. Повторите обновление списка.')
     item=next((m for m in group['models'] if m['id']==model and m['selectable']),None)
@@ -138,6 +151,8 @@ def model_supports_vision(app,selection):
     provider=selection.get('provider')
     model=selection.get('model')
     if not provider or not model:
+        return False
+    if provider != 'ollama' and is_local_only():
         return False
     if provider=='aitunnel':
         from ml_service.app.providers.aitunnel import AITunnelConfig

@@ -5,6 +5,7 @@ repos:
     rev: v0.17.5
     hooks:
       - id: ruff-check
+        args: ["--select=E9,F63,F7,F82"]
         files: ^(backend|scripts|tests/backend)/.*\.py$
         args: ["--select", "E9,F63,F7,F82"]
 

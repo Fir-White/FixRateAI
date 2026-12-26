@@ -2,6 +2,8 @@
 services:
   app:
     environment:
+      FIXRATE_LLM_LOCAL_ONLY: '1'
+      DOCUMENT_AI_PROVIDER: local
       ASSISTANT_PROVIDER: ollama
       OLLAMA_CHAT_BASE_URL: ${OLLAMA_CHAT_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen3.5:4b-q4_K_M}
@@ -15,3 +17,7 @@ services:
       OLLAMA_VISION_DIGEST: ${OLLAMA_CHAT_DIGEST:?Pin the downloaded local model manifest}
       PHOTO_REVIEW_TIMEOUT_SECONDS: "120"
       FORECAST_TIMEOUT_SECONDS: "2"
+      # No external AI credentials are passed to the local profile.
+      AITUNNEL_API_KEY: ''
+      AI_TUNNEL_API_KEY: ''
+      GIGACHAT_CREDENTIALS: ''

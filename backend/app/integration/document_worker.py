@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from threading import Event, Thread
+from time import monotonic
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -20,6 +21,8 @@ from app.document_analysis.ir import build_ir, bind_material_rows
 from app.config import RuntimeSettings
 from app.security.permissions import permits
 from app.security.sessions import role_is_enabled
+from .document_local_semantic import analyze_local_semantic
+from .document_registry_checks import _registry_basis, _registry_columns
 
 
 log = logging.getLogger("app.document_analysis")
@@ -137,53 +140,6 @@ def _region_result(engine,job,checksum,digest,fingerprint,reply=None,*,template=
             dict(params,reply=json.dumps({"column_roles":reply} if template else reply)))
 
 
-def _registry_columns(document, title, sheet):
-    from .workbook_grid import REQUIRED, FIELDS
-    if sheet.state!="visible" or sheet.rows.get(1,{}).get("hidden") or sheet.merges:
-        return {}
-    found={}
-    for address,cell in sheet.cells.items():
-        match=CELL.fullmatch(address)
-        # Origin-bearing tables must pass the full verified-row path, never the legacy matcher.
-        if cell.text=="Происхождение" or (match and match[2]!="1" and cell.text in REQUIRED):
-            return {}
-        if not match or match[2]!="1" or cell.text not in REQUIRED|{"ID здания","Серийный номер","Система"}:
-            continue
-        field=FIELDS[cell.text]
-        if field in found:
-            return {}
-        try:
-            document.evidence(title,address,cell.text,0,len(cell.text))
-        except ValueError:
-            return {}
-        found[field]=match[1]
-    return found if all(FIELDS[label] in found for label in REQUIRED) else {}
-
-
-def _registry_basis(document,title,sheet,columns,address,target):
-    from app.workbook_cells import column_index
-    col,row=CELL.fullmatch(address).groups()
-    if (col!=columns.get("asset_code") or row=="1" or sheet.rows.get(int(row),{}).get("hidden")
-            or any(first<=column_index(c)<=last for first,last,hidden,_ in sheet.columns if hidden
-                   for c in columns.values())):
-        return None
-    values={}
-    for field,c in columns.items():
-        cell=sheet.cells.get(c+row)
-        if field=="serial_number" and (not cell or not cell.text):
-            continue
-        if not cell or not cell.text:
-            return None
-        document.evidence(title,c+row,cell.text,0,len(cell.text))
-        values[field]=cell.text
-    if "site_id" in values and values["site_id"]!=str(target["site_id"]):
-        return {"foreign_site":True}
-    if any(value!=target[field] for field,value in values.items()
-           if field!="site_id" and (field!="serial_number" or target[field])):
-        return {"conflict":True}
-    return dict(row=int(row),columns=columns,equipment_id=str(target["equipment_id"]),revision=target["revision"])
-
-
 def _apply_links(conn,job,models=None):
     """Apply a complete connected package before projecting evidence links."""
     if not permits("chief_engineer","edit_equipment"):
@@ -290,31 +246,35 @@ def process(engine, job, models=None, shutdown=None):
                         f"SELECT true FROM workbook_analysis_runs WHERE {_CURRENT} FOR UPDATE"),job):
                     return False
                 store(conn,job["site_id"],job["analysis_id"],calendar)
-        settings=RuntimeSettings.from_environment().document_ai if job["external_consent"] else None
-        if settings:
+        settings=RuntimeSettings.from_environment().document_ai
+        local_mode=bool(settings.local_only or settings.provider=="local")
+        if not local_mode:
             settings=ai_settings.apply_document_model(settings,stored_ai_model)
-            settings=replace(settings,credentials=stored_ai_credentials)
-            if source["single_request"]:
-                settings=replace(settings,max_requests=1,retries=0)
+        settings=replace(settings,credentials=stored_ai_credentials)
+        if source["single_request"]:
+            settings=replace(settings,max_requests=1,retries=0)
         release=None
-        if settings:
+        if job["external_consent"] and not local_mode:
             release=(technical_cells(document) if auto_release_enabled()
                      else released_cells(job["site_id"],document.sha256))
         local_reason = None
-        if settings and (settings.local_only or settings.provider == "local"):
-            local_reason = "EXTERNAL_DISABLED"
-        elif settings and not settings.credentials:
-            local_reason = "EXTERNAL_NOT_CONFIGURED"
-        elif settings and (not release or source["input_digest"]!=analysis_digest(
-                job["site_id"],document.sha256,"chief_engineer",True)):
-            local_reason = "EXTERNAL_SCOPE_POLICY_REQUIRED"
+        if job["external_consent"]:
+            if local_mode:
+                local_reason = "EXTERNAL_DISABLED"
+            elif not settings.credentials:
+                local_reason = "EXTERNAL_NOT_CONFIGURED"
+            elif not release or source["input_digest"]!=analysis_digest(
+                    job["site_id"],document.sha256,"chief_engineer",True):
+                local_reason = "EXTERNAL_SCOPE_POLICY_REQUIRED"
+        latest={}
+        def publish(progress):
+            latest.update(progress)
         if job["external_consent"] and not local_reason:
             cancel, stop = shutdown or Event(), Event()
             monitor=Thread(target=_monitor,args=(engine,job,cancel,stop),daemon=True)
             monitor.start()
             try:
                 dispatched=False
-                latest={}
                 def reserve(tokens):
                     nonlocal dispatched
                     _reserve(engine,job,document.sha256,source["input_digest"],tokens)
@@ -379,7 +339,24 @@ def process(engine, job, models=None, shutdown=None):
                 stop.set()
                 monitor.join(timeout=5)
         else:
-            semantic = analyze_local(document)
+            if local_mode:
+                cancel, stop = shutdown or Event(), Event()
+                monitor=Thread(target=_monitor,args=(engine,job,cancel,stop),daemon=True)
+                monitor.start()
+                try:
+                    semantic = analyze_local_semantic(
+                        document,
+                        settings,
+                        calendar=saved_calendar or calendar,
+                        cancel=cancel,
+                        deadline=monotonic() + max(60.0, min(float(settings.timeout), 600.0)),
+                        progress=publish,
+                    )
+                finally:
+                    stop.set()
+                    monitor.join(timeout=5)
+            else:
+                semantic = analyze_local(document)
             if local_reason:
                 semantic["issues"].append(local_reason)
         # Exact registry codes are evidence-backed candidates, never a write to
@@ -429,8 +406,10 @@ def process(engine, job, models=None, shutdown=None):
                         relation_count=len(semantic["relations"]),candidate_count=len(semantic["nodes"]))
         if "engineering" in semantic:
             manifest["engineering"]=semantic["engineering"]
-            publish(dict(latest,done=latest["steps"]-1,stage="save"))
-            manifest["progress"]=dict(latest,done=latest["steps"],stage="complete")
+            publish(dict(latest,done=latest.get("steps",0)-1,stage="save"))
+            manifest["progress"]=dict(latest,done=latest.get("steps",0),stage="complete")
+        if semantic.get("local_model"):
+            manifest["local_model"]=semantic["local_model"]
         error = None
     except AnalysisLimit:
         manifest, error = None, "ANALYSIS_LIMIT"

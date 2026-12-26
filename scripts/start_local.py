@@ -5,6 +5,7 @@ from datetime import datetime,timezone
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import socket
@@ -38,6 +39,8 @@ def read_runtime_values(path):
 AI_KEYS = ("AITUNNEL_API_KEY", "AI_TUNNEL_API_KEY", "AITUNNEL_BASE_URL", "AITUNNEL_VISION_MODEL",
            "ASSISTANT_PROVIDER", "OLLAMA_CHAT_BASE_URL", "OLLAMA_CHAT_MODEL", "OLLAMA_CHAT_DIGEST", "OLLAMA_CHAT_NUM_CTX", "OLLAMA_CHAT_TIMEOUT_SECONDS",
            "AITUNNEL_CHAT_MODEL", "AITUNNEL_FORECAST_MODEL", "AITUNNEL_TIMEOUT_SECONDS", "AITUNNEL_REASONING_EFFORT", "FIXRATE_CLOUD_AI",
+           "FIXRATE_LLM_LOCAL_ONLY", "DOCUMENT_AI_PROVIDER", "PHOTO_REVIEW_PROVIDER", "FORECAST_PROVIDER",
+           "OLLAMA_BASE_URL", "OLLAMA_VISION_MODEL", "OLLAMA_VISION_DIGEST",
            "MAINTENANCE_SCHEDULER", "COMPONENT_REPLACEMENT_NOTIFICATIONS")
 
 
@@ -47,6 +50,50 @@ def read_ai_environment(path, environment=None):
     current = os.environ if environment is None else environment
     return {key: current.get(key, values.get(key)) for key in AI_KEYS
             if current.get(key, values.get(key)) is not None}
+
+
+def prepared_local_model(path=None):
+    """Read pinned local model metadata written by start_ollama_chat.ps1."""
+    source = Path(path) if path is not None else ROOT/"var/ollama-chat/model.json"
+    try:
+        data = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    model = str(data.get("model", "")).strip()
+    digest = str(data.get("digest", "")).strip()
+    base = str(data.get("docker_url") or "http://host.docker.internal:11434").rstrip("/")
+    if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+            or not re.fullmatch(r"[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+", model)
+            or "cloud" in model.casefold()
+            or not re.fullmatch(r"http://(?:host\.docker\.internal|127\.0\.0\.1|localhost)(?::\d{1,5})?", base)):
+        return {}
+    return {
+        "OLLAMA_CHAT_BASE_URL": base,
+        "OLLAMA_CHAT_MODEL": model,
+        "OLLAMA_CHAT_DIGEST": digest,
+        "OLLAMA_BASE_URL": base,
+        "OLLAMA_VISION_MODEL": model,
+        "OLLAMA_VISION_DIGEST": digest,
+    }
+
+
+def apply_local_ai_defaults(values, requested_ai, *, local_vision=False, prepared=None):
+    """Enforce the fail-closed local AI profile for a non-cloud launcher run."""
+    values.update(FIXRATE_LLM_LOCAL_ONLY="1", FIXRATE_CLOUD_AI="false",
+                  ASSISTANT_PROVIDER="ollama", DOCUMENT_AI_PROVIDER="local",
+                  FORECAST_PROVIDER="rf", AITUNNEL_API_KEY="", AI_TUNNEL_API_KEY="")
+    if not local_vision:
+        values["PHOTO_REVIEW_PROVIDER"] = "ollama"
+    metadata = prepared_local_model() if prepared is None else prepared
+    for key, value in metadata.items():
+        if key.startswith(("OLLAMA_VISION", "OLLAMA_BASE_URL")) and local_vision:
+            continue
+        if key in requested_ai and str(requested_ai[key]).strip():
+            continue
+        values[key] = value
+    return values
 
 
 def main():
@@ -71,7 +118,6 @@ def main():
         parser.error("Select an image when starting, not with --status or --stop")
     requested=read_demo_environment(ROOT/".env", os.environ) if not (args.stop or args.status) else {}
     requested_ai=read_ai_environment(ROOT/".env") if not (args.stop or args.status) else {}
-    cloud_requested=args.cloud_ai or (not args.local_vision and requested_ai.get("FIXRATE_CLOUD_AI", "").lower()=="true")
     hidden={"creationflags":subprocess.CREATE_NO_WINDOW} if os.name=="nt" else {}
     exists=ENVFILE.is_file()
     if not exists and (args.stop or args.status):
@@ -110,22 +156,25 @@ def main():
         values["FIXRATE_ML_PROFILE"]="bundled"
     if not (args.stop or args.status):
         values.update(requested_ai)
-    if args.cloud_ai or (not args.local_vision and values.get("FIXRATE_CLOUD_AI", "").lower()=="true"):
-        values.update(FIXRATE_CLOUD_AI="true", FIXRATE_LOCAL_VISION="false", PHOTO_REVIEW_TIMEOUT_SECONDS="120",
-                      FORECAST_TIMEOUT_SECONDS="100")
-        from ml_service.app.providers.aitunnel import AITunnelConfig
-        for tool in ("vision", "forecast"):
-            if not AITunnelConfig.from_environment(tool, values).api_key:
-                raise ValueError("Set AITUNNEL_API_KEY (or AI_TUNNEL_API_KEY) in .env before starting cloud mode")
-    if args.local_vision:
-        values["FIXRATE_CLOUD_AI"]="false"
-        values["FORECAST_TIMEOUT_SECONDS"]="2"
-        metadata_path=ROOT/"var/local-vision/model.json"
-        if not metadata_path.is_file():
-            raise ValueError("Prepare local vision first: python scripts/prepare_local_vision.py")
-        metadata=json.loads(metadata_path.read_text(encoding="utf-8"))
-        values.update(FIXRATE_LOCAL_VISION="true",OLLAMA_IMAGE=metadata["image"],
-            OLLAMA_VISION_MODEL=metadata["model"],OLLAMA_VISION_DIGEST=metadata["digest"])
+        local_ai = not (args.cloud_ai or values.get("FIXRATE_CLOUD_AI", "").lower() == "true")
+        if local_ai:
+            apply_local_ai_defaults(values, requested_ai, local_vision=args.local_vision)
+        if args.cloud_ai or (not args.local_vision and values.get("FIXRATE_CLOUD_AI", "").lower() == "true"):
+            values.update(FIXRATE_CLOUD_AI="true", FIXRATE_LLM_LOCAL_ONLY="0", FIXRATE_LOCAL_VISION="false",
+                          PHOTO_REVIEW_TIMEOUT_SECONDS="120", FORECAST_TIMEOUT_SECONDS="100")
+            from ml_service.app.providers.aitunnel import AITunnelConfig
+            for tool in ("vision", "forecast"):
+                if not AITunnelConfig.from_environment(tool, values).api_key:
+                    raise ValueError("Set AITUNNEL_API_KEY (or AI_TUNNEL_API_KEY) in .env before starting cloud mode")
+        if args.local_vision:
+            values["FIXRATE_CLOUD_AI"]="false"
+            values["FORECAST_TIMEOUT_SECONDS"]="2"
+            metadata_path=ROOT/"var/local-vision/model.json"
+            if not metadata_path.is_file():
+                raise ValueError("Prepare local vision first: python scripts/prepare_local_vision.py")
+            metadata=json.loads(metadata_path.read_text(encoding="utf-8"))
+            values.update(FIXRATE_LOCAL_VISION="true",OLLAMA_IMAGE=metadata["image"],
+                OLLAMA_VISION_MODEL=metadata["model"],OLLAMA_VISION_DIGEST=metadata["digest"])
     if not exists:
         write_runtime_values(ENVFILE, values)
     bundled=values.get("FIXRATE_ML_PROFILE")=="bundled"

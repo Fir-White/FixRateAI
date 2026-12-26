@@ -21,7 +21,8 @@ x-application: &application
     OLLAMA_CHAT_DIGEST: ${OLLAMA_CHAT_DIGEST:-}
     OLLAMA_VISION_MODEL: ${OLLAMA_VISION_MODEL:-not-configured}
     OLLAMA_VISION_DIGEST: ${OLLAMA_VISION_DIGEST:-}
-    PHOTO_REVIEW_PROVIDER: ${PHOTO_REVIEW_PROVIDER:-aitunnel}
+    DOCUMENT_AI_PROVIDER: local
+    PHOTO_REVIEW_PROVIDER: ${PHOTO_REVIEW_PROVIDER:-ollama}
     FORECAST_PROVIDER: rf
     FIXRATE_LLM_LOCAL_ONLY: '1'
   extra_hosts: ['host.docker.internal:host-gateway']

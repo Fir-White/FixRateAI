@@ -113,10 +113,12 @@ def register_incident_routes(app,views):
             if hashlib.sha256(blob).hexdigest()!=attachment['sha256']:raise HTTPException(422,'Контрольная сумма снимка изменилась')
         description=row.description;v.session.commit() # no DB lock is held during a provider call
         try:
-            if app.state.settings.photo_review_provider=='aitunnel':
+            from app.integration.ai_providers import resolve_photo_review_provider
+            selected_provider = resolve_photo_review_provider(app.state.settings.photo_review_provider)
+            if selected_provider=='aitunnel':
                 from ml_service.app.providers.aitunnel import AITunnelClient,AITunnelConfig
                 provider=AITunnelClient(AITunnelConfig.from_environment('vision'))
-            elif app.state.settings.photo_review_provider=='ollama':
+            elif selected_provider=='ollama':
                 from ml_service.app.cv.local_vision import LocalVisionClient,LocalVisionConfig
                 provider=LocalVisionClient(LocalVisionConfig.from_environment())
             else:raise RuntimeError('SEMANTIC_PROVIDER_NOT_CONFIGURED')
@@ -124,7 +126,9 @@ def register_incident_routes(app,views):
         except Exception as exc:
             from ml_service.app.providers.aitunnel import AITunnelFailure
             from ml_service.app.cv.local_vision import ProviderFailure
-            code=str(exc) if isinstance(exc,(AITunnelFailure,ProviderFailure)) else 'INCIDENT_AI_UNAVAILABLE'
+            from ml_service.app.providers.policy import ExternalLLMDisabled
+            code=('EXTERNAL_LLM_DISABLED' if isinstance(exc,ExternalLLMDisabled)
+                  else str(exc) if isinstance(exc,(AITunnelFailure,ProviderFailure)) else 'INCIDENT_AI_UNAVAILABLE')
             analysis=dict(status='unavailable',error_code=code,suggested_binding_id=None,missing_data=['AI недоступен; выберите регламент вручную'],requires_human_review=True)
         row=get(v,identity,True)
         if row.status!='new' or row.description!=description:raise HTTPException(409,'Обращение изменилось во время анализа')

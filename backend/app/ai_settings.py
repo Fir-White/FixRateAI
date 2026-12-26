@@ -17,7 +17,8 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-from .config import ROOT
+from app.config import ROOT
+from ml_service.app.providers.policy import is_local_only
 
 DEFAULT_MODEL = "GigaChat-2-Max"
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$")
@@ -180,8 +181,14 @@ def apply_document_model(settings, stored_model: str | None):
 
 
 def _models_via_provider(site_id=None, credentials_override: str | None = None):
-    from .assistant.gigachat_provider import GigaChatAssistantClient, GigaChatConfig
+    from .assistant.gigachat_provider import (
+        GigaChatAssistantClient,
+        GigaChatConfig,
+        GigaChatFailure,
+    )
 
+    if is_local_only():
+        raise GigaChatFailure("EXTERNAL_LLM_DISABLED")
     secret = credentials_override if credentials_override is not None else credentials(site_id)[0]
     config = replace(GigaChatConfig.from_environment(), credentials=secret)
     client = GigaChatAssistantClient(config)
@@ -191,7 +198,7 @@ def _models_via_provider(site_id=None, credentials_override: str | None = None):
 def catalog(site_id=None, credentials_override: str | None = None):
     from .assistant.gigachat_provider import GigaChatFailure
 
-    if os.getenv("FIXRATE_LLM_LOCAL_ONLY", "").strip().lower() in ("1", "true"):
+    if is_local_only():
         return dict(id="gigachat", name="GigaChat", status="unavailable", error_code="EXTERNAL_LLM_DISABLED", models=[])
     secret = credentials_override if credentials_override is not None else credentials(site_id)[0]
     if not secret:
