@@ -1,6 +1,6 @@
 """Локальная проверка проектных артефактов; не интеграционные тесты приложения.
 
-Зависимости: Python >=3.11, Pydantic >=2.5,<3, Pillow, tzdata для Windows.
+Зависимости: Python >=3.11, Pydantic >=2.5,<3, defusedxml, Pillow, tzdata для Windows.
 Запуск из корня: python -B scripts/validate_artifacts.py
 Обновление экспортированной схемы: добавить --write-schema.
 """
@@ -13,9 +13,9 @@ import json
 from pathlib import Path
 import re
 import sys
-import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
+from defusedxml.ElementTree import parse as safe_parse
 from pydantic import ValidationError
 from pydantic.json_schema import models_json_schema
 
@@ -191,7 +191,7 @@ def check_documents():
     mermaid = (DIAGRAMS / "system_architecture.mmd").read_text(encoding="utf-8").strip()
     embedded = re.search(r"```mermaid\n(.*?)\n```", (DOCS/"ARCHITECTURE.md").read_text(encoding="utf-8"), re.S).group(1).strip()
     require(embedded == mermaid, "embedded/source Mermaid differ")
-    drawing = ET.parse(DIAGRAMS / "system_architecture.drawio")
+    drawing = safe_parse(DIAGRAMS / "system_architecture.drawio", forbid_dtd=True)
     cells = drawing.findall(".//mxCell")
     ids = {c.get("id") for c in cells}
     require(len(ids) == len(cells), "duplicate draw.io cell ID")

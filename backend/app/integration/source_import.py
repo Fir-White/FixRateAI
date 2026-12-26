@@ -8,7 +8,8 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO
 from uuid import UUID, uuid4
-from xml.etree import ElementTree
+from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 from xml.sax.saxutils import escape
 from zipfile import BadZipFile, ZipFile
 
@@ -65,11 +66,11 @@ def parse_workbook(data: bytes) -> SourceWorkbook:
     digest = sha256(data).hexdigest()
     try:
         with ZipFile(BytesIO(data)) as archive:
-            workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+            workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"), forbid_dtd=True)
             strings_data = archive.read("xl/sharedStrings.xml") if "xl/sharedStrings.xml" in archive.namelist() else b""
-            strings_root = ElementTree.fromstring(strings_data) if strings_data else None
-            sheet_root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
-    except (BadZipFile, KeyError, ElementTree.ParseError) as exc:
+            strings_root = ElementTree.fromstring(strings_data, forbid_dtd=True) if strings_data else None
+            sheet_root = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"), forbid_dtd=True)
+    except (BadZipFile, KeyError, ElementTree.ParseError, DefusedXmlException) as exc:
         raise ValueError("Нужен корректный XLSX-файл") from exc
 
     sheets = workbook.findall("x:sheets/x:sheet", NS)

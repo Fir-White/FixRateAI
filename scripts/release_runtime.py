@@ -17,6 +17,7 @@ from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'backend'), str(ROOT)]
+HEARTBEAT = Path(tempfile.gettempdir()) / 'fixrate-worker-heartbeat'
 
 
 def files_export(root, output):
@@ -86,7 +87,7 @@ async def worker(engine):
                     if job.done():
                         job.result()
                         raise RuntimeError('Maintenance background task stopped')
-                Path('/tmp/fixrate-worker-heartbeat').write_text(str(time.time()))
+                HEARTBEAT.write_text(str(time.time()))
                 try: await asyncio.wait_for(stop.wait(), timeout=5)
                 except TimeoutError: pass
         finally:
@@ -142,13 +143,16 @@ def main():
         return
     if args.command == 'ollama-status':
         import urllib.request
+        from urllib.parse import urlparse
         url=os.environ.get('OLLAMA_CHAT_BASE_URL','http://host.docker.internal:11434').rstrip('/')
-        with urllib.request.urlopen(url+'/api/tags',timeout=5) as response: result=json.load(response)
+        if urlparse(url).scheme not in {'http','https'}: raise ValueError('OLLAMA_CHAT_BASE_URL must use http or https')
+        with urllib.request.urlopen(url+'/api/tags',timeout=5) as response: result=json.load(response)  # nosec B310
         print(json.dumps({'available':True,'installed_models':len(result.get('models',[])),'inference_requests':0}))
         return
     if args.command == 'api':
         import uvicorn
-        uvicorn.run('app.main:app', host='0.0.0.0', port=8000, access_log=False, proxy_headers=True,
+        # Container API intentionally listens on all interfaces behind the configured proxy.
+        uvicorn.run('app.main:app', host='0.0.0.0', port=8000, access_log=False, proxy_headers=True,  # nosec B104
                     forwarded_allow_ips=os.environ.get('FIXRATE_TRUSTED_PROXIES','127.0.0.1'))
         return
     from sqlalchemy import text
@@ -162,7 +166,7 @@ def main():
             arm_bootstrap(engine)
         elif args.command == 'worker': asyncio.run(worker(engine))
         elif args.command == 'worker-health':
-            if time.time()-float(Path('/tmp/fixrate-worker-heartbeat').read_text())>30: raise RuntimeError('Worker heartbeat expired')
+            if time.time()-float(HEARTBEAT.read_text())>30: raise RuntimeError('Worker heartbeat expired')
             with engine.connect() as conn: conn.execute(text('SELECT 1'))
         elif args.command == 'schema-status':
             with engine.connect() as conn:

@@ -189,7 +189,8 @@ def main():
                                    stdout=api_log, stderr=subprocess.STDOUT, **hidden)
             for attempt in range(100):
                 try:
-                    urllib.request.urlopen(f"http://127.0.0.1:{api_port}/api/health", timeout=1).close()
+                    # Loopback readiness probe only; scheme is fixed in the local URL.
+                    urllib.request.urlopen(f"http://127.0.0.1:{api_port}/api/health", timeout=1).close()  # nosec B310
                     break
                 except Exception:
                     if api.poll() is not None:

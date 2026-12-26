@@ -59,17 +59,17 @@ def main():
         command("gpu", "exec", BOOTSTRAP, "nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader")
         info = json.loads(command("container", "inspect", BOOTSTRAP))[0]
         port = info["NetworkSettings"]["Ports"]["11434/tcp"][0]["HostPort"]
-        base = "http://127.0.0.1:"+port
+        base = "http://127.0.0.1:"+port  # Fixed loopback scheme for the local bootstrap container.
         for attempt in range(100):
             try:
-                with urlopen(base+"/api/version", timeout=2) as response: version = json.load(response)
+                with urlopen(base+"/api/version", timeout=2) as response: version = json.load(response)  # nosec B310
                 break
             except OSError:
                 time.sleep(.2)
         else:
             raise RuntimeError("Local vision bootstrap did not become ready")
         command("pull_model", "exec", BOOTSTRAP, "ollama", "pull", args.model)
-        with urlopen(base+"/api/tags", timeout=10) as response: tags = json.load(response)
+        with urlopen(base+"/api/tags", timeout=10) as response: tags = json.load(response)  # nosec B310
         model = next(m for m in tags["models"] if m["name"] == args.model)
         if re.fullmatch(r"[0-9a-f]{64}", model["digest"]):
             model["digest"]="sha256:"+model["digest"]

@@ -8,6 +8,7 @@ import re
 from pathlib import PurePosixPath
 from time import monotonic
 from xml.etree import ElementTree as ET
+from defusedxml import ElementTree as DefusedET
 from zipfile import ZipFile, ZIP_DEFLATED, BadZipFile
 
 NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -45,7 +46,7 @@ def check_workbook_deadline(deadline):
 def xml(data):
     markup=data.replace(b'\x00',b'').upper()
     if b'<!DOCTYPE' in markup or b'<!ENTITY' in markup: raise ValueError('Недопустимый XML в Excel')
-    return ET.fromstring(data)
+    return DefusedET.fromstring(data, forbid_dtd=True)
 
 
 def column(index):

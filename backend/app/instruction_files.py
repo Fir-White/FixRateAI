@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import PurePath
 import re
-from xml.etree import ElementTree
+from defusedxml import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 from app.catalog_excel import read_workbook
@@ -38,7 +38,7 @@ def _read_xml(data):
     markup = data.replace(b"\0", b"").upper()
     if b"<!DOCTYPE" in markup or b"<!ENTITY" in markup:
         raise InstructionFileError("Документ содержит неподдерживаемый XML.")
-    return ElementTree.fromstring(data)
+    return ElementTree.fromstring(data, forbid_dtd=True)
 
 
 def _txt(content):
