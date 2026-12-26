@@ -16,7 +16,7 @@ from starlette.datastructures import Headers
 from starlette.requests import Request
 
 from app.security.sessions import authenticate
-from app.security.permissions import permission_profile, permits
+from app.security.permissions import is_operational_profile, permits
 from . import service
 from .attachments import SCOPE, image_inputs, public
 from .grounding import regulation_effectivity_answer
@@ -43,7 +43,7 @@ def _review_role_answer(question, role):
         return None
     next_step = ('Могу проверить комплектность отчёта и материалы, но не выдумывать причину решения.' if role == 'engineer'
                  else 'Вы можете проверить свой отчёт и передать его на проверку.')
-    owner = 'инженер с правом приёмки' if permission_profile() == 'mvp' else 'главный инженер'
+    owner = 'инженер с правом приёмки' if is_operational_profile() else 'главный инженер'
     return f'Принять отчёт или вернуть его на доработку может только {owner}. {next_step}'
 
 

@@ -159,6 +159,80 @@ def test_role_revoked_during_extraction_discards_result(registration, monkeypatc
         assert not conn.scalar(text("SELECT count(*) FROM workbook_analysis_blocks WHERE site_id=:site"),ids)
 
 
+def test_pilot_director_membership_is_authorized_for_analysis_but_not_in_mvp(registration, monkeypatch):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from app.integration.document_worker import claim, process
+
+    register, engine, _, ids = registration
+
+    def distinct_source(label):
+        book = Workbook()
+        sheet = book.active
+        sheet.title = "Данные"
+        sheet["A1"] = f"TEST ONLY {label}"
+        stream = BytesIO()
+        book.save(stream)
+        return stream.getvalue()
+
+    denied, allowed = (register(uuid4(), [("denied.xlsx" if index == 1 else "allowed.xlsx",
+                                           distinct_source(f"pilot-{index}"))])
+                       for index in (1, 2))
+    with engine.begin() as conn:
+        conn.execute(text("""UPDATE site_memberships SET role='director'
+            WHERE site_id=:site AND user_id=:chief"""), ids)
+
+    monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", "mvp")
+    first = claim(engine, site_id=ids["site"])
+    assert str(first["analysis_id"]) in {denied[0]["analysis_id"], allowed[0]["analysis_id"]}
+    process(engine, first)
+    with engine.connect() as conn:
+        assert conn.execute(text("""SELECT state,error_code FROM workbook_analysis_runs
+            WHERE analysis_id=:id"""), {"id": first["analysis_id"]}).one() == ("failed", "ACCESS_REVOKED")
+
+    monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", "pilot")
+    second = claim(engine, site_id=ids["site"])
+    assert str(second["analysis_id"]) != str(first["analysis_id"])
+    assert process(engine, second)
+    with engine.connect() as conn:
+        assert conn.execute(text("""SELECT state,error_code FROM workbook_analysis_runs
+            WHERE analysis_id=:id"""), {"id": second["analysis_id"]}).one() == ("partial", None)
+
+
+def test_pilot_director_registers_analysis_with_chief_digest_and_worker_authorizes(registration, monkeypatch):
+    from hashlib import sha256
+    from app.document_analysis.gigachat import analysis_digest
+    from app.integration.document_analyses import register_batch
+    from app.integration.document_worker import claim, process
+    from app.integration.projections import Views
+    from app.security.sessions import Principal
+
+    _, engine, admin, ids = registration
+    app = admin.app
+    monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", "pilot")
+    with engine.begin() as conn:
+        conn.execute(text("""UPDATE site_memberships SET role='director'
+            WHERE site_id=:site AND user_id=:chief"""), ids)
+    principal = Principal(ids["chief"], ids["site"], "director", "Test", "test@example.test", "Test", "UTC")
+    content = source()
+    with app.state.factory() as session:
+        item, = register_batch(Views(session, app.state.models, principal), uuid4(), [("director.xlsx", content)])
+    with app.state.factory() as session:
+        replay, = register_batch(Views(session, app.state.models, principal), uuid4(), [("repeat.xlsx", content)])
+    assert replay["analysis_id"] == item["analysis_id"]
+    with engine.connect() as conn:
+        digest = conn.scalar(text("SELECT input_digest FROM workbook_analysis_runs WHERE analysis_id=:id"),
+                             dict(id=item["analysis_id"]))
+    assert item["source_sha256"] == sha256(content).hexdigest()
+    assert digest == analysis_digest(ids["site"], item["source_sha256"], "chief_engineer", False)
+    job = claim(engine, site_id=ids["site"])
+    assert str(job["analysis_id"]) == item["analysis_id"]
+    assert process(engine, job)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT state,error_code FROM workbook_analysis_runs WHERE analysis_id=:id"),
+                            dict(id=item["analysis_id"])).one() == ("partial", None)
+
+
 def test_cancellation_fences_late_parser_and_prevents_reclaim(registration, monkeypatch):
     from app.integration import document_worker
     register, engine, _, ids = registration

@@ -11,7 +11,7 @@ from sqlalchemy import text
 from app.catalog_excel import MAX_FILE, write_workbook
 from app.schemas.catalog import CatalogPreview, CatalogSaved
 from app.schemas.workbooks import WorkbookPage, WorkbookType, WorkbookTypeInput, WorkbookVersion, WorkbookVersionDiff
-from app.security.permissions import permits
+from app.security.permissions import director_has_chief_rights, permits
 from app.workbook_cells import workbook_diff_page
 from app.workbooks import XLSX_MIME, validate_xlsx, workbook_filename
 from .catalog_imports import inspect as inspect_catalog, persist_draft, preview_payload
@@ -225,7 +225,7 @@ def register_routes(app, views):
     @app.get(BASE + "/schedules")
     def schedules(response: Response, q: str = Query("", max_length=120), kind: WorkbookType | None = None,
                   offset: int = Query(0, ge=0, le=1_000_000), v=Depends(views)):
-        purchase_view = v.principal.role == "director" and kind == "procurement_plan"
+        purchase_view = v.principal.role == "director" and not director_has_chief_rights() and kind == "procurement_plan"
         if not purchase_view:
             _read_guard(v)
         response.headers.update(CACHE)
@@ -300,7 +300,7 @@ def register_routes(app, views):
         from .workbook_schedule import check_schedule
 
         response.headers.update(CACHE)
-        if v.principal.role == "director" and document_type == "procurement_plan":
+        if v.principal.role == "director" and not director_has_chief_rights() and document_type == "procurement_plan":
             result = v.session.scalar(text("""SELECT b.schedule_result FROM shared_source_workbooks b
                 WHERE b.site_id=:site AND b.book_id=:book AND b.document_type='procurement_plan'
                 AND b.schedule_checked_version=:version AND b.schedule_result ? 'procurement'

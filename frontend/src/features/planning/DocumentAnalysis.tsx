@@ -482,7 +482,7 @@ function AnalysisResult({id,onChanged,onRequestDelete}:{id:string;onChanged:()=>
     <div className="flex flex-wrap items-center justify-between gap-2">
       <button type="button" className="text-sm font-medium text-accent underline" onClick={backToDocuments}>← Все документы</button>
       <div className="flex flex-wrap items-center gap-2">
-        {profile?.role==='chief_engineer'&&run.deletable===true&&onRequestDelete&&
+        {hasPermission(profile,'edit_source_workbook')&&run.deletable===true&&onRequestDelete&&
           <Button type="button" size="sm" variant="danger" onClick={()=>onRequestDelete(run)}>Удалить документ</Button>}
         <span className={`rounded-md px-2.5 py-1 text-xs font-semibold ${stateTone[run.state]??stateTone.queued}`} role="status">
           {states[run.state]??run.state}
@@ -902,7 +902,7 @@ export default function DocumentAnalysis(_props:{timezone?:string;school?:boolea
                     </td>
                     <td className="px-4 py-3.5 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-2">
-                        {profile?.role==='chief_engineer'&&r.deletable===true&&
+                        {hasPermission(profile,'edit_source_workbook')&&r.deletable===true&&
                           <Button type="button" size="sm" variant="danger" disabled={deleteBusy||deleteChecking} aria-label={`Удалить документ: ${r.filename}`} onClick={()=>void requestDelete(r)}>Удалить</Button>}
                         <Link to={`/documents?analysis=${r.analysis_id}`} className="font-medium text-accent hover:underline">
                           Открыть →

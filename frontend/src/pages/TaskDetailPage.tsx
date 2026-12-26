@@ -1,6 +1,6 @@
 import { AttemptHistory, ExecutionProtocol } from "@/features/analyst/AnalystPanels";
 import { ChiefActions,ActsPanel } from "@/features/analyst/AnalystPanels";
-import { canOperate, hasPermission } from "@/shared/lib/roles";
+import { canOperate, hasPermission, isChiefEquivalent } from "@/shared/lib/roles";
 import { FieldCaption } from "@/shared/ui/Form";
 import { useState } from "react";
 import { useSession } from "@/shared/session/SessionContext";
@@ -64,12 +64,12 @@ export function TaskDetailPage() {
   }
 
   const { task, execution, review, decision } = query.data;
-  const canOpenQuality = canOpenSection(profile?.role, "quality");
+  const canOpenQuality = canOpenSection(profile, "quality");
   const isDirectAssignable = !task.maintenanceRuleId;
   const canDirectAssign =
     !DEMO_MODE &&
     isDirectAssignable &&
-    canOperate(profile?.role) &&
+    canOperate(profile) &&
     ["draft", "assigned", "rework_required"].includes(task.state);
 
   return (
@@ -105,7 +105,7 @@ export function TaskDetailPage() {
               <Button disabled={busy} onClick={() => setShowCrewSelection(v => !v)}>
                 {task.assignees.length ? "Сменить исполнителя" : "Назначить исполнителя"}
               </Button>
-            ) : (["draft","assigned","in_progress","rework_required"].includes(task.state)) && canOperate(profile?.role) && !isDirectAssignable ? (
+            ) : (["draft","assigned","in_progress","rework_required"].includes(task.state)) && canOperate(profile) && !isDirectAssignable ? (
               <Button disabled={DEMO_MODE||busy||!task.equipmentId} aria-describedby={!task.equipmentId ? "assignment-blocker" : undefined} title={DEMO_MODE ? "Нужно подключение к серверу" : undefined} onClick={() => setShowCrewSelection(true)}>
                 Подобрать бригаду
               </Button>
@@ -120,7 +120,7 @@ export function TaskDetailPage() {
         }
       />
 
-      {!isDirectAssignable && !task.equipmentId && canOperate(profile?.role) && ["draft","assigned","in_progress","rework_required"].includes(task.state) &&
+      {!isDirectAssignable && !task.equipmentId && canOperate(profile) && ["draft","assigned","in_progress","rework_required"].includes(task.state) &&
         <div id="assignment-blocker"><Callout tone="warning" title="Подбор бригады недоступен">
           Задание не связано с оборудованием. Сначала уточните связь у ответственного за регламент.
         </Callout></div>}
@@ -144,7 +144,7 @@ export function TaskDetailPage() {
           }}
         />
       )}
-      {showCrewSelection && !isDirectAssignable && canOperate(profile?.role) && !DEMO_MODE &&
+      {showCrewSelection && !isDirectAssignable && canOperate(profile) && !DEMO_MODE &&
         (["draft","assigned","in_progress","rework_required"].includes(task.state)) &&
         <CrewSelectionPanel key={task.id} taskId={task.id} taskTitle={task.title} equipmentName={task.equipmentName} onClose={() => setShowCrewSelection(false)} onAssigned={() => {
           setShowCrewSelection(false); setAssignedTaskId(task.id); setNotice(""); setRefreshToken(value => value + 1);
@@ -203,7 +203,7 @@ export function TaskDetailPage() {
               setInstructionsSavedFor(task.id);
               setRefreshToken(value => value + 1);
             }}/>}
-          {!DEMO_MODE && profile?.role === "chief_engineer" && hasPermission(profile, "confirm_task_instructions") &&
+          {!DEMO_MODE && profile && isChiefEquivalent(profile) && hasPermission(profile, "confirm_task_instructions") &&
             task.state === "in_progress" && execution?.state === "draft" &&
             <TaskInstructionChange key={`${profile.siteId}:${profile.userId}:${task.id}:${task.revision}:${execution.id}`}
               taskId={task.id} mode="started"/>}

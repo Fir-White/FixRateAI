@@ -521,3 +521,19 @@ def test_usage_reading_accepts_typed_payload_and_photo_with_human_confirmation(a
     assert isinstance(record['arguments']['body']['payload'],str)
     response=confirm(admin,record);assert response.status_code==200 and response.json()['status']=='succeeded',response.text
     assert response.json()['result']['data']['current_usage']=='120.000'
+
+
+def test_pilot_director_receives_chief_engineer_assistant_capabilities(assistant_case, monkeypatch):
+    _, app, _, _, _ = assistant_case
+    monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", "pilot")
+    director = set(available(app, "director"))
+    chief = set(available(app, "chief_engineer"))
+    assert director == chief
+    assert {"workbook_cells_save", "staff_create", "users_list", "training_plan_change",
+            "order_table_apply", "report_review", "ai_model_settings"} <= director
+    assert not ({"workbook_cells_save", "staff_create", "order_table_apply"} & set(available(app, "executor")))
+    monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", "mvp")
+    assert "staff_create" in available(app, "chief_engineer") and "workbook_cells_save" in available(app, "chief_engineer")
+    assert "staff_create" not in available(app, "director") and "workbook_cells_save" not in available(app, "director")
+    monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", "legacy")
+    assert "workbook_cells_save" not in available(app, "director")

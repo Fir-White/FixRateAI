@@ -44,6 +44,13 @@ it.each(["engineer", "admin"] as const)("does not offer service approval to %s i
   expect(screen.queryByRole("checkbox", {name: "Утвердить и опубликовать (главный инженер)"})).toBeNull();
 });
 
+it("offers a pilot director the same service editing and approval as the chief engineer", async () => {
+  session.profile = {...session.profile, role: "director", permissionProfile: "pilot",
+    permissions: ["edit_service", "approve_service", "edit_equipment", "site_access"]};
+  await open();
+  expect(screen.getByRole("checkbox", {name: "Утвердить и опубликовать (главный инженер)"})).toBeVisible();
+});
+
 it("preserves legacy admin access to prepare a draft revision without service approval",async()=>{
   session.profile={...session.profile,role:"admin"};
   service.enabled=true;

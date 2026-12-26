@@ -144,7 +144,7 @@ def save_assignment(v, task_id, command, crew_id=None, *, worksheet_move=False, 
                 or not has_role(role, ("dispatcher",)) or not v.one("sites").is_active):
             raise HTTPException(403, "Доступ диспетчера отозван")
         if worksheet_move:
-            if not permits(role, "order_table") or (workbook_move and role != "chief_engineer") or v.one("sites").timezone != v.principal.timezone:
+            if not permits(role, "order_table") or (workbook_move and not permits(role, "edit_source_workbook")) or v.one("sites").timezone != v.principal.timezone:
                 raise HTTPException(403, "Перенос в таблице подтверждает главный инженер")
             if (order.status != "assigned" or order.started_at or v.rows("work_reports", work_order_id=task_id)
                     or {row.user_id for row in active} != ids

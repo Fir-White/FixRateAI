@@ -86,6 +86,8 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             "portfolio_workbook_evidence",
             "procurement_read", "procurement_history", "procurement_line_save",
             "procurement_reminder_read", "procurement_reminder_save", "component_reminder_read", "component_reminder_save",
+            "annual_procurement_read", "annual_procurement_supplier_create", "annual_procurement_item_create",
+            "annual_procurement_item_order", "annual_procurement_item_receive",
             "users_list", "enrollment_read", "enrollment_create", "application_decide",
             "staff_edit", "staff_create", "staff_account_edit", "staff_credentials_reset",
             "equipment_type_create",
@@ -445,3 +447,26 @@ def test_v4_catalog_draft_applies_typed_partial_values_to_the_saved_row(managed,
             assert saved['decision']['calendar_pattern']['anchor_date'] == '2026-11-27'
     finally:
         assert client.delete(f'{B}/conversations/{chat}').status_code == 200
+
+
+def test_pilot_director_matches_chief_engineer_without_changing_other_profiles(monkeypatch):
+    from app.security.permissions import GATES, permits, public_permissions
+
+    monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", "pilot")
+    chief = public_permissions("chief_engineer")
+    director = public_permissions("director")
+    assert director["permissionProfile"] == "pilot"
+    assert director["permissions"] == chief["permissions"]
+    assert {gate for gate in GATES if permits("director", gate)} == {gate for gate in GATES if permits("chief_engineer", gate)}
+    assert {"edit_source_workbook", "edit_plan", "review_report", "order_table", "site_access"} <= set(director["permissions"])
+    assert "approve_exception" not in director["permissions"]
+
+    monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", "legacy")
+    assert public_permissions("director") == {}
+    assert not permits("director", "edit_source_workbook") and not permits("director", "site_access")
+
+    monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE", "mvp")
+    assert public_permissions("director") == {
+        "permissionProfile": "mvp", "permissions": ["procurement_read", "confirm_procurement"],
+    }
+    assert not permits("director", "edit_plan") and not permits("director", "site_access")

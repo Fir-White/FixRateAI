@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSPrope
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { DEMO_MODE, request } from "@/shared/api/request";
-import { taskPathForRole } from "@/shared/lib/roles";
+import { isChiefEquivalent, taskPathForRole } from "@/shared/lib/roles";
 import { useSession } from "@/shared/session/SessionContext";
 import { dateTimeFormatter } from "@/shared/lib/dateTimeFormatter";
 import { Icon, type IconName } from "@/shared/ui/Icon";
@@ -210,7 +210,7 @@ export function MaintenanceInbox() {
     <h3 className="inbox-group-title">{title}<span>{group.length}</span></h3>
     <ul>{group.map(item => {
       const type = presentation(item.message);
-       const reminder = role==='chief_engineer'&&typeof item.navigateTo==='string'
+       const reminder = isChiefEquivalent(profile)&&typeof item.navigateTo==='string'
          && /^\/(?:procurement\?|equipment\/[a-f0-9-]{36}\?|planning\?mode=documents&analysis=[a-f0-9-]{36}$)/i.test(item.navigateTo) ? item.navigateTo : null;
        const target = item.taskId ? taskPathForRole(role, item.taskId) : reminder;
        const proposal = role === "executor" && item.instructionProposalId;

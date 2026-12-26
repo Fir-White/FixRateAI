@@ -10,10 +10,10 @@ from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
-from app.security.sessions import authenticate, has_role
+from app.security.sessions import authenticate
+from app.security.permissions import permits
 
 PREFIX = "/api/v1/maintenance/annual-procurement"
-PROCUREMENT_ROLES = ("director", "chief_engineer")
 
 
 class StrictBody(BaseModel):
@@ -101,7 +101,7 @@ def ensure_tables(db) -> None:
 
 def _require_procurement_role(v, request: Request) -> None:
     current = authenticate(request, v.session, lock=False)
-    if not has_role(current.role, PROCUREMENT_ROLES):
+    if not permits(current.role, "procurement_read"):
         raise HTTPException(403, "Доступ к плану закупок и бюджету открыт только Руководителю и Главному инженеру.")
 
 

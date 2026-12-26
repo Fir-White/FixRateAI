@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { useSession } from "@/shared/session/SessionContext";
 import { AccessDeniedPage } from "@/pages/AccessDeniedPage";
 import { WorkspaceStartup } from "@/shared/ui/WorkspaceStartup";
+import { hasPermission, type Permission } from "@/shared/lib/roles";
 import type { Role } from "@/shared/types/domain";
 
 export function RequireSession() {
@@ -21,9 +22,11 @@ export function RequireSession() {
 
 export function RequireRole({
   roles,
+  permission,
   children,
 }: {
   roles?: readonly Role[];
+  permission?: Permission;
   children: ReactNode;
 }) {
   const { profile, loading } = useSession();
@@ -34,7 +37,9 @@ export function RequireRole({
     return <Navigate to="/login" replace />;
   }
 
-  if (roles && !roles.includes(profile.role)) {
+  const allowed = (!roles || roles.includes(profile.role))
+    || (!!permission && hasPermission(profile, permission));
+  if (!allowed) {
     return <AccessDeniedPage />;
   }
 

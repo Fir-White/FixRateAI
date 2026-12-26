@@ -152,7 +152,7 @@ export function SavedPlan({record,timezone,mayEdit:editAllowed,mayEditLatest,may
 
 function PlanProcurementLink({record,preparationId}:{record:DraftRecord;preparationId?:string}) {
   const {profile}=useSession();
-  if(!canOpenSection(profile?.role,'procurement'))return null;
+  if(!canOpenSection(profile,'procurement'))return null;
   const target='/procurement?'+new URLSearchParams({section:'demand',draft:record.draft_id,plan_revision:String(record.revision),
     ...(preparationId?{workspace:preparationId}:{})});
   return <section className="space-y-2 rounded-lg border border-line p-3" aria-label="Потребность выбранной версии">

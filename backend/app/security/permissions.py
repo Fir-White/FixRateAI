@@ -1,6 +1,8 @@
-"""Operational MVP rights; stored membership roles are never rewritten."""
+"""Operational MVP/pilot rights; stored membership roles are never rewritten."""
 import os
 
+OPERATIONAL_PROFILES = frozenset(("mvp", "pilot"))
+SITE_ACCESS_MANAGERS = ("admin", "chief_engineer")
 ENGINEERING_ROLES = frozenset(("engineer", "chief_engineer"))
 MVP_ENGINEERING = frozenset(("engineering_workspace", "order_table", "review_report", "edit_plan",
                              "edit_equipment", "edit_service", "prepare_catalog", "manage_instructions"))
@@ -44,6 +46,9 @@ TOOL_PERMISSIONS = {
     "procurement_read": "procurement_read",
     "procurement_history": "procurement_read",
     "procurement_line_save": "confirm_procurement",
+    "annual_procurement_read": "procurement_read",
+    **dict.fromkeys(("annual_procurement_supplier_create", "annual_procurement_item_create",
+                     "annual_procurement_item_order", "annual_procurement_item_receive"), "confirm_procurement"),
     **dict.fromkeys(("order_table_read", "order_table_bindings", "order_table_preview",
                      "order_table_apply", "order_table_export"), "order_table"),
     "report_review": "review_report",
@@ -77,18 +82,43 @@ TOOL_PERMISSIONS = {
 
 def permission_profile():
     profile = os.environ.get("FIXRATE_PERMISSION_PROFILE", "legacy")
-    if profile not in ("legacy", "mvp"):
-        raise ValueError("FIXRATE_PERMISSION_PROFILE must be legacy or mvp")
+    if profile not in ("legacy", "mvp", "pilot"):
+        raise ValueError("FIXRATE_PERMISSION_PROFILE must be legacy, mvp or pilot")
     return profile
 
 
-def has_role(role, roles, *, exact=False, permission=None):
-    if permission=="create_system":
+def is_operational_profile():
+    return permission_profile() in OPERATIONAL_PROFILES
+
+
+def director_has_chief_rights():
+    return permission_profile() == "pilot"
+
+
+def is_chief_equivalent(role):
+    return role == "chief_engineer" or (role == "director" and director_has_chief_rights())
+
+
+def chief_equivalent_roles():
+    return ("chief_engineer", "director") if director_has_chief_rights() else ("chief_engineer",)
+
+
+def site_access_manager_roles():
+    return (*SITE_ACCESS_MANAGERS, "director") if director_has_chief_rights() else SITE_ACCESS_MANAGERS
+
+
+def analysis_digest_role(role):
+    """The pilot director is an equivalent workbook analyst, without rewriting the stored role."""
+    return "chief_engineer" if role == "director" and director_has_chief_rights() else role
+
+
+def _has_role(role, roles, *, exact=False, permission=None, profile=None):
+    if permission == "create_system":
         return role in GATES[permission]
-    """Keep compatibility by default; grant MVP extras only by explicit gate."""
+    """Keep compatibility by default; grant operational extras only by explicit gate."""
     if permission in ("edit_source_workbook", "confirm_task_instructions", "procurement_read", "confirm_procurement", "approve_service", "configure_ai_model", "site_access"):
         return role in GATES[permission]
-    if permission_profile() == "mvp" and role in ENGINEERING_ROLES:
+    if (profile or permission_profile()) in OPERATIONAL_PROFILES and role in ENGINEERING_ROLES:
         if permission is not None:
             return permission in MVP_ENGINEERING
         role = "engineer"
@@ -97,6 +127,15 @@ def has_role(role, roles, *, exact=False, permission=None):
     hierarchy = {"chief_engineer": {"chief_engineer", "engineer", "dispatcher"},
                  "engineer": {"engineer", "dispatcher"}}
     return bool(hierarchy.get(role, {role}).intersection(roles))
+
+
+def has_role(role, roles, *, exact=False, permission=None):
+    profile = permission_profile()
+    if _has_role(role, roles, exact=exact, permission=permission, profile=profile):
+        return True
+    if profile == "pilot" and role == "director":
+        return _has_role("chief_engineer", roles, exact=exact, permission=permission, profile="mvp")
+    return False
 
 
 def permits(role, permission):

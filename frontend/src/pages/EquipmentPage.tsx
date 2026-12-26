@@ -13,6 +13,7 @@ import { Icon } from "@/shared/ui/Icon";
 import { EquipmentTable } from "@/entities/equipment/EquipmentTable";
 import type { EquipmentState } from "@/shared/types/domain";
 import { useSession } from "@/shared/session/SessionContext";
+import { isChiefEquivalent } from "@/shared/lib/roles";
 import { DEMO_MODE } from "@/shared/api/request";
 import { EquipmentRegistry } from "@/features/equipment/EquipmentRegistry";
 
@@ -22,7 +23,7 @@ const EquipmentTree=lazy(()=>import('@/features/equipment/EquipmentTree').then(m
 
 export function EquipmentPage() {
   const { profile } = useSession();
-  if(!DEMO_MODE&&profile?.role==='chief_engineer')return <ObjectWorkspace siteName={profile.siteName} siteId={profile.siteId}/>;
+  if(!DEMO_MODE&&profile&&isChiefEquivalent(profile))return <ObjectWorkspace siteName={profile.siteName} siteId={profile.siteId}/>;
   return !DEMO_MODE && profile?.role !== 'executor' ? <EquipmentRegistry/> : <LegacyEquipmentPage/>;
 }
 

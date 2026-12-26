@@ -15,6 +15,7 @@ let fixture: Workforce;
 beforeEach(() => {
   vi.restoreAllMocks();
   session.profile.role = "engineer";
+  session.profile.permissionProfile = "mvp";
   session.profile.permissions = [];
   fixture = { capabilities: {edit_workforce:true,manage_access:false}, timezone: "Asia/Yekaterinburg", crews: [], skills: [], applications: [], staff: [{
     user_id: "worker", full_name: "Тестовый исполнитель", email: "fixture@example.test", role: "executor", is_active: true, revision: 1,
@@ -109,6 +110,17 @@ it("lets an MVP chief edit operations without enrollment or access management", 
   expect(screen.queryByRole("button", {name:"Регистрация и доступ"})).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", {name:"Бригады"}));
   expect(screen.getByRole("button", {name:"Сохранить бригаду"})).toBeEnabled();
+});
+
+it("lets a pilot director manage accounts through site_access without a role shortcut for MVP", async () => {
+  session.profile.role = "director";
+  session.profile.permissionProfile = "pilot";
+  session.profile.permissions = ["site_access"];
+  fixture.capabilities = { edit_workforce: true, manage_access: true };
+  const user = userEvent.setup();
+  render(<MemoryRouter><WorkforceSettingsPage /></MemoryRouter>);
+  await user.click(await screen.findByRole("tab", { name: "Доступ и заявки" }));
+  expect(screen.getByRole("heading", { name: "Код компании для регистрации" })).toBeInTheDocument();
 });
 
 it("uses the server denial rather than an administrator role or site_access shortcut", async () => {

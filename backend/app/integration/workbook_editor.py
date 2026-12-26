@@ -11,6 +11,7 @@ from sqlalchemy import text
 from app.onlyoffice import OfficeCommandRejected, OfficeSettings, fetch_snapshot, request_forcesave, sign_office_token, signed_payload
 from app.schemas.workbooks import EditorCommit, EditorInput, EditorSession, EditorSnapshot, EditorStatus, WorkbookVersion
 from app.security.sessions import role_is_enabled
+from app.security.permissions import chief_equivalent_roles
 from app.workbook_cells import sheet_parts
 from app.workbooks import XLSX_MIME, editor_workbook, has_connections, validate_xlsx
 from .management import _edit
@@ -54,7 +55,8 @@ def _owner_session(v, book_id, identity, *, lock=False, include_snapshot=False):
 
 
 def _service_session(db, identity):
-    if not role_is_enabled("chief_engineer"):
+    roles = tuple(role for role in chief_equivalent_roles() if role_is_enabled(role))
+    if not roles:
         raise HTTPException(403, "Недоступна роль редактора Excel.")
     row = db.execute(text("""
         SELECT e.site_id,e.book_id,e.base_version,e.session_id,e.state,e.snapshot_request_id
@@ -62,10 +64,10 @@ def _service_session(db, identity):
         JOIN shared_source_workbooks b ON b.site_id=e.site_id AND b.book_id=e.book_id
         JOIN sites s ON s.site_id=e.site_id AND s.is_active
         JOIN site_memberships m ON m.site_id=e.site_id AND m.user_id=e.user_id
-                                 AND m.is_active AND m.role='chief_engineer'
+                                 AND m.is_active AND m.role = ANY(CAST(:roles AS text[]))
         JOIN users u ON u.user_id=e.user_id AND u.is_active
         WHERE e.session_id=:id AND e.expires_at > now()
-    """), dict(id=identity)).mappings().first()
+    """), dict(id=identity, roles=list(roles))).mappings().first()
     if row is None:
         raise HTTPException(404, "Сессия редактора не найдена или недоступна.")
     return row

@@ -257,7 +257,7 @@ export function EquipmentRegistry({ siteName, siteId }: { siteName?: string; sit
                       >
                         Редактировать
                       </Link>
-                      {canOpenSection(profile?.role, 'planning') && (
+                      {canOpenSection(profile, 'planning') && (
                         <Link to="/planning" className={buttonClassName('primary')}>
                           В плане ТО
                         </Link>

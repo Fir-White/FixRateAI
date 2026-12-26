@@ -33,9 +33,9 @@ import {
 export function EquipmentDetailPage() {
   const formatDateTime=useSiteDateTime();
   const { profile } = useSession();
-  const canCompare = canOpenSection(profile?.role, "comparisons");
+  const canCompare = canOpenSection(profile, "comparisons");
   const mayEdit = !DEMO_MODE && hasPermission(profile, "edit_equipment");
-  const tasksPath = profile?.role === "executor" ? "/executor" : canOpenSection(profile?.role, "tasks") ? "/tasks" : null;
+  const tasksPath = profile?.role === "executor" ? "/executor" : canOpenSection(profile, "tasks") ? "/tasks" : null;
   const { equipmentId = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const [refresh, setRefresh] = useState(0);

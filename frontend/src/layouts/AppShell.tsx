@@ -87,13 +87,13 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
     return null;
   }
 
-  const { primary, more } = workspaceNavigation(profile.role,profile.trainingSite);
+  const { primary, more } = workspaceNavigation(profile.role, profile.trainingSite, profile.permissionProfile);
   const items = [...primary, ...more];
   const searchItems: {to: string; label: string}[] = [...items];
-  if (!items.some(item => item.to === "/calendar") && canOpenSection(profile.role, "calendar")) {
+  if (!items.some(item => item.to === "/calendar") && canOpenSection(profile, "calendar")) {
     searchItems.push({to: "/calendar", label: "Действующий календарь"});
   }
-  if (!items.some(item => item.to === "/settings/equipment") && canOpenSection(profile.role, "service_settings")) {
+  if (!items.some(item => item.to === "/settings/equipment") && canOpenSection(profile, "service_settings")) {
     searchItems.push({to: "/settings/equipment", label: "Настройка обслуживания"});
   }
   const activeTab = activeNavigationItem(primary, pathname);
@@ -115,6 +115,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
   const desktopSidebar = !isMobile && !field;
   const sectionForPath = (to: string): string | null => {
     const clean = to.split("?")[0];
+    if (clean === "/documents") return "documents";
     if (clean === "/procurement") return "procurement";
     if (clean === "/statistics") return "statistics";
     if (clean === "/calendar") return "calendar";
@@ -131,7 +132,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
   };
   const allowNav = (to: string) => {
     const sec = sectionForPath(to);
-    return !sec || canOpenSection(profile.role, sec);
+    return !sec || canOpenSection(profile, sec);
   };
   const visiblePrimary = primary.filter(item => allowNav(item.to));
   const secondaryNav = pathname===MORE_PATH?[]:more.filter(item => item.to !== "/profile" && item.to !== "/assistant" && allowNav(item.to));

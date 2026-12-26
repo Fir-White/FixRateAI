@@ -18,7 +18,7 @@ import {ReminderPanel} from './ReminderPanel';
 import './demand-workspace.css';
 
 const money=(value:string)=>`${value.replace('.',',')} ₽`;
-export function DemandWorkspace({role,scope}:{role:Role;scope:string}) {
+export function DemandWorkspace({role,scope,mayWrite=role==='chief_engineer'}:{role:Role;scope:string;mayWrite?:boolean}) {
   const [params,setParams]=useSearchParams(),[offset,setOffset]=useState(0),[versionsOffset,setVersionsOffset]=useState(0);
   const [attempt,setAttempt]=useState(0);
   const draft=params.get('draft'),revision=Number(params.get('plan_revision'));
@@ -52,7 +52,7 @@ export function DemandWorkspace({role,scope}:{role:Role;scope:string}) {
       {draft&&!selected&&<Callout tone="danger">В ссылке не указана допустимая версия. Выберите её в списке; последняя версия не подставляется автоматически.</Callout>}
     </Card>
     {selected?<SelectedSheet key={`${scope}:${draft}:${revision}`} scope={`${scope}:${draft}:${revision}`}
-      draftId={draft} planRevision={revision} mayWrite={role==='chief_engineer'}/>:null}
+      draftId={draft} planRevision={revision} mayWrite={mayWrite}/>:null}
   </div>;
 }
 

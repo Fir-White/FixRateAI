@@ -674,9 +674,9 @@ async def preflight(app,tool,args,headers,*,assignment_summary=None):
                      'maintenanceRuleId'):
             task.pop(key,None)
         if tool.name=='report_review':
-            from app.security.permissions import permission_profile
+            from app.security.permissions import is_operational_profile
 
-            if permission_profile()=='mvp':
+            if is_operational_profile():
                 # A different SQL row order does not change the attempt or its evidence.
                 task['assignees'].sort(key=lambda row: row['executorId'])
                 for row in task['assignees']:

@@ -28,7 +28,7 @@ export function WorkspaceModuleWarmup() {
     const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     if (connection?.saveData || connection?.effectiveType?.endsWith("2g")) return;
     let active = true;
-    const paths = [...workspaceNavigation(role).primary.map(item => item.to), "/assistant", "/profile"];
+    const paths = [...workspaceNavigation(role, false, profile?.permissionProfile).primary.map(item => item.to), "/assistant", "/profile"];
     let moduleTimer: number | undefined;
     let moduleIdle: number | undefined;
     const scheduleModule = () => {
@@ -54,6 +54,6 @@ export function WorkspaceModuleWarmup() {
       if (moduleIdle !== undefined) window.cancelIdleCallback(moduleIdle);
       window.clearTimeout(moduleTimer);
     };
-  }, [role]);
+  }, [role, profile?.permissionProfile]);
   return null;
 }

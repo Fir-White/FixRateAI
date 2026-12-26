@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from app.catalog_excel import MAX_FILE
+from app.security.permissions import analysis_digest_role, chief_equivalent_roles, is_chief_equivalent
 from app.config import RuntimeSettings
 from app.document_analysis.gigachat import (analysis_digest, auto_release_enabled, release_available,
                                                 released_checksums)
@@ -327,7 +328,7 @@ def register_routes(app, views):
             "external_release_sha256": external_releases,
             "external_release_all": external_auto,
         }
-        if overview and not offset and v.principal.role=="chief_engineer":
+        if overview and not offset and is_chief_equivalent(v.principal.role):
             summary["overview"]=dict(v.session.execute(text("""SELECT
                 (SELECT count(*) FROM engineering_systems WHERE site_id=:site AND is_active) AS systems,
                 (SELECT count(*) FROM equipment WHERE site_id=:site AND status='active') AS equipment,
@@ -807,7 +808,7 @@ def register_routes(app, views):
             if row["external_consent"] and not command.external_consent:
                 raise HTTPException(422,"Повторная отправка в GigaChat требует отдельного подтверждения.")
             if row["external_consent"] and (not release_available(site,row["source_sha256"]) or
-                    row["input_digest"]!=analysis_digest(site,row["source_sha256"],v.principal.role,True)):
+                    row["input_digest"]!=analysis_digest(site,row["source_sha256"],analysis_digest_role(v.principal.role),True)):
                 raise HTTPException(409,"Внешний анализ временно недоступен: не настроен допуск и фильтрация содержимого.")
             if command.external_consent and not row["external_consent"]:
                 raise HTTPException(422,"Для внешнего анализа создайте новый запуск с явным согласием.")
@@ -847,10 +848,9 @@ def _check_run_author(v, run):
     # NOWAIT avoids reversing the global user/membership -> run lock order.
     # A concurrent role change either completes first or forces a safe retry.
     try:
-        valid = v.session.scalar(text("""SELECT u.is_active AND m.is_active AND m.role='chief_engineer'
-            FROM users u JOIN site_memberships m ON m.user_id=u.user_id AND m.site_id=:site
-            WHERE u.user_id=:author FOR SHARE OF u,m NOWAIT"""),
-            dict(site=v.principal.site_id,author=run["requested_by"]))
+        valid = v.session.scalar(text("""SELECT u.is_active AND m.is_active AND m.role = ANY(CAST(:roles AS text[]))
+            FROM users u JOIN site_memberships m ON m.user_id=u.user_id AND m.site_id=:site WHERE u.user_id=:author FOR SHARE OF u,m NOWAIT"""),
+            dict(site=v.principal.site_id,author=run["requested_by"],roles=list(chief_equivalent_roles())))
     except OperationalError as error:
         if getattr(error.orig, "sqlstate", None) != "55P03":
             raise
@@ -919,7 +919,7 @@ def register_batch(v, request_id: UUID, files: list[tuple[str, bytes]], *, exter
             """), dict(site=site, book=book["book_id"], data=content, sha=checksum)):
                 raise HTTPException(409, "Контрольная сумма оригинала изменилась.")
             params = dict(site=site, actor=actor, book=book["book_id"], sha=checksum,
-                          digest=analysis_digest(site,checksum,v.principal.role,external_consent),
+                          digest=analysis_digest(site,checksum,analysis_digest_role(v.principal.role),external_consent),
                           consent=external_consent)
             if not inserted and len(originals)==1 and not external_consent:
                 cached = v.session.execute(text("""
@@ -944,7 +944,7 @@ def register_batch(v, request_id: UUID, files: list[tuple[str, bytes]], *, exter
                   AND r.input_digest=:digest AND r.state IN ('queued','running')
                   AND NOT EXISTS (SELECT 1 FROM users u JOIN site_memberships m
                     ON m.user_id=u.user_id AND m.site_id=r.site_id
-                    WHERE u.user_id=r.requested_by AND u.is_active AND m.is_active AND m.role='chief_engineer')"""), params)
+                    WHERE u.user_id=r.requested_by AND u.is_active AND m.is_active AND m.role = ANY(CAST(:roles AS text[])))"""), dict(params, roles=list(chief_equivalent_roles())))
             run = v.session.execute(text("""INSERT INTO workbook_analysis_runs
                 (site_id,book_id,version,source_sha256,requested_by,input_digest,external_consent,consent_at)
                 VALUES (:site,:book,1,:sha,:actor,:digest,:consent,CASE WHEN :consent THEN now() ELSE NULL END)
@@ -998,14 +998,14 @@ def register_existing(v, request_id: UUID, book_id: UUID, version: int, source_s
         if external_consent:
             _check_billing(v,source_sha256)
         params = dict(site=site,actor=actor,book=book_id,version=version,sha=source_sha256,
-                      digest=analysis_digest(site,source_sha256,v.principal.role,external_consent),
+                      digest=analysis_digest(site,source_sha256,analysis_digest_role(v.principal.role),external_consent),
                       consent=external_consent)
         v.session.execute(text("""UPDATE workbook_analysis_runs r SET state='failed',error_code='ACCESS_REVOKED',
             claim_token=NULL,lease_until=NULL,revision=revision+1,updated_at=now()
             WHERE r.site_id=:site AND r.book_id=:book AND r.version=:version AND r.input_digest=:digest
               AND r.state IN ('queued','running') AND NOT EXISTS
               (SELECT 1 FROM users u JOIN site_memberships m ON m.user_id=u.user_id AND m.site_id=r.site_id
-               WHERE u.user_id=r.requested_by AND u.is_active AND m.is_active AND m.role='chief_engineer')"""),params)
+               WHERE u.user_id=r.requested_by AND u.is_active AND m.is_active AND m.role = ANY(CAST(:roles AS text[])))"""), dict(params, roles=list(chief_equivalent_roles())))
         run = v.session.execute(text("""INSERT INTO workbook_analysis_runs
             (site_id,book_id,version,source_sha256,requested_by,input_digest,external_consent,consent_at)
             VALUES (:site,:book,:version,:sha,:actor,:digest,:consent,CASE WHEN :consent THEN now() ELSE NULL END)

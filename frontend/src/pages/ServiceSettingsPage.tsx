@@ -11,7 +11,7 @@ import { formatDate, todayAt } from "@/shared/lib/format";
 import { unitLabel } from "@/shared/lib/presentation";
 import { photoPolicyLabel } from "@/shared/lib/evidence";
 import { FormErrors, RuleSection, revealField, sectionErrors, type FieldError } from "@/features/settings/SectionForm";
-import { canOpenSection, hasPermission } from "@/shared/lib/roles";
+import { canOpenSection, hasPermission, isOperationalProfile } from "@/shared/lib/roles";
 import { useSession } from "@/shared/session/SessionContext";
 import { patternDefaults } from "@/shared/types/management";
 import type { EquipmentInput, EquipmentRecord, ManagementCatalog, ServiceConfiguration,ChecklistSetting } from "@/shared/types/management";
@@ -46,7 +46,7 @@ function LiveServiceSettingsPage() {
   if(query.status==="error") return <ErrorState description={query.error}/>;
   const [catalog,equipment]=query.data;
   return <div className="space-y-6">
-    <PageHeader title="Настройка обслуживания" description="Календарь строится из этих правил. Создание заданий и назначение работников требуют отдельных действий." actions={canOpenSection(profile?.role,"calendar")&&<Link to="/calendar" className={buttonClassName("secondary")}>Открыть календарь</Link>}/>
+    <PageHeader title="Настройка обслуживания" description="Календарь строится из этих правил. Создание заданий и назначение работников требуют отдельных действий." actions={canOpenSection(profile,"calendar")&&<Link to="/calendar" className={buttonClassName("secondary")}>Открыть календарь</Link>}/>
     {notice&&<Callout tone="success">{notice}</Callout>}
     <Card className="space-y-3 p-5"><label className="block space-y-1 text-sm"><FieldCaption>Оборудование для настройки
       </FieldCaption><Select aria-label="Оборудование для настройки" value={selected} onChange={event=>{setNotice("");setParams(event.target.value ? {equipment:event.target.value} : {});}}>
@@ -97,9 +97,9 @@ export function EquipmentEditor({initial,catalog,mayEdit,onSaved}: {initial:Equi
 function ServiceList({equipmentId,catalog,today,mayEdit,mayPublish}: {equipmentId:string;catalog:ManagementCatalog;today:string;mayEdit:boolean;mayPublish:boolean}) {
   const {profile}=useSession();
   const [params,setParams]=useSearchParams();
-  const mayReadInstructions=profile?.role==="chief_engineer"||profile?.role==="engineer";
+  const mayReadInstructions=profile?.role==="engineer"||hasPermission(profile,"manage_instructions");
   const mayManageInstructions=hasPermission(profile,"manage_instructions");
-  const mayRevisePublished=profile?.permissionProfile!=="mvp"||mayPublish;
+  const mayRevisePublished=!isOperationalProfile(profile)||mayPublish;
   const mayEditWorkbook=hasPermission(profile,"edit_source_workbook");
   const instructionOperation=params.get("instruction_operation");
   const xlsxBinding=params.get("operation_xlsx");
