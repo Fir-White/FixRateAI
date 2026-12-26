@@ -1,5 +1,16 @@
 # Проверки и доказательства
 
+## Проверки безопасности CI #58 · 26.12.2026
+
+Ветка `chore/58-security-ci` от `dev` (`9c9b25e3`); production и реальные данные не затрагивались.
+
+- **Bandit** (`-r backend ml_service scripts -x '*/tests/*,*/node_modules/*' -ll -ii`): baseline **25 findings** (2 HIGH, 23 MEDIUM) → после исправлений **0**.
+- **pip-audit** (`--no-deps --disable-pip --strict` локально; в CI — Python 3.12 с полным разрешением): `requirements.txt` 39 записей → `No known vulnerabilities found, 1 ignored`; `deploy/requirements-core.lock` — тот же результат. Игнорируется только upstream-неисправленный `pillow 13.0.0` (`CVE-2026-137940`); `ImageMath` не используется, загрузки ограничены JPEG/PNG/WEBP, TIFF отклоняется. `orjson` удалён обновлением `langsmith` 0.18.3, `langgraph-checkpoint-postgres` 3.3.0 и `langgraph-sdk` 0.4.17 с переходом на `meteorjson 3.13.0`. Обоснование зафиксировано в `.github/workflows/security.yml`.
+- **npm audit:** базовый полный аудит — **4 уязвимости** (все dev-only: vite 6.4.5 critical, jsdom/parse5 high, semver moderate) → обновлены `vite 6.4.6`, `semver 6.3.2`, `jsdom 31.3.0`, `parse5 8.1.1`; полный `npm audit --audit-level=low` — **0 vulnerabilities**. В `tests/web/setup.ts` зафиксировано прежнее поведение `matchMedia` для jsdom 31. `npm ci --ignore-scripts` — PASS.
+- **Backend:** `test_instruction_files.py`, `test_document_extraction.py`, `test_excel_module_invariants.py` — 36 passed (8 deselected DB-зависимых); `test_source_import.py` unit-набор — 5 passed (включая новые проверки DTD/сущностей XLSX/DOCX); тесты с участием `features.py`/`demo.py` — 51 passed, 267 skipped; `ruff check --select E9,F63,F7,F82`, `compileall`, `scripts/validate_artifacts.py` — PASS.
+- **Frontend:** `npm run typecheck` — PASS; `npm run build` — PASS; `WorkbookWorkspace.test.tsx` — 14/14 passed; полный Vitest (`--maxWorkers=1 --pool=threads`) — **975 passed, 14 failed в 3 файлах**: `WorkforceSettingsPage.test.tsx` (9), `mobile-navigation.test.tsx` (4), `role-navigation.test.tsx` (1). Эти же 3 файла с теми же ошибками воспроизводятся на исходной ветке с `jsdom 26`/`vite 6.4.5` (`WorkforceSettingsPage` 9, `role-navigation` 1, `mobile-navigation` — тот же `ReferenceError` в `WorkdayAssistant`); к изменениям #58 падения не относятся. После обновления `jsdom 31` в `tests/web/setup.ts` добавлен stub `matchMedia`, сохраняющий прежнее поведение остальных UI-тестов.
+- **GitHub:** включены `secret_scanning`, `secret_scanning_push_protection`, `dependabot_security_updates`; `secret_scanning_non_provider_patterns` и `secret_scanning_validity_checks` остались `disabled`. Dependabot-алерт `pillow` #39 закрыт как `not_used` с обоснованием; остальные 35 алертов на `main` (filelock, vite, orjson) закроются после обновления `main` из `dev`.
+
 ## Закрытие технических пробелов #29 · 22.12.2026
 
 Ветка `feat/pilot-planning-procurement-20261219`, база `5624612`, локальный PostgreSQL 16 (миграции до `068_n_workers_and_account_revision.sql`).

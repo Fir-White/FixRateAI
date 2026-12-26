@@ -1,8 +1,10 @@
 import json
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 from fastapi import HTTPException
@@ -50,6 +52,18 @@ def test_source_export_round_trips_unknown_columns() -> None:
 def test_xlsx_parser_rejects_non_xlsx_payload() -> None:
     with pytest.raises(ValueError, match="корректный XLSX"):
         parse_workbook(b"not an xlsx")
+
+
+def test_xlsx_parser_rejects_dtd_and_entities() -> None:
+    result = BytesIO()
+    with ZipFile(BytesIO(SOURCE.read_bytes())) as original, ZipFile(result, "w") as archive:
+        for entry in original.infolist():
+            data = original.read(entry.filename)
+            if entry.filename == "xl/workbook.xml":
+                data = data.replace(b"<workbook", b"<!DOCTYPE x [<!ENTITY e \"boom\">]><workbook", 1)
+            archive.writestr(entry, data)
+    with pytest.raises(ValueError, match="корректный XLSX"):
+        parse_workbook(result.getvalue())
 
 
 def test_confirmed_source_import_round_trip_and_scoped_outbox(assistant_case):

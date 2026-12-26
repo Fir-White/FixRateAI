@@ -10,6 +10,7 @@ import tempfile
 import shutil
 import hashlib
 import time
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
 from scripts.release_package import build,verify,ROOT
@@ -92,9 +93,11 @@ def main():
         local=args.output/asset['name']
         if not local.is_file():continue
         expected=hashlib.sha256(local.read_bytes()).digest()
+        asset_url=asset['browser_download_url']
+        if urlparse(asset_url).scheme!='https':raise ValueError('Published asset URL must use https')
         for attempt in range(5):
             try:
-                with urlopen(asset['browser_download_url'],timeout=30) as response:data=response.read()
+                with urlopen(asset_url,timeout=30) as response:data=response.read()  # nosec B310
                 if hashlib.sha256(data).digest()!=expected:raise ValueError('Published asset checksum differs')
                 break
             except OSError:

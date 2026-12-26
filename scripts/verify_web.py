@@ -345,7 +345,8 @@ def main():
                     stdout=api_log,stderr=subprocess.STDOUT,**hidden)
                 for _ in range(100):
                     try:
-                        with urllib.request.urlopen(base_url+"/api/health",timeout=1):
+                        # Loopback readiness probe only.
+                        with urllib.request.urlopen(base_url+"/api/health",timeout=1):  # nosec B310
                             return
                     except Exception:
                         if api.poll() is not None:

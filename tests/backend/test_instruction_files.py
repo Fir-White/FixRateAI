@@ -105,3 +105,17 @@ def test_invalid_or_non_text_documents_return_a_defined_parse_error(name, conten
 
     with pytest.raises(InstructionFileError):
         extract_instruction(name, content)
+
+
+def test_docx_rejects_dtd_and_entities():
+    from app.instruction_files import InstructionFileError, extract_instruction
+
+    content = BytesIO()
+    with ZipFile(content, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            '<!DOCTYPE x [<!ENTITY e "boom">]><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:r><w:t>&e;</w:t></w:r></w:p></w:body></w:document>",
+        )
+    with pytest.raises(InstructionFileError):
+        extract_instruction("evil.docx", content.getvalue())

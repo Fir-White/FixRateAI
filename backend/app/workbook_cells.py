@@ -3,10 +3,14 @@
 import json
 import re
 from io import BytesIO
-from xml.dom.minidom import parseString
+from defusedxml.minidom import parseString
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from app.catalog_excel import MAX_FILE, NS, REL, STRING_CELL_TYPES, check_workbook_deadline, column, read_workbook, xml
+
+
+def _parse_document(data):
+    return parseString(data, forbid_dtd=True)
 
 
 CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
@@ -237,7 +241,7 @@ def change_sheet_structure(content, title, new_title=None):
                 raise ValueError("Лист с таким названием уже существует.")
             if new_title == title:
                 return content
-        with parseString(source.read(book_xml)) as document:
+        with _parse_document(source.read(book_xml)) as document:
             sheets = _children(document.documentElement, "sheets")[0]
             node = next(node for node in _children(sheets, "sheet") if node.getAttribute("name") == title)
             relation = node.getAttributeNS(REL, "id")
@@ -252,7 +256,7 @@ def change_sheet_structure(content, title, new_title=None):
                                                  (types_xml, "Override", "PartName", "/" + deleted)):
                 data = source.read(name)
                 xml(data)
-                with parseString(data) as document:
+                with _parse_document(data) as document:
                     root = document.documentElement
                     for node in root.getElementsByTagNameNS(root.namespaceURI, element):
                         if node.getAttribute(attr) == value:
@@ -292,7 +296,7 @@ def add_sheet(content, title):
 
         def append_node(data, namespace, name, attributes):
             xml(data)
-            with parseString(data) as document:
+            with _parse_document(data) as document:
                 prefix = document.documentElement.prefix
                 node = document.createElementNS(namespace, f"{prefix}:{name}" if prefix else name)
                 for key, value in attributes.items():
@@ -300,7 +304,7 @@ def add_sheet(content, title):
                 document.documentElement.appendChild(node)
                 return document.toxml(encoding="utf-8")
 
-        with parseString(source.read(book_xml)) as document:
+        with _parse_document(source.read(book_xml)) as document:
             node = _element(document, "sheet")
             node.setAttribute("name", title)
             node.setAttribute("sheetId", str(sheet_id))
@@ -377,7 +381,7 @@ def patch_sheet(content, title, sheet_rows, spans, updates, added, removed=(), *
     result = BytesIO()
     with ZipFile(BytesIO(content)) as source:
         member = sheet_parts(source)[title]
-        with parseString(source.read(member)) as document:
+        with _parse_document(source.read(member)) as document:
             root = document.documentElement
             containers = _children(root, "sheetData")
             if not containers:

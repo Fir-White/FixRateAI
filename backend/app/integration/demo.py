@@ -5,7 +5,8 @@ from uuid import UUID
 
 
 def demo_id(key):
-    return UUID(hashlib.md5(("fixrate-demo-" + key).encode()).hexdigest())
+    # Deterministic UUID for synthetic demo data; MD5 is not used as a security hash.
+    return UUID(hashlib.md5(("fixrate-demo-" + key).encode(), usedforsecurity=False).hexdigest())
 
 
 def add_runtime_demo(repo, password_hash):

@@ -190,7 +190,7 @@ def main():
         command("vision_warmup","exec","-T","app","python","-c",
             "from ml_service.app.cv.local_vision import warmup_local_model; print(warmup_local_model())")
     origin="http://127.0.0.1:"+values["FIXRATE_PORT"]
-    with urlopen(origin+"/api/health",timeout=10) as response:
+    with urlopen(origin+"/api/health",timeout=10) as response:  # nosec B310
         assert json.load(response)["database"]=="ready"
     accounts=STATE/"accounts.txt"
     emails=[role+": "+values[key] for key,(role,_,_) in DEMO_ACCOUNTS.items()]

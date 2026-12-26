@@ -34,7 +34,7 @@ class FeatureExtractor:
 
         # 2. Equipment type code (deterministic int in range [0, 999])
         eq_type_raw = str(snapshot.equipment.equipment_type_id).encode("utf-8")
-        eq_type_code = float(int(hashlib.md5(eq_type_raw).hexdigest()[:4], 16) % 1000)
+        eq_type_code = float(int(hashlib.md5(eq_type_raw, usedforsecurity=False).hexdigest()[:4], 16) % 1000)
 
         # 3. Equipment age in days
         if snapshot.equipment.commissioned_on:

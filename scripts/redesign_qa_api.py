@@ -13,4 +13,5 @@ migrate(engine)
 seed_demo(engine, password)
 engine.dispose()
 Path(os.environ['PHOTO_STORAGE_ROOT']).mkdir(parents=True, exist_ok=True)
-os.execvp('python', ['python', 'scripts/start_backend.py', '--host', '0.0.0.0', '--port', '8000'])
+# Isolated container entrypoint listens on all interfaces behind the QA network.
+os.execvp('python', ['python', 'scripts/start_backend.py', '--host', '0.0.0.0', '--port', '8000'])  # nosec B104

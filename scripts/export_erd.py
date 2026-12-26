@@ -1,4 +1,4 @@
-"""Export the supplied classic ER drawing to a standalone SVG, using only stdlib.
+"""Export the supplied classic ER drawing to a standalone SVG.
 
 Run from any directory: python -B scripts/export_erd.py
 Supports the rectangles, plain text and explicitly routed ER edges in erd.drawio.
@@ -9,6 +9,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 import xml.etree.ElementTree as ET
+from defusedxml.ElementTree import parse as safe_parse
 
 
 ROOT = Path(__file__).resolve().parents[1] / "docs/assets/database"
@@ -21,7 +22,7 @@ def add(parent, tag, **attrs):
 
 
 def main():
-    drawing = ET.parse(ROOT / "erd.drawio")
+    drawing = safe_parse(ROOT / "erd.drawio", forbid_dtd=True)
     graph = drawing.find(".//mxGraphModel")
     cells = drawing.findall(".//mxCell")
     lookup = {cell.get("id"): cell for cell in cells}
