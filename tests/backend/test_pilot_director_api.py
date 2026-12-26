@@ -4,11 +4,14 @@ from datetime import date
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 import pytest
 
 from app.catalog_excel import write_workbook
 from tests.backend.test_installation_bootstrap import installation
+from tests.backend.test_management import join, managed
 from tests.backend.test_order_table import API, BASE, TASK, apply_data, lab, local, preview, sign_in
+from tests.backend.test_runtime_integration import runtime
 
 
 @pytest.fixture
@@ -81,3 +84,22 @@ def test_pilot_director_edits_workbook_and_order_table(pilot, lab):
         current = director.get(f"{API}/ui/tasks/{TASK}").json()["task"]
         assert current["scheduledStart"][:16] == local(day)
         assert current["planningNote"] == "PILOT: план"
+
+
+def test_pilot_director_is_protected_as_last_access_manager(pilot, managed):
+    engine, _, admin, login_user, ids = managed
+    director_id, address = join(managed, "director")
+    with closing(login_user(address)) as director:
+        own = next(row for row in director.get(API + "/management/workforce").json()["staff"]
+                   if row["user_id"] == director_id)
+        with engine.begin() as conn:
+            conn.execute(text("""UPDATE site_memberships SET is_active=false
+                WHERE site_id=:site AND role IN ('admin','chief_engineer')"""), ids)
+        demote = director.put(f"{API}/management/staff/{director_id}", json=dict(
+            expected_revision=own["revision"], role="engineer", is_active=True))
+        assert demote.status_code == 409, demote.text
+        self_off = director.put(f"{API}/management/staff/{director_id}/account", json=dict(
+            expected_revision=own["account_revision"], full_name=own["full_name"],
+            email=own["email"], is_active=False))
+        assert self_off.status_code == 409, self_off.text
+    assert admin.chief.get(API + "/users").status_code == 401
