@@ -6,9 +6,15 @@ import type { Role } from "@/shared/types/domain";
 import { FIELD_MEDIA } from "@/features/executor/fieldViewport";
 
 /** Called only for links the current role can see; cache belongs to its site/session. */
-export function warmWorkspacePath(cache: ApiQueryCache | null, path: string, timezone: string, role?: Role) {
+export function warmWorkspacePath(
+  cache: ApiQueryCache | null,
+  path: string,
+  timezone: string,
+  role?: Role,
+  includeData = true,
+) {
   void preloadPage(path)?.catch(() => { /* Navigation exposes the load error. */ });
-  if (!cache) return;
+  if (!cache || !includeData) return;
   const calendarMonth = () => {
     const [year, month] = todayAt(timezone).split("-").map(Number);
     return readQueries.calendarMonth(year, month);

@@ -4,7 +4,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 import asyncio
 import logging
-from sqlalchemy import select,text
+from sqlalchemy import and_,select,text
 from app.security.sessions import Principal
 from .projections import Views
 from .analyst import notify_event,audit
@@ -28,27 +28,42 @@ def tick(app):
     except Exception as exc:
         log.error('source_revision_worker_failed type=%s',type(exc).__name__)
     with app.state.factory() as session:
-        sites=app.state.models['sites'];members=app.state.models['site_memberships'];users=app.state.models['users']
+        models=app.state.models
+        sites=models['sites'];members=models['site_memberships'];users=models['users']
+        orders_model=models['work_orders'];reports_model=models['work_reports']
         for site in session.scalars(select(sites).where(sites.is_active)).all():
             now=datetime.now(timezone.utc);day=now.astimezone(ZoneInfo(site.timezone)).date()
             actor=session.execute(select(users,members).join(members,members.user_id==users.user_id).where(
                 members.site_id==site.site_id,members.is_active,users.is_active).order_by((members.role=='chief_engineer').desc(),users.user_id)).first()
             if not actor:continue
             user,member=actor
-            v=Views(session,app.state.models,Principal(user.user_id,site.site_id,member.role,user.full_name,user.email,site.name,site.timezone))
+            v=Views(session,models,Principal(user.user_id,site.site_id,member.role,user.full_name,user.email,site.name,site.timezone))
             # A transaction lock serializes downtime catch-up/overdue events across app instances.
             session.execute(text('SELECT pg_advisory_xact_lock(hashtextextended(:key,0))'),{'key':f'overdue:{site.site_id}'})
-            for order in v.rows('work_orders'):
-                if order.status not in ('completed','cancelled') and order.regulatory_deadline_at and order.regulatory_deadline_at<now and order.overdue_since_at is None:
-                    order.overdue_since_at=order.regulatory_deadline_at
-                    audit(v,order,'overdue',dict(overdue_since=order.overdue_since_at),actor_type='system')
-                    notify_event(v,order,'overdue',('director','engineer','chief_engineer','dispatcher','technician','executor'))
+            # Only due candidates; completed/cancelled and already-recorded orders are not loaded.
+            overdue=session.scalars(select(orders_model).where(
+                orders_model.site_id==site.site_id,orders_model.status.not_in(('completed','cancelled')),
+                orders_model.regulatory_deadline_at.is_not(None),orders_model.regulatory_deadline_at<now,
+                orders_model.overdue_since_at.is_(None),
+            )).all()
+            for order in overdue:
+                order.overdue_since_at=order.regulatory_deadline_at
+                audit(v,order,'overdue',dict(overdue_since=order.overdue_since_at),actor_type='system')
+                notify_event(v,order,'overdue',('director','engineer','chief_engineer','dispatcher','technician','executor'))
             session.commit()
-            for report in v.rows('work_reports',status='submitted'):
+            # Submitted reports are filtered in SQL before any per-report checks.
+            ready_reports=session.scalars(select(reports_model).join(
+                orders_model,and_(orders_model.site_id==reports_model.site_id,
+                                  orders_model.work_order_id==reports_model.work_order_id))
+                .where(reports_model.site_id==site.site_id,reports_model.status=='submitted',
+                       reports_model.submitted_at.is_not(None),
+                       reports_model.submitted_at<=now-timedelta(seconds=60),
+                       orders_model.status=='in_review')).all()
+            for report in ready_reports:
+                if not report.execution_context.get('photo_analysis_requested_at'):continue
                 order=v.one('work_orders',work_order_id=report.work_order_id)
-                if order.status!='in_review' or not report.execution_context.get('photo_analysis_requested_at') or not report.submitted_at or now-report.submitted_at<timedelta(seconds=60):continue
                 if v.rows('ai_quality_checks',work_report_id=report.work_report_id):continue
-                cls=v.models['work_orders']
+                cls=models['work_orders']
                 available=session.scalar(select(cls).where(cls.work_order_id==order.work_order_id).with_for_update(skip_locked=True))
                 if available is None:continue
                 author=v.one('users',user_id=report.submitted_by)
@@ -56,11 +71,22 @@ def tick(app):
                 revision=order.revision;task_id=order.work_order_id;session.commit()
                 app.state.automatic_photo_review(task_id,revision,who)
             if member.role!='chief_engineer':continue
-            plans=[p for p in v.rows('schedule_plans',period_year=day.year,period_month=day.month) if p.status=='approved']
+            plans=list(session.scalars(select(models['schedule_plans']).where(
+                models['schedule_plans'].site_id==site.site_id,
+                models['schedule_plans'].period_year==day.year,
+                models['schedule_plans'].period_month==day.month,
+                models['schedule_plans'].status=='approved')).all())
             if not plans:continue
             approved=max(plans,key=lambda p:p.revision)
             allowed=approved.source_snapshot.get('approved_rule_versions')
-            current=sorted(str(b.maintenance_rule_id) for b in v.rows('rule_equipment') if b.rule.publication_status=='published' and not b.rule.schedule_parameters.get('superseded_binding'))
+            binding_model=models['rule_equipment'];rule_model=models['maintenance_rules']
+            current=sorted(str(rule_id) for rule_id,parameters in session.execute(
+                select(binding_model.maintenance_rule_id,rule_model.schedule_parameters).join(
+                    rule_model,and_(binding_model.site_id==rule_model.site_id,
+                                    binding_model.system_id==rule_model.system_id,
+                                    binding_model.maintenance_rule_id==rule_model.maintenance_rule_id))
+                .where(binding_model.site_id==site.site_id,rule_model.publication_status=='published')).all()
+                if not (parameters or {}).get('superseded_binding'))
             if allowed!=current or approved.source_snapshot.get('approved_catalog_token')!=catalog_token(v) or approved.source_snapshot.get('last_generation_day')==str(day):continue
             # One durable idempotency key for each local day and approved plan.
             from uuid import uuid5,NAMESPACE_URL

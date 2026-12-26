@@ -200,7 +200,8 @@ def register_analyst_routes(app,views,photo_path,editable):
             raise HTTPException(422, 'XLSX-файл слишком большой')
         try:
             from .source_import import parse_workbook, preview
-            return preview(parse_workbook(data))
+            from starlette.concurrency import run_in_threadpool
+            return await run_in_threadpool(lambda: preview(parse_workbook(data)))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
@@ -214,14 +215,17 @@ def register_analyst_routes(app,views,photo_path,editable):
         if not permits(v.principal.role,'approve_exception'):
             raise HTTPException(403, 'Импорт источника выполняет главный инженер')
         from .source_import import import_workbook, read_upload
+        from starlette.concurrency import run_in_threadpool
         _, workbook = await read_upload(file)
-        with service_transaction(v.session):
-            result = import_workbook(
-                v.session, v.principal, workbook, system_id, effective_from,
-                file.filename or 'source.xlsx',
-            )
-            v.session.flush()
-            return result
+        def persist():
+            with service_transaction(v.session):
+                result = import_workbook(
+                    v.session, v.principal, workbook, system_id, effective_from,
+                    file.filename or 'source.xlsx',
+                )
+                v.session.flush()
+                return result
+        return await run_in_threadpool(persist)
 
     @app.get(PREFIX+'/source/xlsx/export')
     def source_export(source_sha256: str, v=Depends(views)):
@@ -443,28 +447,62 @@ def register_analyst_routes(app,views,photo_path,editable):
     @app.get(PREFIX+'/overview')
     def overview(v=Depends(views)):
         if v.principal.role not in ('director','chief_engineer','engineer','dispatcher','admin'):raise HTTPException(403,'Нет доступа к сводке')
-        from .projections import Views
         sites=[v.one('sites',site_id=v.principal.site_id)]
         if v.principal.role=='director':
             members=v.models['site_memberships'];sitecls=v.models['sites']
             sites=v.session.scalars(select(sitecls).join(members,members.site_id==sitecls.site_id).where(members.user_id==v.principal.user_id,members.role=='director',members.is_active,sitecls.is_active)).all()
         result=[]
+        now=datetime.now(timezone.utc)
         for site in sites:
-            scoped=Views(v.session,v.models,Principal(v.principal.user_id,site.site_id,v.principal.role,v.principal.name,v.principal.email,site.name,site.timezone))
-            orders=scoped.rows('work_orders');reviews=[r for r in scoped.rows('acceptance_reviews') if r.decision=='accepted']
-            deadlines={o.work_order_id:o.regulatory_deadline_at for o in orders}
-            ontime=sum(1 for r in reviews if deadlines.get(r.work_order_id) and r.reviewed_at<=deadlines[r.work_order_id])
-            eligible=sum(1 for r in reviews if deadlines.get(r.work_order_id))
-            hours=[Decimal(r.execution_context['person_hours']) for r in scoped.rows('work_reports') if r.submitted_at and r.execution_context.get('person_hours')]
-            norms=[Decimal(o.norm_hours_snapshot)*(o.required_people_snapshot if o.operation_snapshot.get("norm_unit")=="elapsed_hour" else 1) for o in orders if o.status!="cancelled" and o.operation_snapshot.get("norm_unit") in ("person_hour","elapsed_hour")]
+            params=dict(site=site.site_id,tz=site.timezone,now=now)
+            counts=v.session.execute(text("""
+                SELECT count(*) AS jobs,
+                       count(*) FILTER (WHERE regulatory_deadline_at IS NOT NULL AND regulatory_deadline_at<:now
+                           AND status NOT IN ('completed','cancelled')) AS overdue
+                FROM work_orders WHERE site_id=:site
+            """),params).mappings().one()
+            sla=v.session.execute(text("""
+                SELECT count(*) FILTER (WHERE r.decision='accepted') AS accepted,
+                       count(*) FILTER (WHERE r.decision='accepted' AND o.regulatory_deadline_at IS NOT NULL) AS eligible,
+                       count(*) FILTER (WHERE r.decision='accepted' AND o.regulatory_deadline_at IS NOT NULL
+                           AND r.reviewed_at<=o.regulatory_deadline_at) AS ontime
+                FROM acceptance_reviews r
+                LEFT JOIN work_orders o ON o.site_id=r.site_id AND o.work_order_id=r.work_order_id
+                WHERE r.site_id=:site
+            """),params).mappings().one()
+            reports=v.session.execute(text("""
+                SELECT count(*) AS reports, sum((execution_context->>'person_hours')::numeric) AS hours
+                FROM work_reports
+                WHERE site_id=:site AND submitted_at IS NOT NULL
+                  AND coalesce(execution_context->>'person_hours','')<>''
+            """),params).mappings().one()
+            norms=v.session.execute(text("""
+                SELECT count(*) AS jobs,
+                       sum(CASE WHEN operation_snapshot->>'norm_unit'='elapsed_hour'
+                           THEN norm_hours_snapshot*required_people_snapshot ELSE norm_hours_snapshot END) AS hours
+                FROM work_orders
+                WHERE site_id=:site AND status<>'cancelled'
+                  AND operation_snapshot->>'norm_unit' IN ('person_hour','elapsed_hour')
+            """),params).mappings().one()
             loads={}
-            for order in orders:
-                if order.planned_start_at and order.operation_snapshot.get('planning_duration_minutes'):
-                    day=order.planned_start_at.astimezone(__import__('zoneinfo').ZoneInfo(site.timezone)).date().isoformat()
-                    loads[day]=loads.get(day,0)+order.operation_snapshot['planning_duration_minutes']*order.required_people_snapshot
-            result.append(dict(siteId=str(site.site_id),siteName=site.name,jobs=len(orders),accepted=len(reviews),slaOnTime=ontime,slaEligible=eligible,
-                plannedNormPersonHours=str(sum(norms)) if norms else None,confirmedNormJobs=len(norms),actualPersonHours=str(sum(hours)) if hours else None,actualReports=len(hours),loadPersonMinutes=loads,
-                overdue=sum(bool(o.regulatory_deadline_at and o.regulatory_deadline_at<datetime.now(timezone.utc) and o.status not in ('completed','cancelled')) for o in orders)))
+            for row in v.session.execute(text("""
+                SELECT to_char(planned_start_at AT TIME ZONE :tz,'YYYY-MM-DD') AS day,
+                       sum((operation_snapshot->>'planning_duration_minutes')::numeric*required_people_snapshot) AS minutes
+                FROM work_orders
+                WHERE site_id=:site AND planned_start_at IS NOT NULL
+                  AND operation_snapshot ? 'planning_duration_minutes'
+                  AND operation_snapshot->'planning_duration_minutes'
+                      NOT IN ('null'::jsonb,'false'::jsonb,'0'::jsonb,'0.0'::jsonb,'""'::jsonb)
+                GROUP BY 1 ORDER BY 1
+            """),params).mappings():
+                if row.minutes is None:
+                    continue
+                loads[row.day] = int(row.minutes) if row.minutes == int(row.minutes) else float(row.minutes)
+            result.append(dict(siteId=str(site.site_id),siteName=site.name,jobs=int(counts['jobs']),accepted=int(sla['accepted']),
+                slaOnTime=int(sla['ontime']),slaEligible=int(sla['eligible']),
+                plannedNormPersonHours=str(norms['hours']) if int(norms['jobs']) else None,confirmedNormJobs=int(norms['jobs']),
+                actualPersonHours=str(reports['hours']) if int(reports['reports']) and reports['hours'] is not None else None,
+                actualReports=int(reports['reports']),loadPersonMinutes=loads,overdue=int(counts['overdue'])))
         return result
 
     @app.get(PREFIX+'/export.xlsx')
@@ -474,7 +512,9 @@ def register_analyst_routes(app,views,photo_path,editable):
         if not 2000<=year<=2100 or not 1<=month<=12:raise HTTPException(422,'Некорректный месяц')
         if kind=='orders':
             rows=[['Задание','Операция','Оборудование','Статус','Срок','Численность','Норма','Единица']]
-            for order in v.rows('work_orders'):
+            orders=v.rows('work_orders')
+            v.prepare_task_views(orders)
+            for order in orders:
                 task=v.task_view(order)
                 if task['mandatoryDueDate'] and task['mandatoryDueDate'].startswith(f'{year:04}-{month:02}'):
                     rows.append([task['code'],task['title'],task['equipmentName'],task['state'],task['mandatoryDueDate'],task['crewSize'],task['normHours'],task['normUnit']])

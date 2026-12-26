@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
 from fastapi import Depends, HTTPException, Request, Response
-from sqlalchemy import select, text, delete
+from sqlalchemy import func, select, text, delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
@@ -457,13 +457,19 @@ def register_routes(app,views,db):
     @app.get(PREFIX+'/equipment')
     def equipment_list(limit:int=100,offset:int=0,status:str|None=None,v=Depends(views)):
         if not 1<=limit<=100 or offset<0: raise HTTPException(422,'Некорректная пагинация')
-        visible=v.visible_equipment_ids() if v.principal.role=='executor' else None
-        rows=[r for r in v.rows('equipment') if (visible is None or r.equipment_id in visible) and (status is None or r.status==status)]
-        rows.sort(key=lambda r:(r.asset_code,r.equipment_id.int))
-        page_rows = rows[offset:offset+limit]
+        Equipment=v.models['equipment']
+        filters=[Equipment.site_id==v.principal.site_id]
+        if v.principal.role=='executor':
+            visible=v.visible_equipment_ids()
+            filters.append(Equipment.equipment_id.in_(visible))
+        if status is not None:
+            filters.append(Equipment.status==status)
+        total=v.session.scalar(select(func.count()).select_from(Equipment).where(*filters))
+        page_rows=v.session.scalars(select(Equipment).where(*filters).order_by(
+            Equipment.asset_code,Equipment.equipment_id).limit(limit).offset(offset)).all()
         dates = schedule_import_dates(v, page_rows)
         return dict(items=[equipment_response(r, imported_at=_schedule_imported_at(r, dates)) for r in page_rows],
-                    total=len(rows), limit=limit, offset=offset)
+                    total=total, limit=limit, offset=offset)
 
     @app.get(PREFIX+'/equipment/{equipment_id}')
     def equipment_get(equipment_id:UUID,v=Depends(views)):

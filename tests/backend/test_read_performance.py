@@ -50,6 +50,17 @@ def test_equipment_sql_does_not_grow_per_asset_or_service(managed, path):
         assert all(row['siteId'] == str(ids['site']) for row in rows)
 
 
+def test_calendar_preview_sql_is_batched_on_real_postgres(managed):
+    engine, _, admin, _, ids = managed
+    eq = equipment(admin, ids)
+    day = date.today()
+    saved = admin.chief.post(PREFIX + f"/equipment/{eq['equipment_id']}/service-configurations",
+                             json=config(day, norm_value="40", duration_minutes=1200))
+    assert saved.status_code == 201, saved.text
+    data, count = counted_get(engine, admin.chief, f"/ui/calendar/preview?year={day.year}&month={day.month}")
+    assert data["items"] or data["diagnostics"]
+    assert count <= 20
+
 def test_calendar_sql_is_bounded_and_matches_filtered_persisted_entries(runtime):
     engine, app = runtime
     with closing(login(app, 'chief_engineer')) as client:

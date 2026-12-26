@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import or_, select, text
 
 from app.integration.assignment import workers_for_period
 from app.integration.calendar import _json_value, preview_calendar
@@ -46,7 +46,24 @@ def workload_preview(v, year, month, capacity):
     sources = [source]
     if previous.year >= 2000:
         sources.append(preview_calendar(v, previous.year, previous.month, as_of=now))
-    saved_entries = [row for row in v.rows('schedule_entries') if row.status == 'planned']
+    # Bound schedule/history reads by the occurrences and period actually inspected.
+    occurrence_ids = [UUID(item['id']) for preview in sources for item in preview['items']]
+    bindings = sorted({UUID(item['bindingId']) for preview in sources for item in preview['items']})
+    key_dates = [date.fromisoformat(item.get('sourceDate', item['mandatoryDueDate']))
+                 for preview in sources for item in preview['items']]
+    Entry = v.models['schedule_entries']
+    scope = [
+        (Entry.planned_date >= first) & (Entry.planned_date <= last),
+    ]
+    if occurrence_ids:
+        scope.append(Entry.source_occurrence_id.in_(occurrence_ids))
+    if bindings and key_dates:
+        scope.append((Entry.binding_id.in_(bindings)) & (Entry.execution_slot == 1)
+                     & (Entry.regulatory_deadline_on >= min(key_dates)) & (Entry.regulatory_deadline_on <= max(key_dates)))
+        scope.append((Entry.binding_id.in_(bindings)) & (Entry.execution_slot == 1)
+                     & (Entry.source_date >= min(key_dates)) & (Entry.source_date <= max(key_dates)))
+    saved_entries = list(v.session.scalars(select(Entry).where(
+        Entry.site_id == v.principal.site_id, Entry.status == 'planned', or_(*scope))).all())
     entries = {row.source_occurrence_id: row for row in saved_entries if row.source_occurrence_id}
     legacy_entries = defaultdict(list)
     for entry in saved_entries:
@@ -54,11 +71,18 @@ def workload_preview(v, year, month, capacity):
         # Additional workbook executions are counted from their persisted orders below.
         if entry.binding_id and entry.execution_slot == 1:
             legacy_entries[(str(entry.binding_id), str(entry.source_date or entry.regulatory_deadline_on))].append(entry)
-    orders = {row.schedule_entry_id: row for row in v.rows('work_orders')
-              if row.schedule_entry_id and row.status != 'cancelled'}
+    Order = v.models['work_orders']
+    entry_ids = {entry.schedule_entry_id for entry in saved_entries}
+    orders = {row.schedule_entry_id: row for row in v.session.scalars(select(Order).where(
+        Order.site_id == v.principal.site_id, Order.status != 'cancelled',
+        Order.schedule_entry_id.in_(entry_ids))).all()} if entry_ids else {}
     assignments = {}
-    for row in v.rows('work_assignments'):
-        if row.status not in ('cancelled', 'declined', 'finished'):
+    order_ids = {row.work_order_id for row in orders.values()}
+    if order_ids:
+        Assignment = v.models['work_assignments']
+        for row in v.session.scalars(select(Assignment).where(
+                Assignment.site_id == v.principal.site_id, Assignment.work_order_id.in_(order_ids),
+                Assignment.status.not_in(('cancelled', 'declined', 'finished')))).all():
             assignments.setdefault(row.work_order_id, []).append(row)
     demands, used_entries, ambiguous = {}, set(), False
     for preview in sources:
