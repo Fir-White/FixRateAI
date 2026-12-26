@@ -1,4 +1,4 @@
-## 58 — Проверки безопасности кода и зависимостей в CI
+﻿## 58 — Проверки безопасности кода и зависимостей в CI
 
 ### Why
 
@@ -12,7 +12,7 @@
 
 - **Новые workflow** (все действия закреплены на commit SHA, как в `release.yml`):
   - `.github/workflows/codeql.yml` — CodeQL для `python` и `javascript-typescript` (`build-mode: none`) на push/PR в `main` и `dev`, weekly schedule и `workflow_dispatch`; `github/codeql-action` закреплён на `v4.39.7` (`536ab0cf61cdc964bbc218ac93b5274e7c297b2c`).
-  - `.github/workflows/security.yml` — Bandit 1.9.4 (`-r backend ml_service scripts -x '*/tests/*,*/node_modules/*' -ll -ii`), pip-audit 2.10.1 по `requirements.txt` и `deploy/requirements-core.lock` (Python 3.12), `npm audit --omit=dev --audit-level=low` (production) и `npm audit --audit-level=critical` (все зависимости, включая dev) на push/PR в `main` и `dev`, weekly schedule и `workflow_dispatch`.
+  - `.github/workflows/security.yml` — Bandit 1.9.4 (`-r backend ml_service scripts -x '*/tests/*,*/node_modules/*' -ll -ii`), pip-audit 2.10.1 по `requirements.txt` и `deploy/requirements-core.lock` (Python 3.12), `npm audit --audit-level=low` (все зависимости, включая dev) на push/PR в `main` и `dev`, weekly schedule и `workflow_dispatch`.
   - Существующий `release.yml` не изменялся.
 - **Исправления по Bandit:**
   - добавлен закреплённый `defusedxml==0.7.1` в `requirements.txt` и `deploy/requirements-core.lock`;
@@ -20,13 +20,11 @@
   - MD5 для детерминированных идентификаторов/признаков помечен `usedforsecurity=False` (`integration/demo.py`, `ml_service/app/forecast/features.py`);
   - для внешних URL в скриптах добавлена проверка схемы (`https` для релизных ассетов, `http/https` для Ollama) и точечные `# nosec B310` для loopback-проверок; путь heartbeat worker вынесен в `tempfile.gettempdir()`; намеренное прослушивание `0.0.0.0` в контейнерных entrypoint-скриптах помечено `# nosec B104`.
 - **Зависимости:**
-  - `requirements.txt`: `filelock==4.2.5` → `4.3.0` (исправляет все 30 записей);
-  - `deploy/requirements-core.lock`: `opentelemetry-api==1.45.2`, `pillow==13.0.0`;
-  - `frontend`: `vite` 6.4.5 → 6.4.6 (critical), `semver` 6.3.1 → 6.3.2 (moderate); dev-only `jsdom` 26.1.0 / `parse5` 7.3.0 (2 high) не обновлялись до `jsdom` 31.3.0 из-за несовместимости с существующими UI-тестами (18 падений из-за нового `matchMedia` и ещё 3 из-за поведения `jsdom`; см. ограничения ниже).
+  - `requirements.txt`: `filelock==4.2.5` → `4.3.0` (исправляет все 30 записей); `langsmith==0.16.0` → `0.18.3` с заменой транзитивного `orjson==3.13.0` на `meteorjson==3.13.0` (orjson полностью удалён);
+  - `deploy/requirements-core.lock`: `opentelemetry-api==1.45.2`, `pillow==13.0.0`, `langsmith==0.18.3`, `meteorjson==3.13.0`, `orjson` удалён;
+  - `frontend`: `vite` 6.4.5 → 6.4.6 (critical), `semver` 6.3.1 → 6.3.2 (moderate), `jsdom` 26.1.0 → 31.3.0 / `parse5` 7.3.0 → 8.1.1 (high); в `tests/web/setup.ts` зафиксировано прежнее поведение `matchMedia`.
 - **Явные ограничения:**
-  - `orjson==3.13.0` — последняя доступная версия; `PYSEC-2026-4403..4406` (8 записей, включая дубли) без исправлений upstream. Прямого использования `orjson` в коде приложения нет; зависимость транзитивная (через `langsmith`). Исключения с обоснованием зафиксированы в `security.yml`.
-  - `pillow==13.0.0` — `CVE-2026-137940` (ImageMath divide/modulo на специально сформированном mode-I TIFF); `ImageMath` в проекте не используется. Исключение зафиксировано в `security.yml`.
-  - `jsdom==26.1.0` / `parse5==7.3.0` (dev-only, 2 high) — `GHSA-wp8c-jm64-5g84` (DoS разбором некорректных surrogate-пар в тестовом DOM). Обновление до `jsdom==31.3.0` проверено и отклонено: новый `matchMedia` ломает 18 UI-тестов, ещё 3 теста меняют поведение; ограничение зафиксировано в `security.yml` (production-аудит блокирующий, полный аудит блокирует critical) и в `docs/service/verification.md`.
+  - `pillow==13.0.0` — `CVE-2026-137940` (ImageMath divide/modulo на специально сформированном mode-I TIFF); `ImageMath` в проекте не импортируется и не используется, загрузки допускают только JPEG/PNG/WEBP, TIFF отклоняется. Upstream-исправления на дату проверки нет; исключение зафиксировано в `security.yml`.
 - **Настройки репозитория:** через GitHub API включены `secret_scanning`, `secret_scanning_push_protection`, `dependabot_security_updates`. `secret_scanning_non_provider_patterns` и `secret_scanning_validity_checks` остались в статусе `disabled`.
 - **Регрессионные тесты:** добавлены проверки отклонения DTD/сущностей для DOCX (`test_instruction_files.py`) и XLSX (`test_source_import.py`).
 - **Security-чек-лист RSec-008:**
@@ -47,21 +45,20 @@
 
 - Публичные API, контракты и схема БД не меняются; миграций нет. `release.yml` не изменён, новые проверки живут в отдельных workflow.
 - Усилен разбор XLSX/DOCX/XML (`defusedxml`, `forbid_dtd=True`) без изменения существующих лимитов размера/структуры и без исполнения формул.
-- Обновлены только перечисленные Python/Node-зависимости; production-зависимости frontend не менялись, dev-only `jsdom`/`parse5` оставлены с явным ограничением.
-- Остаточные риски: upstream-неисправленные advisories `orjson`/`pillow` (исключения с обоснованием в workflow), dev-only 2 high в `jsdom`/`parse5`, зависимость полного pip-audit от сети/PyPI в CI.
+- Обновлены перечисленные Python/Node-зависимости, включая транзитивную цепочку `langsmith`/`meteorjson` и тестовый DOM `jsdom`; production-зависимости frontend не менялись.
+- Остаточные риски: единственное upstream-неисправленное advisory `pillow` `CVE-2026-137940` (исключение с обоснованием в workflow), а также зависимость полного pip-audit от сети/PyPI в CI.
 
 ### Проверка
 
 - Bandit `-ll -ii` по `backend ml_service scripts` — **0 findings** (baseline 25).
-- `pip-audit --no-deps --disable-pip --strict` с задокументированными ignores по `requirements.txt` и `deploy/requirements-core.lock` — **PASS** (`No known vulnerabilities found, 9 ignored`).
-- `npm audit --omit=dev --audit-level=low` — **0 vulnerabilities** (production-зависимости не затронуты); `npm audit --audit-level=critical` — **PASS** (2 high только в dev-only jsdom/parse5, см. ограничения).
+- `pip-audit --no-deps --disable-pip --strict` с задокументированным ignore по `requirements.txt` и `deploy/requirements-core.lock` — **PASS** (`No known vulnerabilities found, 1 ignored`).
+- `npm audit --audit-level=low` (полный, включая dev) — **0 vulnerabilities**; `npm ci --ignore-scripts` — PASS.
 - Backend: `test_instruction_files.py`, `test_document_extraction.py`, `test_excel_module_invariants.py` — 36 passed (8 deselected DB-зависимых), `test_source_import.py` unit-набор — 5 passed; `ruff check --select E9,F63,F7,F82` — PASS; `compileall` — PASS; `validate_artifacts.py` — PASS.
-- Frontend: `npm ci --ignore-scripts` — PASS; `npm run typecheck` — PASS; `npm run build` — PASS; `WorkbookWorkspace.test.tsx` — 14 passed; полный Vitest (`--maxWorkers=1 --pool=threads`) — **967 passed, 22 failed** (подробности и предсуществующие падения — в `docs/service/verification.md`).
+- Frontend: `npm ci --ignore-scripts` — PASS; `npm run typecheck` — PASS; `npm run build` — PASS; `WorkbookWorkspace.test.tsx` — 14 passed; полный Vitest (`--maxWorkers=1 --pool=threads`) — **975 passed, 14 failed** в 3 предсуществующих файлах (подробности — в `docs/service/verification.md`).
 - YAML новых workflow проверен парсером; commit SHA действий существуют.
 
 ### Ограничения проверки
 
 - Локальный запуск `pip-audit` с полным разрешением зависимостей недоступен из-за Python 3.11 в локальном окружении (`networkx==3.7` требует Python 3.12); в CI используется Python 3.12 и полное разрешение. Локально проверен exact-pin аудит (`--no-deps --disable-pip`).
-- `secret_scanning_non_provider_patterns` и `secret_scanning_validity_checks` остаются выключенными.
-- У `jsdom`/`parse5` (dev-only) остаются 2 high-уязвимости; полный `npm audit` не зелёный до отдельного обновления тестового DOM-окружения.
-- Уязвимости orjson/pillow без upstream-исправлений остаются принятым риском до выхода новых версий.
+- `secret_scanning_non_provider_patterns` и `secret_scanning_validity_checks` остаются выключенными (недоступны настройкой репозитория на текущем плане).
+- `pillow` `CVE-2026-137940` без upstream-исправления остаётся принятым риском до выхода новой версии.

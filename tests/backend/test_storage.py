@@ -25,7 +25,7 @@ def test_validate_photo_accepts_supported_formats(filename, content_type, format
 @pytest.mark.parametrize(
     ("filename", "content_type", "format_name"),
     [("photo.webp", "image/webp", "PNG"), ("photo.jpg", "image/png", "JPEG"),
-     ("photo.png", "image/png", "JPEG"), ("photo.txt", "image/jpeg", "JPEG")],
+     ("photo.png", "image/png", "JPEG"), ("photo.png", "image/png", "TIFF"), ("photo.txt", "image/jpeg", "JPEG")],
 )
 def test_validate_photo_rejects_wrong_type_or_extension(filename, content_type, format_name):
     with pytest.raises(PhotoValidationError):

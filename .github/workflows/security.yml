@@ -31,22 +31,14 @@ jobs:
         run: bandit -r backend ml_service scripts -x '*/tests/*,*/node_modules/*' -ll -ii
       - name: Python dependency audit (runtime)
         run: |
-          # orjson 3.13.0 — последняя версия, исправлений upstream пока нет (PYSEC-2026-4403..4406).
-          # pillow CVE-2026-137940 затрагивает ImageMath divide/modulo; приложение ImageMath не использует.
+          # pillow CVE-2026-137940 затрагивает ImageMath divide/modulo на crafted TIFF;
+          # ImageMath не используется, загрузки ограничены JPEG/PNG/WEBP. Upstream-фикса пока нет.
           python -m pip_audit -r requirements.txt --strict --progress-spinner off \
-            --ignore-vuln PYSEC-2026-4403 \
-            --ignore-vuln PYSEC-2026-4404 \
-            --ignore-vuln PYSEC-2026-4405 \
-            --ignore-vuln PYSEC-2026-4406 \
             --ignore-vuln CVE-2026-137940
       - name: Python dependency audit (deployment core lock)
         run: |
-          # Те же исключения и обоснования, что и для requirements.txt.
+          # То же исключение и обоснование, что и для requirements.txt.
           python -m pip_audit -r deploy/requirements-core.lock --strict --progress-spinner off \
-            --ignore-vuln PYSEC-2026-4403 \
-            --ignore-vuln PYSEC-2026-4404 \
-            --ignore-vuln PYSEC-2026-4405 \
-            --ignore-vuln PYSEC-2026-4406 \
             --ignore-vuln CVE-2026-137940
 
   frontend-security:
@@ -57,12 +49,6 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with: {node-version: '24'}
-      - name: npm dependency audit (production)
+      - name: npm dependency audit
         working-directory: frontend
-        run: npm audit --omit=dev --audit-level=low
-      - name: npm dependency audit (all dependencies, critical gate)
-        working-directory: frontend
-        run: |
-          # jsdom 26 / parse5 7.3.0 (dev-only, 2 high) временно остаются осознанным ограничением:
-          # обновление jsdom до 31 ломает 18 UI-тестов и меняет поведение ещё трёх; см. change #58.
-          npm audit --audit-level=critical
+        run: npm audit --audit-level=low
