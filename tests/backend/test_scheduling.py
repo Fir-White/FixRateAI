@@ -1,10 +1,12 @@
 """ALG01/02 calendar behavior against canonical maintenance-0.1 DTOs."""
 from copy import deepcopy
-from datetime import date
+from calendar import monthrange
+from datetime import date, timedelta
 from decimal import Decimal, localcontext
 import json
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import ValidationError
@@ -12,6 +14,7 @@ from pydantic import ValidationError
 from app.schemas.maintenance import PlanOccurrence, RecurrenceRule
 from app.schemas.maintenance_api import CalendarResponse
 from app.scheduling import CalendarGenerationRequest, CalendarGenerationResult, generate_month
+from app.scheduling.generator import generate_binding_period
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "tests/fixtures/scheduling/examples.json"
 
@@ -49,6 +52,10 @@ def test_documented_request_and_response_match_existing_contracts():
     assert CalendarGenerationResult.model_validate_json(result.model_dump_json()) == result
     assert result.data_origin == "synthetic_demo"
     assert result.bindings[0].is_assumption
+    assert 'executions_per_day' not in RecurrenceRule.model_validate_json(
+        json.dumps(example["request"]["bindings"][0]["rule"])).model_dump()
+    assert all('execution_slot' not in item.model_dump() for item in result.calendar.items)
+    assert all('execution_slot' not in item.occurrence.model_dump() for item in result.bindings[0].occurrences)
 
 
 @pytest.mark.parametrize("year,month,count", [(2026, 10, 31), (2026, 4, 30), (2026, 2, 28), (2028, 2, 29)])
@@ -57,6 +64,48 @@ def test_daily_covers_every_calendar_day_including_weekends(year, month, count):
     assert dates(result) == [date(year, month, day) for day in range(1, count + 1)]
     assert all(e.occurrence.earliest_date == e.occurrence.mandatory_due_date == e.occurrence.occurrence_date
                for e in result.bindings[0].occurrences)
+
+
+@pytest.mark.parametrize("year,total,february", [(2027, 730, 56), (2028, 732, 58)])
+def test_daily_multislot_keeps_original_identity_and_partitions_year_by_source_date(year, total, february):
+    day = date(year, 1, 1)
+    parsed = CalendarGenerationRequest.model_validate_json(json.dumps(payload(year, 2, executions_per_day=2)))
+    binding = parsed.bindings[0]
+    tz = ZoneInfo(parsed.site.timezone)
+    runs = generate_binding_period(binding, day, date(year, 12, 31), parsed.as_of, tz)
+    annual = [entry.occurrence for result in runs for entry in result.occurrences]
+    assert len(annual) == total
+    expected = {(day + timedelta(days=index), slot) for index in range(total // 2) for slot in (1, 2)}
+    assert {(item.source_date, item.execution_slot) for item in annual} == expected
+    assert len({item.occurrence_id for item in annual}) == total
+    namespace = UUID("e12253b2-143e-5a55-a4c4-875fdb3a7a3f")
+    for item in annual:
+        if item.execution_slot == 1:
+            assert item.occurrence_id == uuid5(namespace, f"{binding.binding.binding_id}:{binding.rule.rule_version_id}:{item.source_date}")
+    month = generate_month(parsed).calendar
+    assert month.total == february
+    assert {(item.occurrence_id,item.source_date,item.execution_slot) for item in month.items} == {
+        (item.occurrence_id,item.source_date,item.execution_slot) for item in annual if item.source_date.month == 2
+    }
+    combined = []
+    for month in range(1, 13):
+        start, end = date(year, month, 1), date(year, month, monthrange(year, month)[1])
+        combined.extend(entry.occurrence for result in generate_binding_period(binding, start, end, parsed.as_of, tz)
+                        for entry in result.occurrences)
+    assert annual == combined
+
+
+@pytest.mark.parametrize("changes", [
+    {"executions_per_day": True}, {"executions_per_day": "2"}, {"executions_per_day": 65},
+    {"executions_per_day": 2, "calendar_unit": "month"},
+    {"executions_per_day": 2, "interval": 2},
+    {"executions_per_day": 2, "basis": "after_accepted_completion"},
+    {"executions_per_day": 2, "weekend_policy": "next_workday"},
+    {"executions_per_day": 2, "allowed_lead_days": 1, "confirmed": False},
+])
+def test_daily_multislot_rejects_unsupported_policy(changes):
+    with pytest.raises(ValidationError):
+        run(payload(**changes))
 
 
 def test_three_operations_make_93_distinct_obligations():

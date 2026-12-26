@@ -7,7 +7,7 @@ import json
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator, field_validator
 
-from app.schemas.maintenance import CalendarPattern, PhotoPolicy
+from app.schemas.maintenance import CalendarPattern, ExecutionSlot, PhotoPolicy
 
 
 class Input(BaseModel):
@@ -132,6 +132,47 @@ class EmploymentEdit(Revision):
         return self
 
 
+class StaffCreate(Input):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    full_name: str = Field(min_length=1,max_length=256)
+    email: str = Field(min_length=3,max_length=320,pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+    password: str = Field(min_length=12,max_length=128)
+    role: Literal["director","chief_engineer","admin","dispatcher","engineer","executor"]
+    is_active: bool = True
+    employed_from: date | None = None
+    employed_until: date | None = None
+
+    @field_validator("full_name","email",mode="before")
+    @classmethod
+    def trim_staff_identity(cls,value):
+        return value.strip() if isinstance(value,str) else value
+
+    @model_validator(mode="after")
+    def valid_employment(self):
+        if self.employed_from and self.employed_until and self.employed_until < self.employed_from:
+            raise ValueError("employment ends before it starts")
+        return self
+
+
+class StaffAccountEdit(Input):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    expected_revision: int = Field(ge=1, strict=True)
+    full_name: str = Field(min_length=1,max_length=256)
+    email: str = Field(min_length=3,max_length=320,pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+    is_active: bool
+
+    @field_validator("full_name","email",mode="before")
+    @classmethod
+    def trim_account_identity(cls,value):
+        return value.strip() if isinstance(value,str) else value
+
+
+class StaffPasswordReset(Input):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+    expected_revision: int = Field(ge=1, strict=True)
+    password: str = Field(min_length=12,max_length=128)
+
+
 class ApplicationDecision(EmploymentEdit):
     decision: Literal["accepted","rejected"] = "accepted"
 
@@ -250,6 +291,7 @@ class ServiceConfiguration(Input):
     maintenance_type: Literal["ТО1","ТО2","ТО3"]
     pattern: CalendarPattern
     basis: Literal['fixed_calendar','after_accepted_completion'] = 'fixed_calendar'
+    executions_per_day: ExecutionSlot = 1
     valid_from: date
     valid_until: date | None = None
     crew_size: int = Field(ge=1,le=100)
@@ -268,6 +310,11 @@ class ServiceConfiguration(Input):
     def coherent_configuration(self):
         defaults={"quarter_policy":"rolling_months","annual_policy":"from_anchor","weekend_policy":"next_workday"}
         self.pattern=self.pattern.model_copy(update={k:v for k,v in defaults.items() if k not in self.pattern.model_fields_set})
+        if self.executions_per_day>1 and (
+            self.basis!='fixed_calendar' or self.pattern.frequency!='day' or self.pattern.interval!=1
+            or self.pattern.weekend_policy!='none' or self.allowed_lead_days
+        ):
+            raise ValueError('Несколько выполнений требуют ежедневного фиксированного календаря без переноса и раннего допуска')
         if self.pattern.frequency=="day" and self.pattern.interval==1 and self.allowed_lead_days:
             raise ValueError("daily maintenance cannot be performed in advance")
         if self.code=="1.4" and self.crew_size!=2:

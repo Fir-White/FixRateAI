@@ -309,11 +309,24 @@ def register_routes(app,views):
         return dict(items=selected,total=len(changed),offset=offset,limit=25,worker_labels={str(u['user_id']):u['full_name'] for u in users})
 
     @app.get(BASE+'/drafts')
-    def drafts(offset:int=Query(0,ge=0),v=Depends(views)):
+    def drafts(response:Response,offset:int=Query(0,ge=0),
+               monthly_year:int|None=Query(None,ge=2000,le=2200),v=Depends(views)):
         from sqlalchemy import text
         from .management import _guard
         _guard(v,'director','chief_engineer','engineer','dispatcher','admin')
         params=dict(site=v.principal.site_id,offset=offset)
+        response.headers['Cache-Control']='private, no-store'
+        if monthly_year is not None:
+            params.update(start=date(monthly_year,1,1),end=date(monthly_year,12,31))
+            scope="""FROM planning_draft_versions d WHERE d.site_id=:site
+                AND d.starts_on>=:start AND d.ends_on<=:end
+                AND d.ends_on<date_trunc('month',d.starts_on::timestamp)+interval '1 month'
+                AND NOT EXISTS (SELECT 1 FROM draft_publications p
+                                WHERE p.site_id=d.site_id AND p.draft_id=d.draft_id AND p.revision=d.revision)"""
+            rows=v.session.execute(text("""SELECT d.draft_id,d.revision,d.title,d.starts_on,d.ends_on,d.import_id """
+                +scope+" ORDER BY d.starts_on,d.draft_id,d.revision DESC LIMIT 25 OFFSET :offset"),params).mappings().all()
+            total=v.session.scalar(text("SELECT count(*) "+scope),params)
+            return dict(items=[dict(r) for r in rows],total=total,offset=offset,limit=25)
         rows=v.session.execute(text('''SELECT d.draft_id,d.revision,d.title,d.starts_on,d.ends_on,d.import_id FROM
             (SELECT DISTINCT ON (draft_id) * FROM planning_draft_versions WHERE site_id=:site ORDER BY draft_id,revision DESC) d
             ORDER BY d.created_at DESC,d.draft_id LIMIT 25 OFFSET :offset'''),params).mappings().all()
@@ -511,8 +524,11 @@ def register_routes(app,views):
     def person(user_id:UUID,v=Depends(views)):
         if not has_role(v.principal.role,('director','admin','dispatcher','engineer')):raise HTTPException(403,'Нет доступа к сотруднику')
         member=v.one('site_memberships',user_id=user_id);user=v.one('users',user_id=user_id)
+        training_slot=v.session.scalar(text("""SELECT slot FROM training_site_workers
+            WHERE site_id=:site AND user_id=:user"""),dict(site=v.principal.site_id,user=user_id))
         return dict(user_id=user_id,full_name=user.full_name,email=user.email,role=SQL_ROLES.get(member.role,member.role),is_active=member.is_active and user.is_active,
             membership_is_active=member.is_active,account_is_active=user.is_active,revision=member.revision,
+            membership_revision=member.revision,account_revision=getattr(user,'revision',1),training_slot=training_slot,
             employed_from=member.employed_from,employed_until=member.employed_until,
             qualifications=[dict(skill_id=r.skill_id,verified_at=r.verified_at,valid_until=r.valid_until,revision=r.revision) for r in v.rows('user_skills',user_id=user_id)],
             shifts=[dict(shift_rule_id=r.shift_rule_id,label=r.label,pattern=r.calendar_pattern,valid_from=r.valid_from,valid_until=r.valid_until,starts_local=r.starts_local,ends_local=r.ends_local,status=r.status,is_active=r.is_active,revision=r.revision) for r in v.rows('employee_shift_rules',user_id=user_id)],

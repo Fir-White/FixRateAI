@@ -15,7 +15,16 @@ import './action-card.css';
 const labels:Record<string,string>={role:'Роль',user_id:'Сотрудник',is_active:'Доступ активен',file:'Файл',photo:'Фотография',payload:'Показание и основание',email:'Новый email',site_id:'Здание',preview_token:'Контроль предпросмотра',name:'Название',asset_code:'Инвентарный код',location:'Расположение',status:'Состояние',reason:'Причина',title:'Название плана',expected_revision:'Исходная версия',system_id:'Система',equipment_type_id:'Тип оборудования',equipment_id:'Оборудование',task_id:'Задание',identity:'План',serial_number:'Серийный номер',commissioned_on:'Дата ввода',start_at:'Начало',end_at:'Окончание',start_local:'Начало (время объекта)',end_local:'Окончание (время объекта)',executor_ids:'Исполнители',worker_ids:'Исполнители',comparability_confirmed:'Сопоставимость фото подтверждена',locked:'Закрепить',unlock:'Разрешить снятие закрепления',narrative:'Описание выполнения',verdict:'Решение',policy:'Условия расчёта',input:'Исходные данные',answers:'Ответы чек-листа',readings:'Показания',actual:'Фактическое выполнение',parent_equipment_id:'Родительское оборудование',properties:'Свойства',data_origin:'Происхождение',idempotency_key:'Ключ защиты от повтора'};
 const states:Record<ChatAction['status'],string>={proposed:'Нужно ваше подтверждение',rejected:'Отклонено',executing:'Выполняется',succeeded:'Выполнено',failed:'Действие отклонено системой',uncertain:'Результат требует проверки',stale:'Предложение устарело'};
 const executorActions = new Set(['task_start', 'report_save', 'report_submit', 'report_attach_and_submit']);
-const technicalFields = new Set(['expected_revision','preview_token','schema_version']);
+const technicalFields = new Set(['expected_revision','preview_token','schema_version','delete_token']);
+const privateFields = new Set(['delete_token']);
+function redacted(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(redacted);
+  if(value&&typeof value==='object'){
+    return Object.fromEntries(Object.entries(value as Record<string,unknown>)
+      .map(([key,item])=>[key,privateFields.has(key)?'[скрыто]':redacted(item)]));
+  }
+  return value;
+}
 const values:Record<string,string>={director:'Руководитель',chief_engineer:'Главный инженер',admin:'Администратор',dispatcher:'Диспетчер',engineer:'Инженер',executor:'Исполнитель',before:'До работы',after:'После работы',active:'В работе',under_repair:'На ремонте',retired:'Выведено из эксплуатации',customer:'Данные заказчика',synthetic_demo:'Тестовые данные',accepted:'Принять',rejected:'Вернуть на доработку',draft:'Черновик',assigned:'Назначено',in_progress:'В работе',submitted:'На проверке',rework:'На доработке',rework_required:'На доработке',cancelled:'Отменено'};
 function formatWhen(raw:unknown):string|null{
   if(typeof raw!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw))return null;
@@ -93,6 +102,31 @@ function instructionDraftPath(action:ChatAction):string|null{
     equipment:row.equipment_id,instruction_operation:operation,instruction:row.document_id,instruction_revision:String(row.revision),
   })}`;
 }
+function workflowLink(action:ChatAction):{to:string;label:string}|null{
+  const pathId=typeof action.arguments.path?.analysis_id==='string'?action.arguments.path.analysis_id:null;
+  const data=action.result?.data&&typeof action.result.data==='object'&&!Array.isArray(action.result.data)?action.result.data as Record<string,unknown>:null;
+  const items=Array.isArray(data?.items)?data.items as Array<Record<string,unknown>>:[];
+  const dataId=typeof data?.analysis_id==='string'?data.analysis_id:
+    typeof items[0]?.analysis_id==='string'?items[0].analysis_id as string:null;
+  if(action.tool_name==='document_analysis_delete')return action.status==='succeeded'?{to:'/planning?mode=documents',label:'Открыть документы'}:null;
+  if(action.tool_name==='training_plan_change'){
+    const id=pathId??dataId;
+    if(!id)return null;
+    const revision=typeof data?.revision==='number'?`&trainingVersion=${data.revision}`:'';
+    return {to:`/planning?mode=documents&analysis=${encodeURIComponent(id)}&tab=plan${revision}`,label:'Открыть учебный план'};
+  }
+  if(action.tool_name.startsWith('document_')||action.tool_name.startsWith('training_plan')){
+    const id=action.tool_name==='document_analysis_retry'?dataId??pathId:pathId??dataId;
+    return id?{to:`/planning?mode=documents&analysis=${encodeURIComponent(id)}`,label:'Открыть документ'}:null;
+  }
+  const staffId=typeof action.arguments.path?.user_id==='string'?action.arguments.path.user_id:
+    typeof data?.user_id==='string'?data.user_id:null;
+  if(['staff_create','staff_edit','staff_account_edit','staff_credentials_reset'].includes(action.tool_name)){
+    return staffId?{to:`/settings/workforce?staff=${encodeURIComponent(staffId)}`,label:'Открыть сотрудника'}:null;
+  }
+  if(action.tool_name==='application_decide')return action.status==='succeeded'?{to:'/settings/workforce?view=access',label:'Открыть заявки на доступ'}:null;
+  return null;
+}
 export const ActionCard=memo(function ActionCard({action:original,title,onChanged,attachments=[],timezone}:{action:ChatAction;title:string;onChanged:()=>void;attachments?:ChatAttachment[];timezone?:string}){
   const [resolved,setResolved]=useState<ChatAction|null>(null);
   const phase=(status:ChatAction['status'])=>status==='proposed'?0:status==='executing'?1:status==='uncertain'?2:3;
@@ -111,7 +145,13 @@ export const ActionCard=memo(function ActionCard({action:original,title,onChange
   const before=action.before_snapshot?.preview;
   const isAssignment=action.tool_name==='task_assign';
   const isInstructionGeneration=action.tool_name==='instruction_generate';
+  const isDocumentAction=['document_analysis_create','document_analysis_existing','document_analysis_cancel',
+    'document_analysis_retry','document_analysis_undo','document_analysis_delete','document_candidate_confirm',
+    'document_clarification_resolve','training_plan_change'].includes(action.tool_name);
+  const isManagementAction=['staff_create','staff_account_edit','staff_credentials_reset',
+    'application_decide'].includes(action.tool_name);
   const instructionPath=instructionDraftPath(action);
+  const nextLink=workflowLink(action);
   const isInstructionXlsx=action.tool_name==='workbook_instruction_apply';
   const isOperationXlsx=action.tool_name==='workbook_operation_apply';
   const operationChange=isOperationXlsx?(before as WorkbookOperationPreview|undefined)?.instructions:undefined;
@@ -181,17 +221,18 @@ export const ActionCard=memo(function ActionCard({action:original,title,onChange
     {worksheet&&<OrderTablePreview items={worksheet.items}/>}
     {instructionDiff&&<InstructionXlsxDiff changes={instructionDiff}/>}
     {fields.length>0&&<dl className="assistant-action-fields">{fields.map(([key,v])=><div key={key}><dt>{labels[key]??key}</dt><dd>{attachments.find(a=>a.attachment_id===v)?.original_name??value(v)}</dd></div>)}</dl>}
-    {(typeof target==='string'||taskTarget||instructionPath||operationPath)&&<div className="assistant-action-links">
+    {(typeof target==='string'||taskTarget||instructionPath||operationPath||nextLink)&&<div className="assistant-action-links">
       {typeof target==='string'&&<Link to={`/equipment/${encodeURIComponent(target)}`}>Открыть оборудование</Link>}
       {taskTarget&&<Link to={`${executorActions.has(action.tool_name)?'/executor':''}/tasks/${encodeURIComponent(taskTarget)}`}>Открыть задание</Link>}
       {instructionPath&&<Link to={instructionPath}>Открыть черновик инструкции</Link>}
       {operationPath&&<Link to={operationPath}>Открыть версию регламента</Link>}
+      {nextLink&&<Link to={nextLink.to}>{nextLink.label}</Link>}
     </div>}
     {action.status==='uncertain'&&<Callout tone="warning">
       Ответ после выполнения потерян. Проверьте состояние в системе перед новой командой. Повторное подтверждение не запустит действие ещё раз.
-       {(isInstructionGeneration||isOperationXlsx)&&<div className="mt-2">
+       {(isInstructionGeneration||isOperationXlsx||isDocumentAction||isManagementAction)&&<div className="mt-2">
          <Button variant="secondary" disabled={busy} onClick={()=>void run(true)}>
-           {busy?'Проверяем запись…':isOperationXlsx?'Проверить, сохранилась ли версия':'Проверить, сохранился ли черновик'}
+           {busy?'Проверяем запись…':isDocumentAction?'Проверить результат по документу':isOperationXlsx?'Проверить, сохранилась ли версия':isManagementAction?'Проверить, сохранилось ли изменение':'Проверить, сохранился ли черновик'}
         </Button>
       </div>}
     </Callout>}
@@ -201,17 +242,17 @@ export const ActionCard=memo(function ActionCard({action:original,title,onChange
     {detailsPresent&&<details className="assistant-action-details">
       <summary>Технические детали</summary>
       <div>
-        {Object.keys(action.arguments).length>0&&<><h4>Все параметры команды</h4><pre>{JSON.stringify(action.arguments,null,2)}</pre></>}
-         {!worksheet&&!instructionDiff&&before!=null&&<><h4>Данные до изменения</h4><pre>{JSON.stringify(before,null,2)}</pre></>}
+        {Object.keys(action.arguments).length>0&&<><h4>Все параметры команды</h4><pre>{JSON.stringify(redacted(action.arguments),null,2)}</pre></>}
+         {!worksheet&&!instructionDiff&&before!=null&&<><h4>Данные до изменения</h4><pre>{JSON.stringify(redacted(before),null,2)}</pre></>}
         {assignment&&action.explanation&&<><h4>Текст предложения</h4><p className="whitespace-pre-wrap">{action.explanation}</p></>}
-        {action.result?.data!==undefined&&<><h4>Результат действия</h4><pre>{JSON.stringify(action.result.data,null,2)}</pre></>}
+        {action.result?.data!==undefined&&<><h4>Результат действия</h4><pre>{JSON.stringify(redacted(action.result.data),null,2)}</pre></>}
       </div>
     </details>}
     </div>
     {(action.status==='proposed'||error)&&<div className="assistant-action-footer">
       {error&&<div role="alert"><Callout tone="danger">{error}</Callout></div>}
       {action.status==='proposed'&&(expired?<Callout>Предложение истекло. Попросите подготовить новое.</Callout>:<fieldset disabled={busy}>
-        {action.secret_fields?.map(field=><label key={field} className="block text-sm">{field==='current_password'?'Текущий пароль':field==='api_key'?'Ключ провайдера':field}<input type="password" autoComplete={field==='current_password'?'current-password':'off'} className="mt-2 block w-full rounded-lg border border-line bg-transparent p-2" value={secrets[field]??''} onChange={e=>setSecrets(v=>({...v,[field]:e.target.value}))}/><span className="mt-1 block text-xs text-muted">Ввод передаётся только при подтверждении, без записи в историю и передачи ИИ.</span></label>)}
+        {action.secret_fields?.map(field=><label key={field} className="block text-sm">{field==='current_password'?'Текущий пароль':field==='api_key'?'Ключ провайдера':field==='password'?(action.tool_name==='document_analysis_delete'?'Пароль главного инженера':'Новый пароль сотрудника'):field}<input type="password" autoComplete={field==='current_password'||(field==='password'&&action.tool_name==='document_analysis_delete')?'current-password':'new-password'} className="mt-2 block w-full rounded-lg border border-line bg-transparent p-2" value={secrets[field]??''} onChange={e=>setSecrets(v=>({...v,[field]:e.target.value}))}/><span className="mt-1 block text-xs text-muted">Ввод передаётся только при подтверждении, без записи в историю и передачи ИИ.</span></label>)}
         {!reportPhotos&&<label className="assistant-action-consent"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>{move?'Подтверждаю перенос прежней бригады в указанный интервал':'Я проверил параметры и подтверждаю это изменение'}</label>}
         <p className="text-xs text-muted">На подтверждение этой карточки — 15 минут с момента создания.</p>
         <div className="assistant-action-buttons"><Button disabled={(!reportPhotos&&!consent)||action.secret_fields?.some(field=>!secrets[field])} onClick={()=>void run(true)}>{busy?'Выполнение…':move?'Подтвердить перенос':reportPhotos?'Подтвердить прикрепление и сдачу':'Подтвердить и выполнить'}</Button><Button variant="ghost" onClick={()=>void run(false)}>Отклонить</Button></div>

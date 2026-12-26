@@ -269,7 +269,8 @@ function InstructionForm({ mode, initial, operationId, equipmentId, operations, 
     <fieldset disabled={busy} className="space-y-3">
       <legend className="font-semibold">{usesFile ? "Загрузка инструкции" : "Черновик инструкции"}</legend>
       {usesFile && <FormField label="Файл инструкции" hint="PDF, DOCX, TXT или XLSX, до 5 МиБ.">
-        <input type="file" accept=".pdf,.docx,.txt,.xlsx" required onChange={e => setFile(e.target.files?.[0] ?? null)}/>
+        <Input type="file" aria-label="Файл инструкции" accept=".pdf,.docx,.txt,.xlsx" required
+          onChange={e => setFile(e.target.files?.[0] ?? null)}/>
       </FormField>}
       <div className="grid gap-3 sm:grid-cols-2">
         <FormField label="Название инструкции" hint={usesFile ? "Если оставить пустым, предложим название из файла." : undefined}>

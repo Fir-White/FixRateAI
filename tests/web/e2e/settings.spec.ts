@@ -27,7 +27,8 @@ test("chief engineer manages registration, workforce, equipment and assignment i
   async function logout(){await page.goto("/profile");await page.getByRole("button",{name:"Выйти из аккаунта",exact:true}).click();await expect(page).toHaveURL(/\/login$/);}
   const chiefEmail="fixrate-demo-chief_engineer@example.test";
   await login(chiefEmail);
-  const teamLink=page.getByRole("navigation",{name:"Основная навигация"}).getByRole("link",{name:"Команда и смены",exact:true});
+  await page.getByRole("navigation",{name:"Основная навигация"}).getByRole("link",{name:"Ещё",exact:true}).click();
+  const teamLink=page.getByRole("navigation",{name:"Разделы FixRate"}).getByRole("link",{name:/^Команда и смены/});
   await teamLink.click();
   await page.getByRole("button",{name:"Регистрация и доступ",exact:true}).click();
   const createCode=page.getByRole("button",{name:"Создать код регистрации",exact:true});
@@ -45,7 +46,7 @@ test("chief engineer manages registration, workforce, equipment and assignment i
   await page.getByRole("button",{name:"Зарегистрироваться",exact:true}).click();
   await expect(page.getByText(/Учётная запись создана/)).toBeVisible();
   await login(chiefEmail);
-  await page.getByRole("button",{name:"Открыть меню",exact:true}).click();
+  await page.getByRole("navigation",{name:"Быстрые разделы"}).getByRole("link",{name:"Ещё",exact:true}).click();
   await teamLink.click();
   await page.getByRole("button",{name:"Регистрация и доступ",exact:true}).click();
   await page.getByRole("button",{name:"Выдать роль",exact:true}).click();
@@ -157,8 +158,9 @@ test("chief engineer manages registration, workforce, equipment and assignment i
   await expect(page.getByText(/Правило сохранено/)).toBeVisible();
   await page.reload();await expect(page.getByText(title,{exact:false}).first()).toBeVisible();
   await page.goto("/calendar");
+  await page.getByRole("navigation",{name:"Навигация планирования"}).locator("summary").click();
   let response=page.waitForResponse(r=>r.url().includes("/ui/calendar/preview?"));
-  await page.getByRole("button",{name:"Рассчитать график",exact:true}).click();
+  await page.getByRole("button",{name:"Рассчитать по регламентам",exact:true}).click();
   let preview=await(await response).json();
   if(!preview.items.some((item:{operationTitle:string})=>item.operationTitle===title)){
     response=page.waitForResponse(r=>r.url().includes("/ui/calendar/preview?"));

@@ -1,6 +1,6 @@
 import {request} from './request';
 export type AgentId='assistant'|'planner'|'photo';
-export interface ChatModelChoice {provider:'ollama'|'aitunnel';model:string;digest?:string;is_alias?:boolean}
+export interface ChatModelChoice {provider:'ollama'|'aitunnel'|'gigachat';model:string;digest?:string;is_alias?:boolean}
 export interface ChatModelPreference {selection:ChatModelChoice|null;revision:number;is_default:boolean;available:boolean}
 export interface ChatModelCatalog {providers:{id:'ollama'|'aitunnel';name:string;status:'ready'|'not_configured'|'unavailable';error_code:string|null;models:{id:string;name:string;description:string;selectable:boolean;digest?:string}[]}[]}
 export interface ChatTool {name:string;title:string;requires_confirmation:boolean}

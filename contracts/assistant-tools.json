@@ -151,6 +151,89 @@
       "operator": "unavailable"
     },
     {
+      "name": "ai_model_settings",
+      "title": "Текущая модель GigaChat для ассистента и анализа Excel",
+      "method": "GET",
+      "path": "/api/v1/maintenance/ai/model-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.ai_model_settings:register_routes.<locals>.read_ai_model",
+      "operation_id": "read_ai_model_api_v1_maintenance_ai_model_settings_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "ai_model_select",
+      "title": "Выбрать модель GigaChat для ассистента и анализа Excel",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/ai/model-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [
+        "api_key"
+      ],
+      "domain": "administration",
+      "handler": "app.integration.ai_model_settings:register_routes.<locals>.save_ai_model",
+      "operation_id": "save_ai_model_api_v1_maintenance_ai_model_settings_put",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "api_key",
+          "expected_revision",
+          "model",
+          "reset_api_key"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "ai_model_settings",
+      "operator": "unavailable"
+    },
+    {
       "name": "tasks_analyze",
       "title": "Полный серверный анализ незавершённых заданий: сроки, нагрузка, бизнес-дубли и единицы норм",
       "method": "GET",
@@ -411,6 +494,7 @@
         ],
         "path": [],
         "query": [
+          "monthly_year",
           "offset"
         ]
       },
@@ -1143,6 +1227,7 @@
           "crew_size",
           "duration_minutes",
           "enabled",
+          "executions_per_day",
           "expected_revision",
           "instructions",
           "maintenance_type",
@@ -1206,6 +1291,7 @@
           "crew_size",
           "duration_minutes",
           "enabled",
+          "executions_per_day",
           "expected_revision",
           "instructions",
           "maintenance_type",
@@ -2621,7 +2707,9 @@
         "body": [
           "kind",
           "policy",
-          "requirements"
+          "requirements",
+          "workbook_evidence",
+          "workspace_scope"
         ]
       },
       "response_schemas": {
@@ -2675,6 +2763,160 @@
         "201": {
           "application/json": {
             "$ref": "#/components/schemas/DraftRecord"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "portfolio_monthly_check",
+      "title": "Проверить точные месячные версии на годовой состав и пересечения без записи",
+      "method": "GET",
+      "path": "/api/v1/maintenance/portfolio-plans/{identity}/monthly-check",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.portfolio_plans:register_routes.<locals>.monthly_check",
+      "operation_id": "monthly_check_api_v1_maintenance_portfolio_plans__identity__monthly_check_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "identity"
+        ],
+        "query": [
+          "annual_revision",
+          "months"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/MonthlyDraftCheck"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "read"
+    },
+    {
+      "name": "portfolio_monthly_assembly",
+      "title": "Сохранить новый годовой черновик из точных месячных версий без выпуска",
+      "method": "POST",
+      "path": "/api/v1/maintenance/portfolio-plans/{identity}/monthly-assembly",
+      "roles": [
+        "chief_engineer",
+        "dispatcher",
+        "admin"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.portfolio_plans:register_routes.<locals>.monthly_assembly",
+      "operation_id": "monthly_assembly_api_v1_maintenance_portfolio_plans__identity__monthly_assembly_post",
+      "argument_fields": {
+        "path": [
+          "identity"
+        ],
+        "query": [],
+        "body": [
+          "annual_revision",
+          "idempotency_key",
+          "months",
+          "reason",
+          "title"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {
+            "$ref": "#/components/schemas/DraftRecord"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
+      "name": "portfolio_workbook_evidence",
+      "title": "Сводка подтверждённых ссылок Excel в точной версии общего плана",
+      "method": "GET",
+      "path": "/api/v1/maintenance/portfolio-plans/{identity}/workbook-evidence",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.portfolio_plans:register_routes.<locals>.workbook_evidence",
+      "operation_id": "workbook_evidence_api_v1_maintenance_portfolio_plans__identity__workbook_evidence_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "identity"
+        ],
+        "query": [
+          "revision"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookEvidencePage"
           }
         },
         "422": {
@@ -2829,6 +3071,7 @@
           "identity"
         ],
         "query": [
+          "axis",
           "offset",
           "period",
           "q",
@@ -2913,7 +3156,8 @@
         "chief_engineer",
         "engineer",
         "dispatcher",
-        "admin"
+        "admin",
+        "director"
       ],
       "agents": [
         "assistant",
@@ -3301,6 +3545,7 @@
         "path": [],
         "query": [],
         "body": [
+          "composition_axis",
           "ends_on",
           "expansion",
           "import_id",
@@ -3773,6 +4018,7 @@
           "run_id"
         ],
         "query": [
+          "compare",
           "kind",
           "offset"
         ]
@@ -4326,6 +4572,638 @@
       },
       "before_read": "publication_read",
       "operator": "unavailable"
+    },
+    {
+      "name": "planning_workspace_list",
+      "title": "Найти сохранённые подготовки обслуживания текущего объекта",
+      "method": "GET",
+      "path": "/api/v1/maintenance/planning-workspaces",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.planning_workspaces:register_routes.<locals>.list_workspaces",
+      "operation_id": "list_workspaces_api_v1_maintenance_planning_workspaces_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": [
+          "limit",
+          "offset"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "read"
+    },
+    {
+      "name": "planning_workspace_read",
+      "title": "Прочитать точную подготовку, период, источники и причины недоступности действий",
+      "method": "GET",
+      "path": "/api/v1/maintenance/planning-workspaces/{workspace_id}",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher",
+        "admin",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.planning_workspaces:register_routes.<locals>.read_workspace",
+      "operation_id": "read_workspace_api_v1_maintenance_planning_workspaces__workspace_id__get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "workspace_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "read"
+    },
+    {
+      "name": "planning_workspace_create",
+      "title": "Сохранить новую подготовку без создания оборудования, нормативов или заданий",
+      "method": "POST",
+      "path": "/api/v1/maintenance/planning-workspaces",
+      "roles": [
+        "chief_engineer",
+        "dispatcher",
+        "admin"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.planning_workspaces:register_routes.<locals>.create_workspace",
+      "operation_id": "create_workspace_api_v1_maintenance_planning_workspaces_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "expected_revision",
+          "intent",
+          "period",
+          "request_id",
+          "source_refs",
+          "system_ids",
+          "title"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
+      "name": "planning_workspace_update",
+      "title": "Сохранить черновые сведения подготовки по точной ревизии без изменения календаря",
+      "method": "PATCH",
+      "path": "/api/v1/maintenance/planning-workspaces/{workspace_id}",
+      "roles": [
+        "chief_engineer",
+        "dispatcher",
+        "admin"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.planning_workspaces:register_routes.<locals>.update_workspace",
+      "operation_id": "update_workspace_api_v1_maintenance_planning_workspaces__workspace_id__patch",
+      "argument_fields": {
+        "path": [
+          "workspace_id"
+        ],
+        "query": [],
+        "body": [
+          "expected_revision",
+          "period",
+          "request_id",
+          "source_refs",
+          "system_ids",
+          "title"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "planning_workspace_read",
+      "operator": "confirmation"
+    },
+    {
+      "name": "planning_workspace_select_plan",
+      "title": "Явно выбрать точную сохранённую версию связанного плана без изменения календаря",
+      "method": "POST",
+      "path": "/api/v1/maintenance/planning-workspaces/{workspace_id}/selected-plan",
+      "roles": [
+        "chief_engineer",
+        "dispatcher",
+        "admin"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.planning_workspaces:register_routes.<locals>.select_workspace_plan",
+      "operation_id": "select_workspace_plan_api_v1_maintenance_planning_workspaces__workspace_id__selected_plan_post",
+      "argument_fields": {
+        "path": [
+          "workspace_id"
+        ],
+        "query": [],
+        "body": [
+          "draft_id",
+          "expected_revision",
+          "plan_revision",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "planning_workspace_read",
+      "operator": "confirmation"
+    },
+    {
+      "name": "planning_workspace_composition",
+      "title": "Проверить весь выбранный месячный состав по точным строкам и действующим регламентам без записи",
+      "method": "POST",
+      "path": "/api/v1/maintenance/planning-workspaces/{workspace_id}/composition-preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "planning",
+      "handler": "app.integration.planning_workspaces:register_routes.<locals>.preview_composition",
+      "operation_id": "preview_composition_api_v1_maintenance_planning_workspaces__workspace_id__composition_preview_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "workspace_id"
+        ],
+        "query": [],
+        "body": [
+          "expected_revision",
+          "expected_scope_sha256",
+          "issue_offset",
+          "offset"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "read"
+    },
+    {
+      "name": "procurement_reminder_read",
+      "title": "Прочитать явную настройку напоминаний выбранной ведомости объекта",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/reminder-settings",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.reminder_settings:register_routes.<locals>.read_procurement",
+      "operation_id": "read_procurement_api_v1_maintenance_procurement_reminder_settings_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "procurement_reminder_save",
+      "title": "Включить или отключить напоминания одной явно выбранной ведомости и получателю ГИ",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/procurement/reminder-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.reminder_settings:register_routes.<locals>.save_procurement",
+      "operation_id": "save_procurement_api_v1_maintenance_procurement_reminder_settings_put",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "enabled",
+          "expected_revision",
+          "idempotency_key",
+          "recipient_user_id",
+          "sheet_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
+      "name": "component_reminder_read",
+      "title": "Прочитать календарное напоминание детали и неизвестные даты",
+      "method": "GET",
+      "path": "/api/v1/maintenance/registry/components/{component_id}/reminder-settings",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "equipment",
+      "handler": "app.integration.reminder_settings:register_routes.<locals>.read_component",
+      "operation_id": "read_component_api_v1_maintenance_registry_components__component_id__reminder_settings_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "component_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "component_reminder_save",
+      "title": "Настроить явного получателя ГИ, календарное опережение и день напоминания детали",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/registry/components/{component_id}/reminder-settings",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "equipment",
+      "handler": "app.integration.reminder_settings:register_routes.<locals>.save_component",
+      "operation_id": "save_component_api_v1_maintenance_registry_components__component_id__reminder_settings_put",
+      "argument_fields": {
+        "path": [
+          "component_id"
+        ],
+        "query": [],
+        "body": [
+          "enabled",
+          "expected_revision",
+          "idempotency_key",
+          "lead_time_months",
+          "recipient_user_id",
+          "reminder_day"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
+      "name": "procurement_read",
+      "title": "Подтверждённая потребность одной точной версии плана; неизвестные цены не являются нулём",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/{draft_id}/versions/{plan_revision}",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.read_sheet",
+      "operation_id": "read_sheet_api_v1_maintenance_procurement__draft_id__versions__plan_revision__get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "draft_id",
+          "plan_revision"
+        ],
+        "query": [
+          "limit",
+          "month",
+          "offset",
+          "view"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "procurement_history",
+      "title": "История подтверждений одной уникальной позиции ведомости",
+      "method": "GET",
+      "path": "/api/v1/maintenance/procurement/{draft_id}/versions/{plan_revision}/history",
+      "roles": [
+        "chief_engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.history",
+      "operation_id": "history_api_v1_maintenance_procurement__draft_id__versions__plan_revision__history_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "draft_id",
+          "plan_revision"
+        ],
+        "query": [
+          "limit",
+          "offset",
+          "source_key"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "procurement_line_save",
+      "title": "Подтвердить абсолютное количество, ручную цену и срок одной позиции ведомости версии плана",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/procurement/{draft_id}/versions/{plan_revision}/lines",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.procurement:register_routes.<locals>.upsert_line",
+      "operation_id": "upsert_line_api_v1_maintenance_procurement__draft_id__versions__plan_revision__lines_put",
+      "argument_fields": {
+        "path": [
+          "draft_id",
+          "plan_revision"
+        ],
+        "query": [],
+        "body": [
+          "active",
+          "expected_sheet_revision",
+          "idempotency_key",
+          "item_code",
+          "lead_time_months",
+          "modification",
+          "name",
+          "needed_on",
+          "price_basis",
+          "price_on",
+          "purchase_day",
+          "quantity",
+          "quantity_basis",
+          "source",
+          "unit",
+          "unit_price"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
     },
     {
       "name": "source_xlsx_preview",
@@ -6026,8 +6904,8 @@
           }
         }
       },
-      "before_read": null,
-      "operator": "unavailable"
+      "before_read": "workforce_read",
+      "operator": "confirmation"
     },
     {
       "name": "staff_edit",
@@ -6074,6 +6952,144 @@
       },
       "before_read": "staff_read",
       "operator": "confirmation"
+    },
+    {
+      "name": "staff_create",
+      "title": "Создать учётную запись сотрудника и выдать роль на объекте",
+      "method": "POST",
+      "path": "/api/v1/maintenance/management/staff",
+      "roles": [
+        "admin",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [
+        "password"
+      ],
+      "optional_protected_inputs": [],
+      "domain": "workforce",
+      "handler": "app.integration.management:register_workforce_routes.<locals>.staff_create",
+      "operation_id": "staff_create_api_v1_maintenance_management_staff_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "email",
+          "employed_from",
+          "employed_until",
+          "full_name",
+          "is_active",
+          "password",
+          "role"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "staff_account_edit",
+      "title": "Изменить ФИО, email или активность учётной записи сотрудника",
+      "method": "PUT",
+      "path": "/api/v1/maintenance/management/staff/{user_id}/account",
+      "roles": [
+        "admin",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "workforce",
+      "handler": "app.integration.management:register_workforce_routes.<locals>.staff_account_update",
+      "operation_id": "staff_account_update_api_v1_maintenance_management_staff__user_id__account_put",
+      "argument_fields": {
+        "path": [
+          "user_id"
+        ],
+        "query": [],
+        "body": [
+          "email",
+          "expected_revision",
+          "full_name",
+          "is_active"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "staff_read",
+      "operator": "confirmation"
+    },
+    {
+      "name": "staff_credentials_reset",
+      "title": "Задать новый пароль сотрудника и завершить его сессии",
+      "method": "POST",
+      "path": "/api/v1/maintenance/management/staff/{user_id}/credentials",
+      "roles": [
+        "admin",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [
+        "password"
+      ],
+      "optional_protected_inputs": [],
+      "domain": "workforce",
+      "handler": "app.integration.management:register_workforce_routes.<locals>.staff_reset_password",
+      "operation_id": "staff_reset_password_api_v1_maintenance_management_staff__user_id__credentials_post",
+      "argument_fields": {
+        "path": [
+          "user_id"
+        ],
+        "query": [],
+        "body": [
+          "expected_revision",
+          "password"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "staff_read",
+      "operator": "unavailable"
     },
     {
       "name": "shift_create",
@@ -6893,6 +7909,8 @@
         ],
         "query": [],
         "body": [
+          "calendar_resource",
+          "idempotency_key",
           "initial_usage",
           "installed_on",
           "name",
@@ -6915,7 +7933,7 @@
         }
       },
       "before_read": "equipment_read",
-      "operator": "unavailable"
+      "operator": "confirmation"
     },
     {
       "name": "component_edit",
@@ -6943,7 +7961,9 @@
         ],
         "query": [],
         "body": [
+          "calendar_resource",
           "expected_revision",
+          "idempotency_key",
           "name",
           "part_number",
           "resource_basis",
@@ -6962,7 +7982,7 @@
         }
       },
       "before_read": null,
-      "operator": "unavailable"
+      "operator": "confirmation"
     },
     {
       "name": "component_replace",
@@ -6991,6 +8011,7 @@
         "query": [],
         "body": [
           "expected_revision",
+          "idempotency_key",
           "reason",
           "removed_on",
           "replacement",
@@ -7009,7 +8030,7 @@
         }
       },
       "before_read": null,
-      "operator": "unavailable"
+      "operator": "confirmation"
     },
     {
       "name": "component_reading",
@@ -7503,6 +8524,1518 @@
       "operator": "unavailable"
     },
     {
+      "name": "document_analysis_create",
+      "title": "Загрузить несколько личных XLSX; external_consent=true отправляет содержимое GigaChat только после отдельного подтверждения пользователя",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [
+        "file"
+      ],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.create",
+      "operation_id": "create_api_v1_maintenance_document_analyses_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "external_consent",
+          "file",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "202": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
+      "name": "document_analysis_existing",
+      "title": "Анализировать точную версию сохранённой книги по SHA",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/existing",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.create_existing",
+      "operation_id": "create_existing_api_v1_maintenance_document_analyses_existing_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "book_id",
+          "external_consent",
+          "include_analysis",
+          "request_id",
+          "source_sha256",
+          "version"
+        ]
+      },
+      "response_schemas": {
+        "202": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
+      "name": "document_analysis_list",
+      "title": "Показать состояние анализов документов объекта",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.listing",
+      "operation_id": "listing_api_v1_maintenance_document_analyses_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": [
+          "book_id",
+          "group_books",
+          "offset",
+          "overview",
+          "training"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_analysis_read",
+      "title": "Показать состояние и результаты анализа документа",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.get_analysis",
+      "operation_id": "get_analysis_api_v1_maintenance_document_analyses__analysis_id__get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id"
+        ],
+        "query": [
+          "month"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_source_calendar",
+      "title": "Предварительный график по отметкам исходной книги: даты и нагрузка без назначения и выпуска",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/source-calendar",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.source_calendar_preview",
+      "operation_id": "source_calendar_preview_api_v1_maintenance_document_analyses__analysis_id__source_calendar_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "training_plan_read",
+      "title": "План с условными сменами: версия, интервалы и наряды. С capacity_minutes сравнить фонд ТО в минутах без изменения плана; численность не определяется",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/training-plan",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.training_plans:register_training.<locals>.read_training",
+      "operation_id": "read_training_api_v1_maintenance_document_analyses__analysis_id__training_plan_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id"
+        ],
+        "query": [
+          "capacity_minutes",
+          "revision"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "training_plan_change",
+      "title": "Учебный план: calculate — расчёт, move — перенос в смену day на время time, unlock — снять закрепление, approve — согласовать, release — создать наряды без выдачи, assign — выдать учебным исполнителям с roster_key из training_plan_read, revise — новый черновик",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/training-plan",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.training_plans:register_training.<locals>.save_training",
+      "operation_id": "save_training_api_v1_maintenance_document_analyses__analysis_id__training_plan_post",
+      "argument_fields": {
+        "path": [
+          "analysis_id"
+        ],
+        "query": [],
+        "body": [
+          "action",
+          "day",
+          "expected_revision",
+          "job_id",
+          "replace_previous_orders",
+          "request_id",
+          "roster_key",
+          "scenario_year",
+          "shift_hours",
+          "time",
+          "to_share",
+          "worker"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "training_plan_read",
+      "operator": "confirmation"
+    },
+    {
+      "name": "training_plan_export",
+      "title": "Скачать учебный график выбранной версии в Excel",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/training-plan/export.xlsx",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.training_plans:register_training.<locals>.export_training",
+      "operation_id": "export_training_api_v1_maintenance_document_analyses__analysis_id__training_plan_export_xlsx_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id"
+        ],
+        "query": [
+          "revision"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_analysis_candidates",
+      "title": "Показать кандидатов анализа: идентификаторы блоков, вид, статус и эффект без текста исходных ячеек",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/candidates",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.candidates",
+      "operation_id": "candidates_api_v1_maintenance_document_analyses__analysis_id__candidates_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id"
+        ],
+        "query": [
+          "limit",
+          "offset",
+          "view"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_candidate_matches",
+      "title": "Проверить точное совпадение кандидата с оборудованием объекта",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/candidates/{block_id}/matches",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.candidate_matches",
+      "operation_id": "candidate_matches_api_v1_maintenance_document_analyses__analysis_id__candidates__block_id__matches_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id",
+          "block_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_candidate_confirm",
+      "title": "Подтвердить ссылку на источник и существующее оборудование без изменения реестра",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/candidates/{block_id}/matches/confirm",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.confirm_match",
+      "operation_id": "confirm_match_api_v1_maintenance_document_analyses__analysis_id__candidates__block_id__matches_confirm_post",
+      "argument_fields": {
+        "path": [
+          "analysis_id",
+          "block_id"
+        ],
+        "query": [],
+        "body": [
+          "equipment_id",
+          "equipment_revision",
+          "preview_sha256",
+          "reason",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "document_candidate_matches",
+      "operator": "confirmation"
+    },
+    {
+      "name": "document_decision_read",
+      "title": "Проверить сохранённое решение о связи источника",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/decisions/{decision_id}",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.read_decision",
+      "operation_id": "read_decision_api_v1_maintenance_document_analyses__analysis_id__decisions__decision_id__get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id",
+          "decision_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_clarifications",
+      "title": "Показать вопросы по документу, их статусы и историю решений",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/clarifications",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_clarifications:register_clarification_routes.<locals>.list_clarifications",
+      "operation_id": "list_clarifications_api_v1_maintenance_document_analyses__analysis_id__clarifications_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_clarification_resolve",
+      "title": "Разрешить вопрос документа: подтвердить область норматива, длительность, периодичность, диапазон, структуру маршрута или отложить; исходный Excel не изменяется",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/clarifications/{clarification_id}",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_clarifications:register_clarification_routes.<locals>.resolve_clarification",
+      "operation_id": "resolve_clarification_api_v1_maintenance_document_analyses__analysis_id__clarifications__clarification_id__post",
+      "argument_fields": {
+        "path": [
+          "analysis_id",
+          "clarification_id"
+        ],
+        "query": [],
+        "body": [
+          "action",
+          "expected_revision",
+          "frequency",
+          "option",
+          "remember",
+          "request_id",
+          "rows",
+          "unit",
+          "value",
+          "window"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "document_clarifications",
+      "operator": "confirmation"
+    },
+    {
+      "name": "document_staffing",
+      "title": "Проверить, хватит ли сотрудников для исходного календаря: нагрузка по дням, дефицит, известная и неизвестная трудоёмкость, сравнение сценариев без изменения плана",
+      "method": "GET",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/staffing",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_staffing:register_staffing_routes.<locals>.staffing_preview",
+      "operation_id": "staffing_preview_api_v1_maintenance_document_analyses__analysis_id__staffing_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "analysis_id"
+        ],
+        "query": [
+          "capacity_minutes",
+          "workers"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "document_analysis_cancel",
+      "title": "Отменить обработку документа по актуальной редакции",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/cancel",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.cancel",
+      "operation_id": "cancel_api_v1_maintenance_document_analyses__analysis_id__cancel_post",
+      "argument_fields": {
+        "path": [
+          "analysis_id"
+        ],
+        "query": [],
+        "body": [
+          "expected_revision",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "document_analysis_read",
+      "operator": "confirmation"
+    },
+    {
+      "name": "document_analysis_undo",
+      "title": "Отменить импорт: отозвать основания, восстановить поля и вывести из использования созданные записи без зависимостей",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/undo",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.undo",
+      "operation_id": "undo_api_v1_maintenance_document_analyses__analysis_id__undo_post",
+      "argument_fields": {
+        "path": [
+          "analysis_id"
+        ],
+        "query": [],
+        "body": [
+          "expected_revision",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "document_analysis_read",
+      "operator": "confirmation"
+    },
+    {
+      "name": "document_analysis_retry",
+      "title": "Повторить анализ документа по актуальной редакции",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/retry",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.retry",
+      "operation_id": "retry_api_v1_maintenance_document_analyses__analysis_id__retry_post",
+      "argument_fields": {
+        "path": [
+          "analysis_id"
+        ],
+        "query": [],
+        "body": [
+          "accept_duplicate_charge",
+          "expected_revision",
+          "external_consent",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "202": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "document_analysis_read",
+      "operator": "confirmation"
+    },
+    {
+      "name": "document_analysis_delete",
+      "title": "Полностью удалить загруженный Excel-документ и все связанные данные объекта: версии файла, анализы, уточнения, планы, наряды, созданные документом черновые регламенты, шаблоны, системы и оборудование. Только главный инженер; требуется явное подтверждение и пароль.",
+      "method": "POST",
+      "path": "/api/v1/maintenance/document-analyses/{analysis_id}/delete",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [
+        "password"
+      ],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.document_analyses:register_routes.<locals>.delete_analysis",
+      "operation_id": "delete_analysis_api_v1_maintenance_document_analyses__analysis_id__delete_post",
+      "argument_fields": {
+        "path": [
+          "analysis_id"
+        ],
+        "query": [],
+        "body": [
+          "acknowledge_permanent",
+          "delete_token",
+          "expected_revision",
+          "password",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "document_analysis_read",
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_schedules",
+      "title": "Найти графики объекта. Руководителю доступны сохранённые планы закупок с kind=procurement_plan",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/schedules",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.schedules",
+      "operation_id": "schedules_api_v1_maintenance_workbooks_schedules_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": [
+          "kind",
+          "offset",
+          "q"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "read"
+    },
+    {
+      "name": "workbook_schedule_template",
+      "title": "Скачать шаблон графика ППР с явными кодами работ, оборудования, операций и датами",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/schedule-template",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.schedule_template",
+      "operation_id": "schedule_template_api_v1_maintenance_workbooks_schedule_template_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_schedule_check",
+      "title": "Проверить строки графика перед обновлением календаря. Руководитель видит сводку закупок с document_type=procurement_plan",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/schedule-check",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "director"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.schedule_check",
+      "operation_id": "schedule_check_api_v1_maintenance_workbooks__book_id__versions__version__schedule_check_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "document_type"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_preparation",
+      "title": "Показать календарные отметки, действующие привязки и настройки подготовки ППР",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_preparation:register_routes.<locals>.load",
+      "operation_id": "load_api_v1_maintenance_workbooks__book_id__versions__version__preparation_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "q"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_preparation_preview",
+      "title": "Проверить выбранные отметки с подтверждёнными кодами, временем и сроком. Предпросмотр не пишет в календарь",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_preparation:register_routes.<locals>.preview",
+      "operation_id": "preview_api_v1_maintenance_workbooks__book_id__versions__version__preparation_preview_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "bindings",
+          "combined_shift",
+          "confirmed_marks",
+          "day_start",
+          "day_times",
+          "deadline_days",
+          "deadline_same_day",
+          "default_start",
+          "manual",
+          "month",
+          "month_day",
+          "night_after_midnight_times",
+          "night_start",
+          "night_times",
+          "quantity_rules",
+          "regular_times",
+          "sheet",
+          "year"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_preparation_source",
+      "title": "Проверить ручное сопоставление столбцов и календаря исходного листа Excel",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/source",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_preparation:register_routes.<locals>.source",
+      "operation_id": "source_api_v1_maintenance_workbooks__book_id__versions__version__preparation_source_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "manual",
+          "sheet"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_preparation_save",
+      "title": "Сохранить настройки подготовки ППР. С актуальным confirmation_token из предпросмотра применить выбранные работы к календарю. Используй полученную revision и UUID request_id",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_preparation:register_routes.<locals>.save",
+      "operation_id": "save_api_v1_maintenance_workbooks__book_id__versions__version__preparation_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "confirmation_token",
+          "expected_revision",
+          "request_id",
+          "settings"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_row_links",
+      "title": "Прочитать подтверждённые связи строк листа или найти точные действующие редакции на указанную дату",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_source_links:register_routes.<locals>.list_links",
+      "operation_id": "list_links_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "checked_on",
+          "history",
+          "limit",
+          "offset",
+          "q",
+          "recorded_revision",
+          "rows",
+          "sheet"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_row_links_preview",
+      "title": "Проверить выбранные строки и конкретные редакции, не сохраняя связи и не публикуя ППР",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_source_links:register_routes.<locals>.preview_links",
+      "operation_id": "preview_links_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links_preview_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "checked_on",
+          "expected_revision",
+          "manual",
+          "reason",
+          "rows",
+          "sheet",
+          "source_sha256"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_row_links_save",
+      "title": "Подтвердить только точные связи строк с действующими редакциями. Не утверждает норму и не публикует ППР",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_source_links:register_routes.<locals>.save_links",
+      "operation_id": "save_links_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [],
+        "body": [
+          "checked_on",
+          "expected_revision",
+          "manual",
+          "reason",
+          "request_id",
+          "rows",
+          "sheet",
+          "source_sha256"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
+      "name": "workbook_norm_review",
+      "title": "Проверить основание и историю решения по пробелу нормы точной связи строки Excel",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links/{row}/norm-review",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_norm_review:register_routes.<locals>.read_review",
+      "operation_id": "read_review_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links__row__norm_review_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "row",
+          "version"
+        ],
+        "query": [
+          "history",
+          "link_revision",
+          "offset",
+          "recorded_revision",
+          "replacement_binding_id",
+          "sheet"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_norm_decide",
+      "title": "Принять, исправить на подтверждённое основание или отклонить кандидат нормы Excel; не утверждает регламент и не публикует ППР",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/preparation/row-links/{row}/norm-review",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_norm_review:register_routes.<locals>.save_review",
+      "operation_id": "save_review_api_v1_maintenance_workbooks__book_id__versions__version__preparation_row_links__row__norm_review_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "row",
+          "version"
+        ],
+        "query": [
+          "link_revision",
+          "sheet"
+        ],
+        "body": [
+          "action",
+          "candidate_id",
+          "expected_revision",
+          "reason",
+          "replacement_binding_id",
+          "replacement_candidate_id",
+          "request_id"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
+    },
+    {
       "name": "workbook_versions",
       "title": "Получить историю версий исходной книги Excel",
       "method": "GET",
@@ -7551,7 +10084,7 @@
         }
       },
       "before_read": null,
-      "operator": "unavailable"
+      "operator": "read"
     },
     {
       "name": "workbook_version",
@@ -7586,12 +10119,69 @@
           "book_id",
           "version"
         ],
-        "query": []
+        "query": [
+          "include_analysis"
+        ]
       },
       "response_schemas": {
         "200": {
           "application/json": {
             "$ref": "#/components/schemas/WorkbookVersion"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_version_diff",
+      "title": "Сравнить две сохранённые версии Excel. Только сводка и защищённая ссылка; без содержимого ячеек",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/diff",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.diff_versions",
+      "operation_id": "diff_versions_api_v1_maintenance_workbooks__book_id__versions__version__diff_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "base_version",
+          "limit",
+          "offset",
+          "summary_only"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookVersionDiff"
           }
         },
         "422": {
@@ -7636,7 +10226,9 @@
           "book_id",
           "version"
         ],
-        "query": []
+        "query": [
+          "include_analysis"
+        ]
       },
       "response_schemas": {
         "200": {
@@ -7650,6 +10242,302 @@
       },
       "before_read": null,
       "operator": "unavailable"
+    },
+    {
+      "name": "workbook_cells",
+      "title": "Показать лист и строки сохранённого Excel, включая связанную версию оборудования",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/cells",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_grid:register_routes.<locals>.cells",
+      "operation_id": "cells_api_v1_maintenance_workbooks__book_id__versions__version__cells_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "find",
+          "include_analysis",
+          "offset",
+          "row",
+          "sheet"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_search",
+      "title": "Найти значения или формулы по всем листам сохранённой книги Excel",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/search",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_grid:register_routes.<locals>.search_workbook",
+      "operation_id": "search_workbook_api_v1_maintenance_workbooks__book_id__versions__version__search_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "include_analysis",
+          "q"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_catalog_check",
+      "title": "Проверить сохранённую версию Excel для подготовки графика ППР и показать распознанные операции и замечания",
+      "method": "GET",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/catalog/preview",
+      "roles": [
+        "chief_engineer",
+        "engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.preview_catalog_from_version",
+      "operation_id": "preview_catalog_from_version_api_v1_maintenance_workbooks__book_id__versions__version__catalog_preview_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": []
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/CatalogPreview"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_cells_save",
+      "title": "Сохранить Excel и связанные данные. sync_schedule проверяет график; schedule_options задаёт подтверждённый год и назначение листов. publish_schedule=false сохраняет без публикации. Проверь статус schedule. Для правок используй ревизии и UUID request_id.",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/{version}/cells",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbook_grid:register_routes.<locals>.save_cells",
+      "operation_id": "save_cells_api_v1_maintenance_workbooks__book_id__versions__version__cells_post",
+      "argument_fields": {
+        "path": [
+          "book_id",
+          "version"
+        ],
+        "query": [
+          "include_analysis"
+        ],
+        "body": [
+          "added",
+          "delete_sheet",
+          "document_type",
+          "edits",
+          "expected_type",
+          "new_sheet",
+          "publish_schedule",
+          "reason",
+          "removed",
+          "rename_sheet",
+          "request_id",
+          "schedule_options",
+          "sheet",
+          "sync_schedule"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookCellsResult"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_type",
+      "title": "Изменить тип сохранённой книги Excel",
+      "method": "PATCH",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/type",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.set_document_type",
+      "operation_id": "set_document_type_api_v1_maintenance_workbooks__book_id__type_patch",
+      "argument_fields": {
+        "path": [
+          "book_id"
+        ],
+        "query": [],
+        "body": [
+          "document_type",
+          "expected_type"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookVersion"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_delete",
+      "title": "Удалить книгу Excel и все её версии. Работы ППР, наряды и перенесённые данные сохранятся. Укажи book_id и номер последней версии; требуется подтверждение.",
+      "method": "DELETE",
+      "path": "/api/v1/maintenance/workbooks/{book_id}",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.delete_workbook",
+      "operation_id": "delete_workbook_api_v1_maintenance_workbooks__book_id__delete",
+      "argument_fields": {
+        "path": [
+          "book_id"
+        ],
+        "query": [
+          "expected_version"
+        ]
+      },
+      "response_schemas": {
+        "204": {},
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "confirmation"
     },
     {
       "name": "workbook_upload",
@@ -7676,6 +10564,7 @@
         "path": [],
         "query": [],
         "body": [
+          "document_type",
           "file"
         ]
       },
@@ -7688,6 +10577,39 @@
         "422": {
           "application/json": {
             "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_from_registry",
+      "title": "Сохранить реестр текущего объекта как редактируемую книгу Excel",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/from-registry",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.open_registry",
+      "operation_id": "open_registry_api_v1_maintenance_workbooks_from_registry_post",
+      "argument_fields": {
+        "path": [],
+        "query": []
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookVersion"
           }
         }
       },
@@ -7723,6 +10645,64 @@
         "201": {
           "application/json": {
             "$ref": "#/components/schemas/WorkbookVersion"
+          }
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "workbook_replacement_preview",
+      "title": "Сравнить личное XLSX-вложение с актуальной версией. Только сводка; не сохраняет файл и не меняет календарь",
+      "method": "POST",
+      "path": "/api/v1/maintenance/workbooks/{book_id}/versions/from-file/preview",
+      "roles": [
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [
+        "file"
+      ],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "documents",
+      "handler": "app.integration.workbooks:register_routes.<locals>.preview_file",
+      "operation_id": "preview_file_api_v1_maintenance_workbooks__book_id__versions_from_file_preview_post",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [
+          "book_id"
+        ],
+        "query": [
+          "limit",
+          "offset",
+          "summary_only"
+        ],
+        "body": [
+          "expected_version",
+          "file"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {
+            "$ref": "#/components/schemas/WorkbookVersionDiff"
           }
         },
         "422": {
@@ -8718,11 +11698,14 @@
         "body": [
           "binding_ids",
           "catalog",
+          "document_scope",
           "ends_on",
+          "expected_source_sha256",
           "include_regulations",
           "issue_offset",
           "offset",
           "q",
+          "source_month",
           "starts_on",
           "state"
         ]
@@ -11303,6 +14286,334 @@
       "response_schemas": {
         "200": {
           "application/json": {}
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "direct_task_create",
+      "title": "Создать разовый или внеплановый наряд ТО и назначить исполнителю",
+      "method": "POST",
+      "path": "/api/v1/maintenance/tasks/direct",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.direct_orders:register_routes.<locals>.create_direct_task",
+      "operation_id": "create_direct_task_api_v1_maintenance_tasks_direct_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "due_date",
+          "duration_minutes",
+          "equipment_id",
+          "executor_id",
+          "instructions",
+          "maintenance_type",
+          "planned_start_local",
+          "service_target",
+          "title"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "direct_task_assign",
+      "title": "Назначить или сменить исполнителя и плановое время наряда",
+      "method": "POST",
+      "path": "/api/v1/maintenance/tasks/{task_id}/direct-assign",
+      "roles": [
+        "chief_engineer",
+        "engineer",
+        "dispatcher"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.direct_orders:register_routes.<locals>.direct_assign_task",
+      "operation_id": "direct_assign_task_api_v1_maintenance_tasks__task_id__direct_assign_post",
+      "argument_fields": {
+        "path": [
+          "task_id"
+        ],
+        "query": [],
+        "body": [
+          "due_date",
+          "duration_minutes",
+          "executor_id",
+          "expected_revision",
+          "planned_start_local",
+          "reason"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": "task_read",
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_read",
+      "title": "Показать годовой план закупок, поставщиков, бюджет и дефицит по объекту",
+      "method": "GET",
+      "path": "/api/v1/maintenance/annual-procurement",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": false,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.list_annual_procurement",
+      "operation_id": "list_annual_procurement_api_v1_maintenance_annual_procurement_get",
+      "argument_fields": {
+        "view": [
+          "limit",
+          "offset",
+          "path",
+          "q",
+          "text_limit",
+          "text_offset"
+        ],
+        "path": [],
+        "query": [
+          "year"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_supplier_create",
+      "title": "Добавить поставщика оборудования и комплектующих",
+      "method": "POST",
+      "path": "/api/v1/maintenance/annual-procurement/suppliers",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.create_supplier",
+      "operation_id": "create_supplier_api_v1_maintenance_annual_procurement_suppliers_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "contact",
+          "inn",
+          "name",
+          "note"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_item_create",
+      "title": "Добавить годовую позицию закупки с расчётом срока заказа и бюджета",
+      "method": "POST",
+      "path": "/api/v1/maintenance/annual-procurement/items",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.create_annual_item",
+      "operation_id": "create_annual_item_api_v1_maintenance_annual_procurement_items_post",
+      "argument_fields": {
+        "path": [],
+        "query": [],
+        "body": [
+          "equipment_id",
+          "equipment_name",
+          "lead_time_days",
+          "needed_by",
+          "needed_month",
+          "note",
+          "plan_year",
+          "quantity",
+          "related_work_code",
+          "source_kind",
+          "supplier_id",
+          "title",
+          "unit",
+          "unit_price"
+        ]
+      },
+      "response_schemas": {
+        "201": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_item_order",
+      "title": "Зафиксировать размещение заказа у поставщика",
+      "method": "POST",
+      "path": "/api/v1/maintenance/annual-procurement/items/{item_id}/order",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.place_annual_order",
+      "operation_id": "place_annual_order_api_v1_maintenance_annual_procurement_items__item_id__order_post",
+      "argument_fields": {
+        "path": [
+          "item_id"
+        ],
+        "query": [],
+        "body": [
+          "note",
+          "ordered_qty",
+          "supplier_id",
+          "unit_price"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
+        }
+      },
+      "before_read": null,
+      "operator": "unavailable"
+    },
+    {
+      "name": "annual_procurement_item_receive",
+      "title": "Зафиксировать полное или частичное поступление товара на объект",
+      "method": "POST",
+      "path": "/api/v1/maintenance/annual-procurement/items/{item_id}/receive",
+      "roles": [
+        "director",
+        "chief_engineer"
+      ],
+      "agents": [
+        "assistant",
+        "planner"
+      ],
+      "requires_confirmation": true,
+      "file_fields": [],
+      "protected_inputs": [],
+      "optional_protected_inputs": [],
+      "domain": "administration",
+      "handler": "app.integration.annual_procurement:register_routes.<locals>.receive_annual_order",
+      "operation_id": "receive_annual_order_api_v1_maintenance_annual_procurement_items__item_id__receive_post",
+      "argument_fields": {
+        "path": [
+          "item_id"
+        ],
+        "query": [],
+        "body": [
+          "note",
+          "received_qty"
+        ]
+      },
+      "response_schemas": {
+        "200": {
+          "application/json": {}
+        },
+        "422": {
+          "application/json": {
+            "$ref": "#/components/schemas/HTTPValidationError"
+          }
         }
       },
       "before_read": null,

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -31,6 +32,9 @@ def role_is_enabled(role: str) -> bool:
 
 
 COOKIE = "fixrate_session"
+_LOAD_PREVIEW_PATH = re.compile(
+    r"/api/v1/maintenance/draft-plans/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/load-preview"
+)
 
 
 def digest(value: str) -> str:
@@ -65,11 +69,14 @@ class Principal:
     email: str
     site_name: str
     timezone: str
+    training: bool=False
 
     def profile(self):
         payload = dict(userId=str(self.user_id), siteId=str(self.site_id), role=self.role,
                        name=self.name, email=self.email, siteName=self.site_name, timezone=self.timezone,
                        **public_permissions(self.role))
+        if self.training:
+            payload["trainingSite"]=True
         if self.role == "chief_engineer":
             from app.onlyoffice import OfficeSettings
 
@@ -87,7 +94,7 @@ def authenticate(request: Request, session, *, lock: bool = False) -> Principal:
     if not token:
         raise HTTPException(401, "Сессия отсутствует")
     row = session.execute(text("""
-        SELECT u.user_id,u.full_name,u.email,m.site_id,m.role,s.name,s.timezone,x.csrf_hash
+        SELECT u.user_id,u.full_name,u.email,m.site_id,m.role,s.name,s.timezone,x.csrf_hash,s.is_training
         FROM fixrate_sessions x JOIN users u USING(user_id)
         JOIN site_memberships m ON m.user_id=x.user_id AND m.site_id=x.site_id
         JOIN sites s ON s.site_id=m.site_id
@@ -101,14 +108,17 @@ def authenticate(request: Request, session, *, lock: bool = False) -> Principal:
     chat_prefix='/api/v1/assistant/conversations/'
     private_chat_mutation=(request.method in ('PATCH','DELETE') and request.url.path.startswith(chat_prefix)
                            and bool(request.url.path[len(chat_prefix):]) and '/' not in request.url.path[len(chat_prefix):])
-    if SQL_ROLES[row["role"]] == "director" and not private_chat_mutation and request.method not in ("GET", "HEAD", "OPTIONS") and not (((request.method == "PATCH" and request.url.path == "/api/v1/maintenance/users/me/email") or (request.method == "POST" and request.url.path == "/api/v1/maintenance/users/me/password")) or request.url.path in ("/api/v1/auth/logout", "/api/v1/auth/site", "/api/v1/maintenance/notifications/read-all", "/api/v1/maintenance/notifications/clear") or (request.method == 'POST' and request.url.path.startswith('/api/v1/assistant/')) or (request.url.path.startswith("/api/v1/maintenance/notifications/") and request.url.path.endswith(("/read", "/delete")))):
+    # This existing POST computes a read-only projection. CSRF below and the
+    # handler's role/site/version checks remain mandatory; writes stay denied.
+    read_plan_projection=request.method=="POST" and _LOAD_PREVIEW_PATH.fullmatch(request.url.path) is not None
+    if SQL_ROLES[row["role"]] == "director" and not private_chat_mutation and not read_plan_projection and request.method not in ("GET", "HEAD", "OPTIONS") and not (((request.method == "PATCH" and request.url.path == "/api/v1/maintenance/users/me/email") or (request.method == "POST" and request.url.path == "/api/v1/maintenance/users/me/password")) or request.url.path in ("/api/v1/auth/logout", "/api/v1/auth/site", "/api/v1/maintenance/notifications/read-all", "/api/v1/maintenance/notifications/clear") or (request.method == 'POST' and request.url.path.startswith('/api/v1/assistant/')) or request.url.path.startswith("/api/v1/maintenance/procurement/") or request.url.path.startswith("/api/v1/maintenance/annual-procurement") or (request.url.path.startswith("/api/v1/maintenance/notifications/") and request.url.path.endswith(("/read", "/delete")))):
         raise HTTPException(403, "Руководитель имеет доступ только для чтения")
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         csrf = request.headers.get("x-csrf-token", "")
         if not csrf or not hmac.compare_digest(digest(csrf), row["csrf_hash"]):
             raise HTTPException(403, "Недействительный CSRF токен")
     return Principal(row["user_id"], row["site_id"], SQL_ROLES[row["role"]],
-                     row["full_name"], row["email"], row["name"], row["timezone"])
+                     row["full_name"], row["email"], row["name"], row["timezone"],row["is_training"])
 
 
 def create_session(session, user_id, site_id):

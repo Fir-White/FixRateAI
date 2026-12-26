@@ -6,7 +6,11 @@ import { CalendarPage } from "@/pages/CalendarPage";
 import type { CalendarPreview, Role } from "@/shared/types/domain";
 
 const mocks = vi.hoisted(() => ({role: "dispatcher" as Role, list: vi.fn(), preview: vi.fn(), tasks: vi.fn()}));
-vi.mock("@/shared/api/request", () => ({DEMO_MODE: false,request:vi.fn(async (url:string)=>url.includes("/schedule-matrix")?{rows:[],diagnostics:[]}:[])}));
+vi.mock("@/shared/api/request", async importOriginal => ({
+  ...await importOriginal<typeof import("@/shared/api/request")>(),
+  DEMO_MODE: false,
+  request: vi.fn(async (url: string) => url.includes("/schedule-matrix") ? {rows: [], diagnostics: []} : []),
+}));
 vi.mock("@/shared/session/SessionContext", () => ({useSession: () => ({profile: {role: mocks.role, timezone: "Asia/Yekaterinburg"}})}));
 vi.mock("@/shared/api/maintenance", () => ({maintenanceApi: {listCalendar: mocks.list, previewCalendar: mocks.preview, listTasks: mocks.tasks}}));
 
@@ -42,7 +46,7 @@ describe("calendar generator integration", () => {
     const user = userEvent.setup();
     mount();
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-    await user.click(screen.getByRole("button", {name: "Рассчитать график"}));
+    await user.click(screen.getByRole("button", {name: "Рассчитать по регламентам"}));
     expect(await screen.findByRole("heading", {name: "Результат по оборудованию и операциям"})).toBeInTheDocument();
     expect(mocks.preview).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Не задана опорная дата.")).toBeInTheDocument();
@@ -64,7 +68,7 @@ describe("calendar generator integration", () => {
     const user = userEvent.setup();
     mount();
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-    await user.click(screen.getByRole("button", {name: "Рассчитать график"}));
+    await user.click(screen.getByRole("button", {name: "Рассчитать по регламентам"}));
     await screen.findByRole("heading", {name: "Результат по оборудованию и операциям"});
     const [year, month] = mocks.preview.mock.calls[0] as [number, number];
     let resolve!: (value: CalendarPreview) => void;
@@ -84,7 +88,7 @@ describe("calendar generator integration", () => {
     const user = userEvent.setup();
     mount();
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-    await user.click(screen.getByRole("button", {name: "Рассчитать график"}));
+    await user.click(screen.getByRole("button", {name: "Рассчитать по регламентам"}));
     await screen.findByText("База данных недоступна");
     await user.click(screen.getByRole("button", {name: "Пересчитать график"}));
     await screen.findByRole("heading", {name: "Результат по оборудованию и операциям"});
@@ -94,7 +98,7 @@ describe("calendar generator integration", () => {
     mocks.role = "executor";
     mount();
     await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
-    expect(screen.queryByRole("button", {name: "Рассчитать график"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Рассчитать по регламентам",hidden:true})).not.toBeInTheDocument();
     expect(mocks.preview).not.toHaveBeenCalled();
   });
 

@@ -3,7 +3,7 @@ from uuid import UUID
 import json
 from fastapi import Depends,Query,Response
 from sqlalchemy import text
-from app.assignment.schemas import Worker
+from app.schemas.draft_resources import parse_draft_workers
 from app.schemas.draft_plans import WorkOccurrence,WorkSegment
 from app.schemas.portfolio import planning_input
 from app.schemas.plan_load import PlanLoadPreview
@@ -23,7 +23,7 @@ def preview(v,identity,revision=None):
     stale=False if own else digest(clean(source_snapshot(v,request)))!=snapshot['source_digest'] or snapshot['generator_version']!=generator_version(request)
     roots=[WorkOccurrence.model_validate(o) for o in row['occurrences']];segments=[WorkSegment.model_validate(s) for s in row['segments']]
     report,facts=checked(v,snapshot,roots,segments,stale=stale,capture=True,exclude_order_ids=own)
-    workers=[Worker.model_validate_json(json.dumps(w)) for w in facts['workers']]
+    workers=parse_draft_workers(facts['workers'],capture_actual_shifts=getattr(request.policy,'shift_budget',None) is not None)
     result=project(roots,segments,workers,request.policy,report,request.starts_on,request.ends_on,snapshot['source']['timezone'])
     return dict(record=metadata(row),timezone=snapshot['source']['timezone'],checked_at=report.checked_at,resource_sha256=report.resource_sha256,
         source_state='published_snapshot' if own else 'stale' if stale else 'current',validation_status=report.status,

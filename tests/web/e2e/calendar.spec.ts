@@ -11,7 +11,8 @@ test("calendar preview reads persisted rules, explains missing inputs and switch
   await page.getByRole("button", {name: "Войти", exact: true}).click();
   await expect(page).not.toHaveURL(/\/login$/);
   await page.goto("/calendar");
-  const calculate = page.getByRole("button", {name: "Рассчитать график", exact: true});
+  await page.getByRole("navigation",{name:"Навигация планирования"}).locator("summary").click();
+  const calculate = page.getByRole("button", {name: "Рассчитать по регламентам", exact: true});
   await expect(calculate).toBeEnabled();
   const requested = page.waitForResponse(reply => reply.url().includes("/ui/calendar/preview?"));
   await calculate.click();

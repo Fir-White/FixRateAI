@@ -27,17 +27,36 @@ for(const width of [1440,390]) test(`isolated worksheet writes after confirmatio
   const initial=await read(), day=initial.mandatoryDueDate as string;
   await page.goto(`/planning?mode=orders&order_month=${day.slice(0,7)}`);
   const table=page.getByRole('region',{name:'Таблица нарядов ТО',exact:true});
-  const row=table.getByRole('row').filter({has:page.getByRole('link',{name:initial.title,exact:true})}).first();
+  const row=table.getByRole('row').filter({has:page.locator(`a[href="/tasks/${taskId}"]`)});
   await expect(row).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   const scroller=table.getByRole('region',{name:'Прокручиваемые строки таблицы'});
+  const scrollHint=table.getByText('Прокрутите таблицу вбок, чтобы увидеть сроки, примечания и действия.');
+  if(width===390) await expect(scrollHint).toBeVisible();
+  else {
+    await expect(scrollHint).toBeHidden();
+    const datePrompt=table.getByText('Выбрать дату',{exact:true}).first();
+    await expect(datePrompt).toBeVisible();
+    expect(await datePrompt.evaluate(label=>{
+      const word=document.createRange();
+      word.setStart(label.firstChild!,0);
+      word.setEnd(label.firstChild!,'Выбрать'.length);
+      return word.getClientRects().length;
+    })).toBe(1);
+  }
+  await page.screenshot({path:info.outputPath(`worksheet-initial-${width}.png`),animations:'disabled'});
   const search=table.getByLabel('Поиск по нарядам');
   const measurements:{cpu:number;inputMs:number[];scrollFrameMs:number[];warmTabMs:number}[]=[];
   const cdp=await context.newCDPSession(page);
-  const plans=page.getByRole('button',{name:'Планы из Excel',exact:true});
-  const worksheet=page.getByRole('button',{name:'Таблица нарядов ТО',exact:true});
+  const views=page.getByRole('navigation',{name:'Навигация планирования'});
+  const plans=views.getByRole('link',{name:'Графики',exact:true});
+  const worksheet=views.getByRole('link',{name:'Таблица нарядов ТО',exact:true});
+  const showOrders=async()=>{
+    if (await views.locator('details').getAttribute('open')===null) await views.locator('summary').click();
+    await worksheet.click();
+  };
   await plans.click();
-  await worksheet.click();
+  await showOrders();
   await expect(row).toBeVisible();
   for(const cpu of [1,4]){
     await cdp.send('Emulation.setCPUThrottlingRate',{rate:cpu});
@@ -54,7 +73,7 @@ for(const width of [1440,390]) test(`isolated worksheet writes after confirmatio
     }));
     await plans.click();
     const beforeTab=performance.now();
-    await worksheet.click();
+    await showOrders();
     await expect(row).toBeVisible();
     const warmTabMs=performance.now()-beforeTab;
     await scroller.locator('thead').hover();
@@ -93,8 +112,8 @@ for(const width of [1440,390]) test(`isolated worksheet writes after confirmatio
   await pickCalendar(page,editor.getByRole('button',{name:'Плановое начало',exact:true}),newDay+'T09:00');
   await pickCalendar(page,editor.getByRole('button',{name:'Обязательный срок',exact:true}),newDay);
   await table.getByLabel('Основание изменения').fill('TEST: проверяем предпросмотр');
-  await page.getByRole('button',{name:'Планы из Excel',exact:true}).click();
-  await page.getByRole('button',{name:'Таблица нарядов ТО',exact:true}).click();
+  await plans.click();
+  await showOrders();
   await expect(table.getByLabel('Основание изменения')).toHaveValue('TEST: проверяем предпросмотр');
   await expect(binding).toHaveValue(bindingId);
   await page.goBack();
@@ -108,6 +127,7 @@ for(const width of [1440,390]) test(`isolated worksheet writes after confirmatio
   expect((await context.request.get(`${API}/ui/tasks/${newId}`)).status()).toBe(404);
   expect((await read()).revision).toBe(initial.revision);
   const modal=page.getByRole('dialog',{name:'Предпросмотр изменений'});
+  await expect(modal).toContainText('Норма: 2 чел.-ч');
   const confirm=modal.getByRole('button',{name:'Применить изменения',exact:true});
   await expect(confirm).toBeDisabled();
   await modal.getByRole('checkbox').check();
@@ -127,6 +147,7 @@ for(const width of [1440,390]) test(`isolated worksheet writes after confirmatio
     expect(assigned.status()).toBe(200);
     const previous=(await assigned.json()).task;
     await page.reload();
+    await expect(row).toContainText('DEMO — работник планирования');
     await pickCalendar(page,row.getByRole('button',{name:/Плановое начало/}),day+'T13:00');
     await table.getByLabel('Основание изменения').fill('TEST: перенести ту же бригаду');
     await row.getByRole('button',{name:'Проверить перенос',exact:true}).click();
@@ -141,9 +162,17 @@ for(const width of [1440,390]) test(`isolated worksheet writes after confirmatio
     expect(next.scheduledStart.slice(0,16)).toBe(day+'T13:00');
     expect(next.assignees).toEqual(previous.assignees);
   }
-  const xlsx=page.waitForEvent('download');
-  await table.getByRole('link',{name:'Скачать сохранённое XLSX',exact:true}).click();
-  const downloaded=await xlsx;
+  const exportButton=table.getByRole('button',{name:'Скачать сохранённое XLSX',exact:true});
+  await expect(table.getByRole('status',{name:'Загрузка нарядов'})).toHaveCount(0);
+  await exportButton.scrollIntoViewIfNeeded();
+  await expect(exportButton).toBeInViewport();
+  const [exportResponse, downloaded]=await Promise.all([
+    page.waitForResponse(response=>response.url().includes('/order-table/export.xlsx?'),{timeout:8000}),
+    page.waitForEvent('download',{timeout:12000}),
+    exportButton.press('Enter'),
+  ]);
+  expect(exportResponse.status()).toBe(200);
+  expect(downloaded.suggestedFilename()).toBe(`fixrate-to-${day.slice(0,7)}.xlsx`);
   expect((await readFile((await downloaded.path())!)).subarray(0,2).toString()).toBe('PK');
   expect(errors).toEqual([]);
 });

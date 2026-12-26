@@ -13,34 +13,36 @@ html:has(.auth-pending) { scrollbar-gutter: auto; }
 @theme static {
   --default-transition-duration: var(--motion-fast);
   --default-transition-timing-function: var(--ease-standard);
+  --font-display:
+    "Manrope", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   --font-sans:
-    "Segoe UI", Inter, "Helvetica Neue", ui-sans-serif, system-ui, sans-serif;
+    "Manrope", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   --font-mono:
-    "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 
-  --color-canvas: #050d12;
-  --color-canvas-soft: #081219;
-  --color-surface: #0b171d;
-  --color-surface-raised: #142630;
-  --color-surface-hover: #1a333d;
-  --color-line: #30464e;
-  --color-line-strong: #425e66;
-  --color-ink: #ecf3f3;
-  --color-ink-soft: #bdced0;
-  --color-muted: #91a5ab;
-  --color-accent: #74e4d4;
-  --color-accent-strong: #8ceddc;
-  --color-accent-ink: #062e2d;
-  --color-success: #74e4d4;
-  --color-warning: #dec08c;
-  --color-danger: #e7aa99;
-  --color-info: #9ccbdc;
-  --action-fill: linear-gradient(105deg, #77e5d0, #55d6d0);
-  --action-hover: linear-gradient(105deg, #8ceddc, #71e2dc);
+  --color-canvas: #091115;
+  --color-canvas-soft: #0d161b;
+  --color-surface: #101c22;
+  --color-surface-raised: #142329;
+  --color-surface-hover: #1b2d35;
+  --color-line: #253942;
+  --color-line-strong: #334e5a;
+  --color-ink: #eaf3f2;
+  --color-ink-soft: #c0d2d7;
+  --color-muted: #91a6ad;
+  --color-accent: #65d8ca;
+  --color-accent-strong: #87eae0;
+  --color-accent-ink: #04201d;
+  --color-success: #4fd1a5;
+  --color-warning: #e5a94c;
+  --color-danger: #e56b6f;
+  --color-info: #8cc4d8;
+  --action-fill: linear-gradient(135deg, #65d8ca, #4ccbb9);
+  --action-hover: linear-gradient(135deg, #83e6da, #65d8ca);
 
-  --text-hero: clamp(2.5rem, 6vw, 4.5rem);
-  --text-page: clamp(1.75rem, 3.5vw, 2.35rem);
-  --text-section: clamp(1rem, 2vw, 1.15rem);
+  --text-hero: clamp(2.15rem, 4.5vw, 3.25rem);
+  --text-page: clamp(1.5rem, 2.8vw, 2rem);
+  --text-section: clamp(1rem, 1.8vw, 1.125rem);
 }
 
 @layer base {
@@ -57,20 +59,8 @@ html:has(.auth-pending) { scrollbar-gutter: auto; }
 
   body {
     margin: 0;
-    min-height: 100vh;
+    min-height: 100dvh;
     background-color: var(--color-canvas);
-    background-image:
-      radial-gradient(
-        58rem 36rem at 105% -8%,
-        rgb(23 132 96 / 0.18),
-        transparent 62%
-      ),
-      radial-gradient(
-        44rem 32rem at -12% 105%,
-        rgb(14 96 92 / 0.1),
-        transparent 66%
-      );
-    background-attachment: fixed;
   }
 
   button,
@@ -106,7 +96,20 @@ html:has(.auth-pending) { scrollbar-gutter: auto; }
   h1,
   h2,
   h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
     text-wrap: balance;
+  }
+
+  .ui-card {
+    background-color: var(--color-surface);
+    border-color: color-mix(in srgb, var(--color-line) 85%, transparent);
+    box-shadow: 0 1px 0 0 rgb(255 255 255 / 0.025) inset, 0 8px 24px -16px rgb(0 0 0 / 0.55);
+  }
+
+  .tabular-nums,
+  [data-metric] {
+    font-variant-numeric: tabular-nums;
   }
 
   p {

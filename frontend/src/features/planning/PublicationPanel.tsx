@@ -12,6 +12,8 @@ import { Callout } from '@/shared/ui/Callout';
 import { PlanningPages } from './PlanningChoices';
 import { Link } from 'react-router-dom';
 import { buttonClassName } from '@/shared/ui/Button';
+import { invalidateApiQueries } from '@/shared/lib/apiQueryCache';
+import { useSession } from '@/shared/session/SessionContext';
 
 const states={prepared:'Ожидает утверждения',approved:'Утверждено',rejected:'Отклонено',published:'Опубликовано'};
 const empty=(row_number:number):ExecutionProfile=>({row_number,instructions:'',safety_notes:'',methodology_ref:'',engineer_note:'',checklist:[]});
@@ -21,8 +23,10 @@ const photoNote=({photo_policy:policy,photo_required}:ExecutionCheck)=>policy
   : photo_required?' · Фото до и после':'';
 
 export default function PublicationPanel({record,mayEdit,mayApprove,timezone}:{record:DraftRecord;mayEdit:boolean;mayApprove:boolean;timezone:string}) {
+  const {profile}=useSession();
   const [editing,setEditing]=useState(false),[profiles,setProfiles]=useState<Record<number,ExecutionProfile>>({}),[reason,setReason]=useState(''),[scope,setScope]=useState('');
   const [proposal,setProposal]=useState<PublicationProposal|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[refresh,setRefresh]=useState(0),[offset,setOffset]=useState(0);
+  const [uncertain,setUncertain]=useState(false);
   const retry=useRef<{body:string;key:string}|null>(null);
   const [regulations,setRegulations]=useState<Record<string,RegulationSupplement>>({});
   const portfolio=record.source_kind==='portfolio';
@@ -30,10 +34,15 @@ export default function PublicationPanel({record,mayEdit,mayApprove,timezone}:{r
   const run=async(fn:()=>Promise<PublicationProposal>)=>{if(busy)return;setBusy(true);setError('');try{setProposal(await fn());setRefresh(n=>n+1);}catch(e){setError(failure(e));}finally{setBusy(false);}};
   return <section className="min-w-0 space-y-4 rounded-xl border border-line p-4" aria-label="Утверждение и публикация плана">
     <h4 className="font-semibold">Утверждение и публикация</h4>
-    <p className="text-sm">{portfolio?'Инструкции и чек-листы действующих регламентов берутся из сохранённой версии. Проверьте их и дополните меры безопасности. Для строк Excel подготовьте процедуру отдельно.':'Подготовьте инструкции и чек-листы.'} Главный инженер проверит состав, часы, даты, бригады и утвердит предложение. Публикация создаст задания и уведомит исполнителей.</p>
+    <p className="text-sm">{portfolio?'Инструкции и чек-листы действующих регламентов берутся из сохранённой версии. Проверьте их и дополните меры безопасности. Для строк Excel подготовьте процедуру отдельно.':'Подготовьте инструкции и чек-листы.'} Уполномоченный согласующий проверяет состав, часы, даты и бригады. Утверждение предложения и публикация — отдельные действия. Только публикация создаёт задания и уведомляет исполнителей.</p>
+    {!mayApprove&&<Callout><p>У вашей учётной записи нет права утверждать и выпускать этот план.</p>
+      {profile?.permissionProfile==='mvp'?<p>В текущем профиле полномочия согласующего не настроены. Требуется отдельное согласование прав; название роли не разрешает выпуск.</p>:
+        <p>Утверждение выполняет уполномоченный согласующий с доступом к этому объекту.</p>}
+      <p>{mayEdit?'Можно продолжать подготовку черновика и сохранить предложение без выпуска.':'Доступен просмотр сохранённых предложений.'}</p>
+    </Callout>}
     <Callout>Утверждается выбранный состав и горизонт. Остальные строки каталога не считаются готовыми. Действующие задания сохраняются; повторная выдача уже опубликованных обязательств блокируется.</Callout>
-    {mayEdit&&<Button variant="secondary" aria-expanded={editing} onClick={()=>setEditing(v=>!v)}>Подготовить предложение к публикации</Button>}
-    {editing&&mayEdit&&<fieldset disabled={busy} className="min-w-0 space-y-4"><legend className="sr-only">Подготовка инструкций и состава</legend>
+    {mayEdit&&<Button variant="secondary" disabled={busy||uncertain} aria-expanded={editing} onClick={()=>setEditing(v=>!v)}>Подготовить предложение к публикации</Button>}
+    {editing&&mayEdit&&<fieldset disabled={busy||uncertain} className="min-w-0 space-y-4"><legend className="sr-only">Подготовка инструкций и состава</legend>
       <Profiles id={record.draft_id} revision={record.revision} values={profiles} onChange={profile=>setProfiles(p=>({...p,[profile.row_number]:profile}))}/>
       {portfolio&&<Regulations id={record.draft_id} revision={record.revision} values={regulations} onChange={value=>setRegulations(p=>({...p,[value.binding_id]:value}))}/>}
       <label className="block"><FieldCaption>Состав и границы публикации</FieldCaption><Textarea aria-label="Состав и границы публикации" value={scope} maxLength={2000} onChange={e=>setScope(e.target.value)}/></label>
@@ -46,8 +55,8 @@ export default function PublicationPanel({record,mayEdit,mayApprove,timezone}:{r
     </fieldset>}
     {error&&<p role="alert">{error} Введённые данные сохранены в форме.</p>}
     {history.status==='loading'&&<LoadingState/>}{history.status==='error'&&<ErrorState description={history.error}/>}
-    {history.status==='success'&&<><ul className="space-y-2" aria-label="История предложений">{history.data.items.map(item=><li key={item.proposal_id}><Button variant="ghost" disabled={busy} onClick={()=>void run(()=>api.get(item.proposal_id))}>{formatDateTime(item.created_at,timezone)} · версия {item.base_revision} · {states[item.state]}</Button></li>)}</ul><PlanningPages offset={offset} total={history.data.total} onPage={setOffset}/></>}
-    {proposal&&<Proposal key={proposal.proposal_id} value={proposal} mayApprove={mayApprove} timezone={timezone} busy={busy} run={run}/>}
+    {history.status==='success'&&<><ul className="space-y-2" aria-label="История предложений">{history.data.items.map(item=><li key={item.proposal_id}><Button variant="ghost" disabled={busy||uncertain} onClick={()=>void run(()=>api.get(item.proposal_id))}>{formatDateTime(item.created_at,timezone)} · версия {item.base_revision} · {states[item.state]}</Button></li>)}</ul><PlanningPages offset={offset} total={history.data.total} onPage={setOffset}/></>}
+    {proposal&&<Proposal key={proposal.proposal_id} value={proposal} mayApprove={mayApprove} timezone={timezone} busy={busy} run={run} uncertain={uncertain} setUncertain={setUncertain}/>}
   </section>;
 }
 
@@ -82,9 +91,26 @@ function Profiles({id,revision,values,onChange}:{id:string;revision:number;value
   </div>;
 }
 
-function Proposal({value:p,mayApprove,timezone,busy,run}:{value:PublicationProposal;mayApprove:boolean;timezone:string;busy:boolean;run:(fn:()=>Promise<PublicationProposal>)=>Promise<void>}) {
+function Proposal({value:p,mayApprove,timezone,busy,run,uncertain,setUncertain}:{value:PublicationProposal;mayApprove:boolean;timezone:string;busy:boolean;run:(fn:()=>Promise<PublicationProposal>)=>Promise<void>;uncertain:boolean;setUncertain:(value:boolean)=>void}) {
   const [reason,setReason]=useState(''),[consent,setConsent]=useState(false),[publishConsent,setPublishConsent]=useState(false);
   const publishKey=useRef(crypto.randomUUID());
+  const publish=()=>run(async()=>{
+    try {
+      return await api.publish(p.proposal_id,p.proposal_digest,p.approval_token!,publishKey.current);
+    } catch(error) {
+      setUncertain(true);setPublishConsent(false);
+      invalidateApiQueries();
+      throw error;
+    }
+  });
+  const readback=()=>run(async()=>{
+    const saved=await api.get(p.proposal_id);
+    if(saved.proposal_id!==p.proposal_id||saved.draft_id!==p.draft_id||saved.base_revision!==p.base_revision||
+        saved.proposal_digest!==p.proposal_digest||(saved.state==='published'&&!saved.publication_id))
+      throw new Error('Результат не совпадает с точным предложением. Выпуск не подтверждён.');
+    invalidateApiQueries();setUncertain(false);setPublishConsent(false);
+    return saved;
+  });
   return <section className="min-w-0 space-y-4 border-t border-line pt-4" aria-label="Предложение публикации">
     <p role="status" aria-label="Состояние предложения">{states[p.state]} · версия {p.base_revision}</p>
     <p className="text-sm">Добавить заданий: {p.summary.added_tasks}; изменить: {p.summary.changed_tasks}; отменить: {p.summary.cancelled_tasks}. Всего {p.summary.total_person_hours} чел.-ч, {p.summary.occurrences} работ, {p.summary.segments} сегментов.</p>
@@ -97,10 +123,11 @@ function Proposal({value:p,mayApprove,timezone,busy,run}:{value:PublicationPropo
     {mayApprove&&['prepared','approved'].includes(p.state)&&<fieldset disabled={busy} className="min-w-0 space-y-3"><legend className="sr-only">Решение главного инженера</legend>
       <label className="block"><FieldCaption>Основание решения главного инженера</FieldCaption><Textarea aria-label="Основание решения главного инженера" value={reason} maxLength={2000} onChange={e=>setReason(e.target.value)}/></label>
       {p.state==='prepared'&&<><label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/><span>Проверены выбранный состав, ограничения, инструкции, чек-листы и назначения</span></label><Button disabled={!p.can_approve||!consent||!reason.trim()} onClick={()=>void run(()=>api.approve(p.proposal_id,p.proposal_digest,reason))}>Утвердить предложение</Button></>}
-      <Button variant="secondary" disabled={!reason.trim()} onClick={()=>void run(()=>api.reject(p.proposal_id,p.proposal_digest,reason))}>Отклонить предложение</Button>
-      {p.state==='approved'&&p.approval_token&&<><label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={publishConsent} onChange={e=>setPublishConsent(e.target.checked)}/><span>Создать утверждённые задания и назначения в рабочем календаре и уведомить исполнителей</span></label><Button disabled={!publishConsent} onClick={()=>void run(()=>api.publish(p.proposal_id,p.proposal_digest,p.approval_token!,publishKey.current))}>Опубликовать утверждённый план</Button></>}
+      <Button variant="secondary" disabled={uncertain||!reason.trim()} onClick={()=>void run(()=>api.reject(p.proposal_id,p.proposal_digest,reason))}>Отклонить предложение</Button>
+      {p.state==='approved'&&p.approval_token&&<><label className="flex items-start gap-2 text-sm"><input type="checkbox" disabled={uncertain} checked={publishConsent} onChange={e=>setPublishConsent(e.target.checked)}/><span>Создать утверждённые задания и назначения в рабочем календаре и уведомить исполнителей</span></label><Button disabled={uncertain||!publishConsent} onClick={()=>void publish()}>Опубликовать утверждённый план</Button></>}
+      {uncertain&&<><Callout>Ответ о выпуске не получен. Перед новой попыткой проверьте состояние того же предложения.</Callout><Button variant="secondary" onClick={()=>void readback()}>Проверить, состоялся ли выпуск</Button></>}
     </fieldset>}
-    {!mayApprove&&p.state!=='published'&&<p className="text-sm">Решение и публикация доступны главному инженеру.</p>}
+    {!mayApprove&&p.state!=='published'&&<p className="text-sm">Предложение не выпущено. Для решения и публикации требуется отдельное полномочие согласующего.</p>}
     {p.state==='published'&&<div className="journey-next"><div><h3>План выпущен — задания переданы исполнителям</h3><p>Работы появились в календаре и заданиях.</p></div>{mayApprove&&<div className="flex flex-wrap gap-2"><Link className={buttonClassName('primary')} to={`/calendar${p.summary.months[0]?`?date=${p.summary.months[0]}-01`:''}`}>Открыть календарь</Link><Link className={buttonClassName('secondary')} to="/tasks">К заданиям</Link></div>}</div>}
   </section>;
 }

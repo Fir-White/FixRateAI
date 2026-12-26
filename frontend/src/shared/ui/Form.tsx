@@ -308,7 +308,8 @@ export function Select({
 
   const portalRoot =
     typeof document !== "undefined"
-      ? (selectRef.current?.closest(".fr-content-v2") ??
+      ? (selectRef.current?.closest("[data-control-portal]") ??
+        selectRef.current?.closest(".fr-content-v2") ??
         document.querySelector(".fr-content-v2") ??
         document.querySelector(".workspace-root") ??
         document.body)

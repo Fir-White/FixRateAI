@@ -7,13 +7,13 @@ export function unitLabel(unit: string | null | undefined): string {
 
 export const viewLabel = (value: string) => value === "front" ? "Спереди" : value || "Не указан";
 
-export function attemptStateSummary(state: TaskState): string {
+export function attemptStateSummary(state: TaskState, review = false): string {
   switch (state) {
     case "submitted": return "Отчёт отправлен. Ожидается решение инженера.";
     case "accepted": return "Работа принята. Результат сохранён в истории.";
     case "rework_required": return "Работа возвращена на доработку. Прошлая попытка сохранена.";
-    case "in_progress": return "Работа выполняется. Заполните результат текущей попытки.";
-    case "assigned": return "Задание назначено. Начните работу, чтобы заполнить отчёт.";
+    case "in_progress": return review ? "Исполнитель выполняет работу. Отчёт ещё не отправлен." : "Работа выполняется. Заполните результат текущей попытки.";
+    case "assigned": return review ? "Задание назначено. Исполнитель ещё не начал работу." : "Задание назначено. Начните работу, чтобы заполнить отчёт.";
     case "cancelled": return "Задание отменено. Сохранённые материалы доступны для просмотра.";
     case "draft": return "Черновик задания.";
     default: return "Состояние задания неизвестно.";

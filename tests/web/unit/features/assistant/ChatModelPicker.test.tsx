@@ -73,6 +73,14 @@ it('keeps the other provider usable when the cloud catalog is unavailable',async
   expect(screen.getByRole('button',{name:/local-test:latest/})).toBeEnabled();
 });
 
+it('shows the configured site model without opening personal provider selection',()=>{
+  render(<ChatModelPicker preference={{...preference,selection:{provider:'gigachat',model:'GigaChat-2-Max'}}}
+    disabled={false} onChange={()=>{}} onBusy={()=>{}}/>);
+  expect(screen.getByText('GigaChat-2-Max')).toBeVisible();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(api.models).not.toHaveBeenCalled();
+});
+
 it('blocks choosing during a running response',()=>{
   render(<ChatModelPicker preference={preference} disabled onChange={()=>{}} onBusy={()=>{}}/>);
   expect(screen.getByRole('button',{name:'Выбрать модель: qwen-test'})).toBeDisabled();expect(api.models).not.toHaveBeenCalled();

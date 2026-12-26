@@ -21,6 +21,6 @@ export function warmWorkspacePath(cache: ApiQueryCache | null, path: string, tim
     : path === "/comparisons" ? readQueries.comparisons
     : path === "/settings/equipment" ? readQueries.serviceIndex
     : path === "/settings/workforce" ? readQueries.workforce
-    : path === "/reports" ? readQueries.overview : null;
+    : path === "/reports" || path === "/statistics" ? readQueries.overview : null;
   if (query) void cache.load<unknown>(query.key, () => query.load(cache)).catch(() => {});
 }

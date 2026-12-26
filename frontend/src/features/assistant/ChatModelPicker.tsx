@@ -9,7 +9,17 @@ import {Icon} from '@/shared/ui/Icon';
 type Props={friendlyLabel?:boolean;preference?:ChatModelPreference;disabled:boolean;onChange:(value:ChatModelPreference)=>void;onBusy:(value:boolean)=>void};
 type Results={status:'loading'}|{status:'ready';data:ChatModelCatalog}|{status:'error';error:string};
 
-export function ChatModelPicker({friendlyLabel=false,preference,disabled,onChange,onBusy}:Props){
+export function ChatModelPicker(props:Props){
+  const selected=props.preference?.selection;
+  if(selected?.provider==='gigachat')return <div className="assistant-model-picker">
+    <span className="assistant-model-trigger cursor-default" title="Модель объекта">
+      <span className="assistant-model-name">{selected.model}{!props.preference?.available?' · недоступна':''}</span>
+    </span>
+  </div>;
+  return <PersonalModelPicker {...props}/>;
+}
+
+function PersonalModelPicker({friendlyLabel=false,preference,disabled,onChange,onBusy}:Props){
   const [open,setOpen]=useState(false),[q,setQ]=useState(''),[offset,setOffset]=useState(0),[refresh,setRefresh]=useState(0),[saving,setSaving]=useState(false),[error,setError]=useState('');
   const [position,setPosition]=useState<CSSProperties>({left:12,top:0,width:380,maxHeight:480});
   const id=useId(),trigger=useRef<HTMLButtonElement>(null);

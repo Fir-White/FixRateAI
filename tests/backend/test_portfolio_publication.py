@@ -1,7 +1,7 @@
 """The common gateway must reuse real rules, preserve consent and never reissue work."""
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime,timedelta,timezone
+from datetime import date,datetime,timedelta,timezone
 from decimal import Decimal
 from uuid import uuid4
 import json
@@ -11,7 +11,7 @@ from tests.backend.test_portfolio_plans import request_for,save_portfolio,extra_
 from tests.backend.test_requirements import setup_rule,YEAR,history_task,PATH as REQUIREMENTS
 from tests.backend.test_publication import profile,approve,publishing,PATH
 from tests.backend.test_draft_plans import prepare,worker,pure_case,BASE
-from tests.backend.test_management import managed
+from tests.backend.test_management import config,managed
 from tests.backend.test_runtime_integration import runtime,login,PREFIX
 
 
@@ -71,6 +71,143 @@ def test_approved_common_publication_reuses_real_rules_and_freezes_exact_procedu
         assert after[table]-before[table]==(1 if mixed else 0)
     ledger=admin.post(REQUIREMENTS,json=YEAR).json()
     assert ledger['items'][0]['state']=='existing' and Decimal(ledger['summary']['new_person_hours'])==0
+
+
+@pytest.mark.parametrize('existing_slot',[False,True])
+def test_two_confirmed_daily_slots_publish_once_and_keep_closed_history(managed,existing_slot):
+    engine,_,_,_,ids=managed
+    _,_,prior=setup_rule(managed,valid_from='2026-01-01')
+    closed=history_task(managed,prior['binding_id'])
+    with engine.connect() as conn:
+        closed_before=conn.scalar(text('SELECT to_jsonb(o) FROM work_orders o WHERE site_id=:site AND work_order_id=:task'),dict(ids,task=closed))
+    admin,_,configured=extra_rule(managed,code='TEST-CONFIRMED-SLOTS',pattern=dict(
+        frequency='day',anchor_date='2027-01-10',interval=1,weekend_policy='none'),
+        executions_per_day=2,crew_size=1,duration_minutes=60,norm_value='1.0')
+    technician=worker(managed,'TEST: two sequential slots')
+    requirement=dict(starts_on='2027-01-10',ends_on='2027-01-10',binding_ids=[configured['binding_id']])
+    by_slot={item['execution_slot']:item['requirement_id'] for item in admin.post(REQUIREMENTS,json=requirement).json()['items']}
+    assert set(by_slot)=={1,2}
+    if existing_slot:
+        seed=dict(ids,binding=configured['binding_id'],plan=uuid4(),entry=uuid4(),task=uuid4(),root=by_slot[1])
+        with engine.begin() as conn:
+            conn.execute(text("""INSERT INTO schedule_plans(schedule_plan_id,site_id,period_year,period_month,created_by,status,approved_by,approved_at)
+                VALUES (:plan,:site,2027,1,:user,'approved',:chief,now())"""),seed)
+            conn.execute(text("""INSERT INTO schedule_entries(schedule_entry_id,site_id,system_id,schedule_plan_id,
+                maintenance_rule_id,binding_id,planned_date,source_date,regulatory_deadline_on,regulatory_deadline_at,source_occurrence_id,sequence_no)
+                SELECT :entry,:site,system_id,:plan,maintenance_rule_id,:binding,'2027-01-10','2027-01-10','2027-01-10','2027-01-10T19:00Z',:root,1
+                FROM rule_equipment WHERE site_id=:site AND binding_id=:binding"""),seed)
+            conn.execute(text("""INSERT INTO work_orders(work_order_id,site_id,system_id,maintenance_rule_id,schedule_entry_id,
+                status,required_people_snapshot,norm_hours_snapshot)
+                SELECT :task,:site,system_id,maintenance_rule_id,:entry,'draft',1,1
+                FROM rule_equipment WHERE site_id=:site AND binding_id=:binding"""),seed)
+    record,_,preview=save_portfolio(admin,request_for(requirement,pure_case()[3].model_dump(mode='json')))
+    pending={item['execution_slot']:item['occurrence_id'] for item in preview['items']}
+    assert pending==({2:by_slot[2]} if existing_slot else by_slot)
+    path=BASE+'/'+record['draft_id']
+    for slot,root in sorted(pending.items()):
+        segment=admin.get(f'{path}/occurrences/{root}/segments').json()['items'][0]
+        result=admin.post(path+'/placements',json=dict(expected_revision=record['revision'],segment_id=segment['segment_id'],
+            start_local=f'2027-01-10T{8+slot:02}:00',end_local=f'2027-01-10T{9+slot:02}:00',
+            worker_ids=[technician],reason='TEST: placed separately'))
+        assert result.status_code==200,result.text
+        record=result.json()
+    before=active_counts(engine)
+    proposed=admin.post(path+'/publication-proposals',json=dict(kind='portfolio',expected_revision=record['revision'],
+        idempotency_key=str(uuid4()),reason='TEST: reviewed',scope_note='TEST: exactly two daily slots',
+        regulations=[dict(binding_id=configured['binding_id'],safety_notes='TEST: approved procedure')]))
+    assert proposed.status_code==201 and proposed.json()['can_approve'],proposed.text
+    approved=approve(admin,proposed.json())
+    assert active_counts(engine)==before
+    publish_url=PATH+approved['proposal_id']+'/publish'
+    command=publishing(approved)
+    first=admin.chief.post(publish_url,json=command)
+    assert first.status_code==200,first.text
+    assert admin.chief.post(publish_url,json=command).json()==first.json()
+    with engine.connect() as conn:
+        rows=conn.execute(text("""SELECT s.execution_slot,s.sequence_no,s.source_occurrence_id,s.regulatory_deadline_on,o.work_order_id
+            FROM schedule_entries s JOIN work_orders o USING(site_id,schedule_entry_id)
+            WHERE s.site_id=:site AND s.binding_id=:binding ORDER BY s.execution_slot"""),
+            dict(ids,binding=configured['binding_id'])).mappings().all()
+        assert {row['execution_slot']:str(row['source_occurrence_id']) for row in rows}==by_slot
+        assert {str(row['regulatory_deadline_on']) for row in rows}=={'2027-01-10'}
+        assert len({row['work_order_id'] for row in rows})==2
+        assert {row['sequence_no'] for row in rows}=={1,2}
+        if existing_slot:
+            assert rows[0]['work_order_id']==seed['task']
+        assert conn.scalar(text('SELECT to_jsonb(o) FROM work_orders o WHERE site_id=:site AND work_order_id=:task'),dict(ids,task=closed))==closed_before
+    recorded=admin.post(REQUIREMENTS,json=requirement).json()
+    assert {item['state'] for item in recorded['items']}=={'existing'}
+    assert Decimal(recorded['summary']['new_person_hours'])==0
+
+
+def test_legacy_job_cannot_issue_entry_after_edition_replacement(managed):
+    engine,_,admin,_,ids=managed
+    pattern=dict(frequency='day',anchor_date='2027-01-10',interval=1,weekend_policy='none')
+    _,equipment,prior=setup_rule(managed,pattern=pattern)
+    seed=dict(ids,binding=prior['binding_id'],plan=uuid4(),entry=uuid4())
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO schedule_plans(schedule_plan_id,site_id,period_year,period_month,created_by)
+            VALUES (:plan,:site,2027,1,:user)"""),seed)
+        conn.execute(text("""INSERT INTO schedule_entries(schedule_entry_id,site_id,system_id,schedule_plan_id,
+            maintenance_rule_id,binding_id,planned_date,source_date,regulatory_deadline_on,regulatory_deadline_at)
+            SELECT :entry,:site,system_id,:plan,maintenance_rule_id,:binding,'2027-01-11','2027-01-11','2027-01-11','2027-01-11T19:00Z'
+            FROM rule_equipment WHERE site_id=:site AND binding_id=:binding"""),seed)
+    replaced=admin.chief.put(PREFIX+f"/equipment/{equipment['equipment_id']}/service-configurations/{prior['binding_id']}",
+        json=config(date(2027,1,11),code=prior['code'],pattern=pattern,expected_revision=prior['revision'],executions_per_day=2))
+    assert replaced.status_code==200,replaced.text
+    reply=admin.post(PREFIX+'/jobs',json=dict(schedule_entry_id=str(seed['entry']),equipment_id=equipment['equipment_id']))
+    assert reply.status_code==409,reply.text
+    with engine.connect() as conn:
+        assert conn.scalar(text('SELECT count(*) FROM work_orders WHERE site_id=:site'),ids)==0
+
+
+@pytest.mark.parametrize('first_slots,other_slots',[(2,1),(1,2)])
+def test_parallel_bindings_cannot_split_execution_policy_for_same_asset_and_dates(managed,first_slots,other_slots):
+    day=date(2027,1,10)
+    pattern=dict(frequency='day',anchor_date=day.isoformat(),interval=1,weekend_policy='none')
+    admin,asset,prior=setup_rule(managed,pattern=pattern,executions_per_day=first_slots)
+    path=PREFIX+f"/equipment/{asset['equipment_id']}/service-configurations"
+    response=admin.chief.post(path,json=config(day,code=prior['code'],operation_id=prior['operation_id'],
+        pattern=pattern,executions_per_day=other_slots))
+    assert response.status_code==409,response.text
+    active=admin.chief.get(path).json()
+    assert [row['binding_id'] for row in active]==[prior['binding_id']]
+
+
+def test_legacy_job_cannot_start_at_exclusive_deadline(managed):
+    engine,_,admin,_,ids=managed
+    _,asset,prior=setup_rule(managed,valid_from='2027-01-01',valid_until='2027-01-10')
+    seed=dict(ids,binding=prior['binding_id'],plan=uuid4(),entry=uuid4())
+    with engine.begin() as conn:
+        conn.execute(text("""INSERT INTO schedule_plans(schedule_plan_id,site_id,period_year,period_month,created_by)
+            VALUES (:plan,:site,2027,1,:user)"""),seed)
+        conn.execute(text("""INSERT INTO schedule_entries(schedule_entry_id,site_id,system_id,schedule_plan_id,
+            maintenance_rule_id,binding_id,planned_date,source_date,regulatory_deadline_on,regulatory_deadline_at)
+            SELECT :entry,:site,system_id,:plan,maintenance_rule_id,:binding,'2027-01-10','2027-01-10','2027-01-10','2027-01-11T00:00:00+05:00'
+            FROM rule_equipment WHERE site_id=:site AND binding_id=:binding"""),seed)
+    command=dict(schedule_entry_id=str(seed['entry']),equipment_id=asset['equipment_id'])
+    invalid=admin.post(PREFIX+'/jobs',json=dict(command,planned_start_at='2027-01-11T00:00:00+05:00'))
+    assert invalid.status_code==409,invalid.text
+    early=admin.post(PREFIX+'/jobs',json=dict(command,planned_start_at='2027-01-05T12:00:00+05:00'))
+    assert early.status_code==409,early.text
+    valid=admin.post(PREFIX+'/jobs',json=dict(command,planned_start_at='2027-01-10T23:59:00+05:00'))
+    assert valid.status_code==201,valid.text
+
+
+def test_historical_edit_cannot_reopen_replaced_daily_slots(managed):
+    engine,_,admin,_,ids=managed
+    pattern=dict(frequency='day',anchor_date='2027-01-10',interval=1,weekend_policy='none')
+    _,asset,first=setup_rule(managed,pattern=pattern,executions_per_day=2)
+    path=PREFIX+f"/equipment/{asset['equipment_id']}/service-configurations/{first['binding_id']}"
+    replaced=admin.chief.put(path,json=config(date(2027,1,11),code=first['code'],pattern=pattern,
+        valid_until='2027-01-20',executions_per_day=1,expected_revision=first['revision']))
+    assert replaced.status_code==200,replaced.text
+    altered=admin.chief.put(path,json=config(date(2027,1,21),code=first['code'],pattern=pattern,
+        executions_per_day=1,expected_revision=first['revision']+1))
+    assert altered.status_code==409,altered.text
+    with engine.connect() as conn:
+        assert conn.scalar(text('SELECT valid_to FROM rule_equipment WHERE site_id=:site AND binding_id=:binding'),
+                           dict(ids,binding=first['binding_id']))==date(2027,1,10)
 
 
 def test_common_concurrent_publication_and_legacy_generation_do_not_duplicate_work(managed):

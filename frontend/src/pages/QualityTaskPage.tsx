@@ -138,7 +138,7 @@ export function QualityTaskPage() {
         </Card>
       ) : null}
 
-      <p className="text-sm text-muted">{attemptStateSummary(task.state)}</p>
+      <p className="text-sm text-muted">{attemptStateSummary(task.state, true)}</p>
       {decision&&task.state==='accepted'&&<div className="journey-next"><div><h2>Проверка завершена</h2><p>Работа принята. Решение и доказательства сохранены.</p></div><Link to="/quality" className={buttonClassName('primary')}>Вернуться к приёмке</Link></div>}
       {canReview && <a className="fr-decision-shortcut" href="#review-decision">Перейти к решению</a>}
       {notice && !canReview && <div role="alert"><Callout tone="danger" className="text-xs">{notice}</Callout></div>}

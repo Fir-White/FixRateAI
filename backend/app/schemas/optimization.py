@@ -1,10 +1,11 @@
 """Bounded asynchronous scenario calculation, comparison and explicit adoption."""
-from datetime import datetime
+from datetime import date,datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 from pydantic import Field
 from app.schemas.draft_plans import Model,PlanValidation,WorkSegment,DraftRecord,PlanIssue
+from app.schemas.portfolio import WorkbookEvidenceFact
 
 class OptimizationWeights(Model):
     daily_peak: int = Field(default=10,ge=0,le=100)
@@ -88,11 +89,28 @@ class OptimizationRunList(Model):
     items: list[OptimizationRun]
     total: int
 
+class PublishedPlacement(Model):
+    task_id: UUID
+    revision: int
+    status: str
+    start_at: datetime | None
+    end_at: datetime | None
+
+
+class PlacementComparison(Model):
+    source_date: date
+    earliest_date: date
+    due_date: date
+    workbook_evidence: list[WorkbookEvidenceFact] = Field(default_factory=list,exclude_if=lambda value:not value)
+    published: list[PublishedPlacement]
+
+
 class OptimizationPlacements(Model):
     items: list[WorkSegment]
     worker_labels: dict[str,str]
     occurrence_labels: dict[str,str]
     total: int
+    comparison: dict[str,PlacementComparison] = Field(default_factory=dict,exclude_if=lambda value:not value)
 
 class ApplyOptimization(Model):
     expected_revision: int = Field(ge=1)

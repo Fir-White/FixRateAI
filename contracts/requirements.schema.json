@@ -21,6 +21,45 @@
       "title": "AllowedInterval",
       "type": "object"
     },
+    "DocumentScope": {
+      "additionalProperties": false,
+      "properties": {
+        "analysis_id": {
+          "format": "uuid",
+          "title": "Analysis Id",
+          "type": "string"
+        },
+        "book_id": {
+          "format": "uuid",
+          "title": "Book Id",
+          "type": "string"
+        },
+        "version": {
+          "exclusiveMinimum": 0,
+          "title": "Version",
+          "type": "integer"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        },
+        "scope_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Scope Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "analysis_id",
+        "book_id",
+        "version",
+        "source_sha256",
+        "scope_sha256"
+      ],
+      "title": "DocumentScope",
+      "type": "object"
+    },
     "DraftPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -145,6 +184,17 @@
           "maxItems": 28,
           "title": "Service Windows",
           "type": "array"
+        },
+        "shift_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShiftBudgetPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "DraftPolicy",
@@ -184,6 +234,16 @@
             "confirmed_rule"
           ],
           "title": "Expansion",
+          "type": "string"
+        },
+        "composition_axis": {
+          "default": "window",
+          "description": "Отбор по пересечению окна (прежний) или по исходной дате подтверждённого правила. Не меняет допустимые интервалы.",
+          "enum": [
+            "window",
+            "source"
+          ],
+          "title": "Composition Axis",
           "type": "string"
         },
         "policy": {
@@ -329,6 +389,20 @@
           ],
           "title": "Source Slot",
           "type": "string"
+        },
+        "execution_slot": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution Slot"
         },
         "earliest_date": {
           "format": "date",
@@ -544,6 +618,14 @@
           "title": "Months",
           "type": "array"
         },
+        "source_months": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Source Months",
+          "type": "array"
+        },
         "items": {
           "items": {
             "$ref": "#/$defs/Requirement"
@@ -581,6 +663,7 @@
         "source_sha256",
         "summary",
         "months",
+        "source_months",
         "items",
         "total",
         "issues",
@@ -592,6 +675,17 @@
     "RequirementsRequest": {
       "additionalProperties": false,
       "properties": {
+        "document_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DocumentScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "starts_on": {
           "format": "date",
           "title": "Starts On",
@@ -658,6 +752,32 @@
           ],
           "title": "State",
           "type": "string"
+        },
+        "source_month": {
+          "anyOf": [
+            {
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Month"
+        },
+        "expected_source_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Source Sha256"
         }
       },
       "required": [
@@ -792,6 +912,39 @@
         "end_minute"
       ],
       "title": "ServiceWindow",
+      "type": "object"
+    },
+    "ShiftBudgetPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "const": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "accounted_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Accounted Minutes",
+          "type": "integer"
+        },
+        "planned_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Planned Minutes",
+          "type": "integer"
+        },
+        "booking_charge_rule": {
+          "const": "all_known_intervals",
+          "title": "Booking Charge Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format_version",
+        "accounted_minutes",
+        "planned_minutes",
+        "booking_charge_rule"
+      ],
+      "title": "ShiftBudgetPolicy",
       "type": "object"
     }
   }

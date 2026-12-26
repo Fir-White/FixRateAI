@@ -1,8 +1,8 @@
 import {memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
-import {Link, useSearchParams} from 'react-router-dom';
+import {Link, useLocation, useSearchParams} from 'react-router-dom';
 import {useApiQueryCache} from '@/shared/lib/ApiQueryProvider';
-import {assistantTransfer, clearAssistantTransfer, DEFAULT_STARTERS, EXECUTOR_STARTERS, taskStarters} from '@/features/assistant/assistantEntry';
+import {assistantTransfer, clearAssistantTransfer, WORKDAY_STARTERS, taskStarters} from '@/features/assistant/assistantEntry';
 import {useConversationStart} from '@/features/assistant/useConversationStart';
 import {useSession} from '@/shared/session/SessionContext';
 import {assistantApi as api,type ChatCapabilities,type ChatView,type ChatTurn,type ChatAttachment,type ChatModelPreference,type Conversation} from '@/shared/api/assistant';
@@ -26,7 +26,11 @@ import {WorkflowStatus} from '@/features/assistant/WorkflowStatus';
 import {HistoryChatMenu} from '@/features/assistant/HistoryChatMenu';
 import '@/features/assistant/assistant.css';
 
-const safeResource=(url:string)=>/^\/api\/v1\/(maintenance\/|assistant\/attachments\/)/.test(url);
+const safeResource=(url:string)=>{
+  if(/^\/api\/v1\/(maintenance\/|assistant\/attachments\/)/.test(url))return true;
+  const workbook=/^\/planning\?book=[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}&version=([1-9]\d{0,9})(?:&compare=([1-9]\d{0,9}))?$/i.exec(url);
+  return !!workbook&&Number(workbook[1])<=2_147_483_647&&(!workbook[2]||Number(workbook[2])<=2_147_483_647);
+};
 const safePhoto=(url:string)=>/^\/api\/v1\/(?:maintenance\/photos\/[0-9a-f-]+(?:\/content)?|assistant\/attachments\/[0-9a-f-]+)$/i.test(url);
 const Timestamp=memo(function Timestamp({at,timezone}:{at:string;timezone:string}){
   const date=new Date(at);if(Number.isNaN(date.getTime()))return null;
@@ -221,13 +225,14 @@ function Workspace(){
   const {profile}=useSession(),timezone=profile?.timezone??'Asia/Yekaterinburg';
   const executor = profile?.role === 'executor';
   const cache=useApiQueryCache();
-  const [params,setParams]=useSearchParams(),[refresh,setRefresh]=useState(0),[listOffset,setListOffset]=useState(0),[historyOpen,setHistoryOpen]=useState(false);
+  const openHistory=useLocation().state?.openHistory===true;
+  const [params,setParams]=useSearchParams(),[refresh,setRefresh]=useState(0),[listOffset,setListOffset]=useState(0),[historyOpen,setHistoryOpen]=useState(openHistory);
   const currentParams=useRef(params);
   useLayoutEffect(()=>{currentParams.current=params;},[params]);
   const identity=params.get('chat')??'';
   const subjectTaskId=identity?undefined:params.get('task')??undefined;
   const taskFocus=params.get("focus");
-  const starters=executor?(subjectTaskId?taskStarters(taskFocus):EXECUTOR_STARTERS):DEFAULT_STARTERS;
+  const starters=executor&&subjectTaskId?taskStarters(taskFocus):profile?WORKDAY_STARTERS[profile.role]:[];
   const showActions=params.get('view')==='actions';
   const chatParams=new URLSearchParams(identity ? {chat:identity} : subjectTaskId ? {task:subjectTaskId} : {});
   if (executor && subjectTaskId && taskFocus) chatParams.set("focus",taskFocus);
@@ -250,7 +255,7 @@ function Workspace(){
   const [renaming,setRenaming]=useState<{chat:Conversation;title:string}|null>(null),[editBusy,setEditBusy]=useState(false),[editError,setEditError]=useState('');
   const editLock=useRef(false);
   const [historyVisible,setHistoryVisible]=useWorkspaceState('assistant.history.visible',true,isBoolean);
-  const [welcomeHistory,setWelcomeHistory]=useState(false);
+  const [welcomeHistory,setWelcomeHistory]=useState(openHistory);
   const showDesktopHistory = identity ? historyVisible : welcomeHistory;
   const inlineHistory = !identity && (narrow || !showDesktopHistory);
   const toggleHistory = () => {

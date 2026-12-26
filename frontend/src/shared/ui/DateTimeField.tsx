@@ -94,6 +94,7 @@ export function DateTimeField({ label, value, onChange, disabled = false, mode =
   const generatedId = useId();
   const id = fieldId ?? generatedId;
   const calendar = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [hour, setHour] = useState("");
@@ -156,12 +157,14 @@ export function DateTimeField({ label, value, onChange, disabled = false, mode =
   const display = current ? mode === "time" ? `${current.hour}:${current.minute}${current.second && current.second !== "00" ? `:${current.second}` : ""}` : mode === "month" ? monthFormatter.format(current.date!).replace(/ г\.$/, "") : longDate(current.date!).replace(/ г\.$/, "") : mode === "time" ? "Выбрать время" : mode === "month" ? "Выбрать месяц" : "Выбрать дату";
   return <div className="fr-datetime-field">
     {!hideLabel && <label htmlFor={id}>{label}</label>}
-    <button {...triggerProps} id={id} type="button" data-value={value} className="fr-datetime-trigger" disabled={disabled} onClick={show} aria-haspopup="dialog" aria-expanded={open && !disabled}>
+    <button {...triggerProps} ref={trigger} id={id} type="button" data-value={value} className="fr-datetime-trigger" disabled={disabled} onClick={show} aria-haspopup="dialog" aria-expanded={open && !disabled}>
       <Icon name={mode === "time" ? "clock" : "calendar"} size={19} />
       <span className={current ? "" : "fr-datetime-placeholder"}>{display}</span>
       {mode === "datetime-local" && <span className="fr-datetime-time"><Icon name="clock" size={14} />{current ? `${current.hour}:${current.minute}` : "Время"}</span>}
     </button>
-    {open && !disabled && <Modal open instant className="fr-datetime-dialog" title={label} description={description ?? (mode === "datetime-local" ? "Выберите дату и укажите время в часовом поясе устройства." : mode === "time" ? "Укажите часы и минуты." : mode === "month" ? "Выберите месяц и год." : "Выберите дату в календаре.")} onClose={() => setOpen(false)} footer={<>
+    {open && !disabled && <Modal open instant className="fr-datetime-dialog" title={label}
+      portalTarget={trigger.current?.closest<HTMLElement>('[data-control-portal], [role="dialog"]')}
+      description={description ?? (mode === "datetime-local" ? "Выберите дату и укажите время в часовом поясе устройства." : mode === "time" ? "Укажите часы и минуты." : mode === "month" ? "Выберите месяц и год." : "Выберите дату в календаре.")} onClose={() => setOpen(false)} footer={<>
       {value && !required && <Button type="button" variant="ghost" onClick={() => { onChange(""); setOpen(false); }}>Очистить</Button>}
       <Button type="button" variant="secondary" onClick={() => setOpen(false)}>Отмена</Button>
       <Button type="button" disabled={!canApply} onClick={apply}>Применить</Button>

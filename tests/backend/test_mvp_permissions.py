@@ -39,34 +39,64 @@ def test_mvp_shares_work_and_agent_scope_but_not_administration(mvp, lab):
             assert any(row["task_id"] == TASK for row in response.json()["items"])
             profile = client.get("/api/v1/auth/session").json()["profile"]
             assert profile["role"] == role and profile["permissionProfile"] == "mvp"
-            assert client.get(API + "/users").status_code == 403
-            assert client.get(API + "/management/enrollment").status_code == 403
+            expected_administration = 200 if role == "chief_engineer" else 403
+            assert client.get(API + "/users").status_code == expected_administration
+            assert client.get(API + "/management/enrollment").status_code == expected_administration
             principal = Principal(uuid4(), uuid4(), role, "TEST", "test@example.test", "TEST", tz.key)
             scopes.append(ToolSession(app, principal, {}, uuid4(), {}, [], local_date=day))
         chief_native, engineer_native = (set(scope.definition) for scope in scopes)
         chief_api, engineer_api = (set(scope.registry) for scope in scopes)
         assert chief_native - engineer_native == {
+            "read_ai_model", "propose_ai_model",
             "propose_workbook_write", "find_workbook_issued_orders", "find_workbook_order_rows",
             "preview_workbook_order", "propose_workbook_order", "download_instruction_xlsx",
             "propose_workbook_instruction", "download_operation_xlsx", "propose_workbook_operation",
             "preview_task_instruction_change", "propose_task_instruction_change",
             "preview_started_instruction_change", "propose_started_instruction_change",
+            "preview_workbook_replacement", "find_workbook_row_links", "preview_workbook_row_links",
+            "propose_workbook_row_links", "inspect_workbook_norm", "propose_workbook_norm_decision",
+            "find_document_analyses", "read_document_analysis", "read_document_source_calendar",
+            "read_document_clarifications", "propose_document_clarification", "read_document_staffing",
+            "read_document_candidates", "read_document_candidate_matches", "propose_document_candidate_confirm",
+            "read_training_plan", "propose_training_plan_change", "download_training_plan",
+            "propose_document_analysis", "propose_document_delete",
+            "propose_staff_create", "propose_staff_edit", "propose_staff_account_edit",
+            "propose_staff_credentials_reset", "propose_staff_application",
+            "read_enrollment", "propose_enrollment_create",
         }
         assert chief_api - engineer_api == {
+            "ai_model_settings","ai_model_select",
+            "planning_workspace_composition","system_create",
+            "document_analysis_create","document_analysis_existing","document_analysis_list",
+            "document_analysis_read","document_source_calendar","document_analysis_candidates",
+            "document_candidate_matches","document_candidate_confirm","document_decision_read",
+            "document_clarifications","document_clarification_resolve","document_staffing",
+            "document_analysis_cancel","document_analysis_undo","document_analysis_retry",
+            "document_analysis_delete",
+            "training_plan_read","training_plan_change","training_plan_export",
             "workbook_upload", "workbook_from_catalog", "workbook_version_from_file", "workbook_catalog",
+            "workbook_from_registry", "workbook_cells_save", "workbook_type", "workbook_delete",
             "workbook_issued_orders", "workbook_order_rows", "workbook_order_preview", "workbook_order_apply",
             "instruction_xlsx_export", "workbook_instruction_preview", "workbook_instruction_apply",
             "operation_xlsx_export", "workbook_operation_preview", "workbook_operation_apply",
             "task_instruction_change_preview", "task_instruction_change_confirm",
             "started_instruction_preview", "started_instruction_propose",
+            "workbook_replacement_preview", "workbook_row_links", "workbook_row_links_preview",
+            "workbook_row_links_save", "workbook_norm_review", "workbook_norm_decide",
+            "portfolio_workbook_evidence",
+            "procurement_read", "procurement_history", "procurement_line_save",
+            "procurement_reminder_read", "procurement_reminder_save", "component_reminder_read", "component_reminder_save",
+            "users_list", "enrollment_read", "enrollment_create", "application_decide",
+            "staff_edit", "staff_create", "staff_account_edit", "staff_credentials_reset",
+            "equipment_type_create",
         }
         assert engineer_native <= chief_native and engineer_api <= chief_api
-        assert {"find_source_workbooks", "download_source_workbook"} <= engineer_native
+        assert {"find_source_workbooks", "download_source_workbook", "compare_workbook_versions"} <= engineer_native
         assert {
             "order_table_apply", "report_review", "task_assign",
-            "workbooks_list", "workbook_versions", "workbook_version", "workbook_download",
+            "workbooks_list", "workbook_versions", "workbook_version", "workbook_version_diff", "workbook_download",
         } <= engineer_api
-        assert not ({"late_authorize", "publication_approve", "staff_edit"} & set(scopes[0].registry))
+        assert not ({"late_authorize", "publication_approve"} & set(scopes[0].registry))
         xlsx = f"{API}/equipment/{uuid4()}/service-configurations/{uuid4()}/xlsx"
         assert chief.get(xlsx).status_code == 404
         assert engineer.get(xlsx).status_code == 403
@@ -106,8 +136,9 @@ def test_mvp_overdue_acceptance_requires_a_separate_grant_and_audits_actual_revi
         assert conn.scalar(text("SELECT count(*) FROM acceptance_reviews WHERE work_order_id=:task"), params) == 1
 
 
-def test_mvp_cannot_replace_published_regulation_with_a_draft(managed, monkeypatch):
-    engine, _, admin, _, ids = managed
+def test_mvp_non_approvers_cannot_replace_published_regulation_with_a_draft(managed, monkeypatch):
+    engine, _, admin, login_user, ids = managed
+    _, address = join(managed, 'engineer')
     eq = equipment(admin, ids)
     url = f"{API}/equipment/{eq['equipment_id']}/service-configurations"
     body = config(date.today())
@@ -115,12 +146,36 @@ def test_mvp_cannot_replace_published_regulation_with_a_draft(managed, monkeypat
     assert published.status_code == 201, published.text
     binding = published.json()['binding_id']
     monkeypatch.setenv('FIXRATE_PERMISSION_PROFILE', 'mvp')
-    for actor in (admin, admin.chief):
-        denied = actor.put(f'{url}/{binding}', json=body | dict(enabled=False, expected_revision=1))
-        assert denied.status_code == 403, denied.text
+    with closing(login_user(address)) as engineer:
+        for actor in (admin, engineer):
+            denied = actor.put(f'{url}/{binding}', json=body | dict(enabled=False, expected_revision=1))
+            assert denied.status_code == 403, denied.text
     with engine.connect() as conn:
         rows = conn.execute(text("SELECT publication_status FROM maintenance_rules WHERE site_id=:site"), ids).scalars().all()
     assert rows == ['published']
+
+
+def test_mvp_chief_explicitly_approves_a_service_draft_without_other_approval_rights(mvp, managed):
+    _, app, admin, login_user, _ = managed
+    _, address = join(managed, 'engineer')
+    eq = equipment(admin, managed[-1])
+    url = f"{API}/equipment/{eq['equipment_id']}/service-configurations"
+    body = config(date.today())
+    draft = admin.chief.post(url, json=body | dict(enabled=False))
+    assert draft.status_code == 201, draft.text
+    assert draft.json()['enabled'] is False
+    with closing(login_user(address)) as engineer:
+        for actor in (admin, engineer):
+            rejected = actor.put(f"{url}/{draft.json()['binding_id']}", json=body | dict(expected_revision=1))
+            assert rejected.status_code == 403, rejected.text
+    approved = admin.chief.put(f"{url}/{draft.json()['binding_id']}", json=body | dict(expected_revision=1))
+    assert approved.status_code == 200, approved.text
+    assert approved.json()['enabled'] is True
+    permissions = admin.chief.get('/api/v1/auth/session').json()['profile']['permissions']
+    assert 'approve_service' in permissions
+    assert 'approve_exception' not in permissions and 'site_access' in permissions
+    foreign = admin.chief.post(f"{API}/equipment/{uuid4()}/service-configurations", json=body)
+    assert foreign.status_code == 404
 
 
 def test_mvp_catalog_drafts_work_for_both_engineers_but_confirmation_does_not(managed, monkeypatch):

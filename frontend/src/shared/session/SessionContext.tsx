@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useEffect,
   useContext,
   useMemo,
@@ -72,6 +73,8 @@ interface SessionContextValue {
   loading: boolean;
   updateEmail: (email: string, currentPassword: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<SessionProfile>;
+  registerSessionRecovery: (handle: () => boolean) => () => void;
+  recoverSession: (password: string) => Promise<void>;
   switchSite: (siteId: string) => Promise<void>;
 }
 
@@ -99,8 +102,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<SessionProfile | null>(null);
   const [loading, setLoading] = useState(!DEMO_MODE);
   const profileRef = useRef<SessionProfile | null>(profile);
+  const recovery = useRef<(() => boolean) | null>(null);
   const authVersion = useRef(0);
   profileRef.current = profile;
+  const registerSessionRecovery = useCallback((handle: () => boolean) => {
+    recovery.current = handle;
+    return () => { if (recovery.current === handle) recovery.current = null; };
+  }, []);
   useEffect(() => {
     if (DEMO_MODE) return;
     let active = true;
@@ -112,6 +120,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (!initial && !sameSession(profileRef.current, result.profile)) {
           clearAiKey();
           invalidateApiQueries();
+          profileRef.current = null;
+          setProfile(null);
           window.location.replace("/");
           return;
         }
@@ -129,6 +139,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
         else if (error instanceof ApiError && error.status === 401 && profileRef.current) {
           clearAiKey();
+          if (recovery.current?.()) return;
           profileRef.current = null;
           setProfile(null);
           window.location.replace("/login");
@@ -157,9 +168,33 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (DEMO_MODE) { clearAiKey(); window.localStorage.removeItem(STORAGE_KEY); setRole(null); }
       else { await request("/api/v1/auth/logout", {method: "POST"}); clearAiKey(); authVersion.current++; profileRef.current = null; setProfile(null); notifyOtherTabs(); }
     };
+    const signIn = async (email: string, password: string, original?: SessionProfile) => {
+      const result = await request<{profile: SessionProfile}>("/api/v1/auth/login", {
+        method: "POST", body: JSON.stringify({email, password, site_id: original?.siteId}),
+      });
+      clearAiKey();
+      authVersion.current++;
+      if (original && (!sameSession(original, profileRef.current) || !sameSession(original, result.profile))) {
+        profileRef.current = null;
+        setProfile(null);
+        notifyOtherTabs();
+        window.location.replace("/");
+        throw new ApiError(403, "Роль или объект изменились. Войдите заново.");
+      }
+      profileRef.current = result.profile;
+      setProfile(result.profile);
+      notifyOtherTabs();
+      return result.profile;
+    };
     return {
       profile: DEMO_MODE ? (role ? DEMO_PROFILES[role] : null) : profile,
       loading, login, logout, switchRole: login,
+      registerSessionRecovery,
+      recoverSession: async password => {
+        const original = profileRef.current;
+        if (!original?.siteId || !original.email) throw new ApiError(401, "Откройте страницу входа.");
+        await signIn(original.email, password, original);
+      },
       switchSite: async (siteId: string) => {
         if (DEMO_MODE) throw new Error('Переключение зданий доступно при подключении к серверу');
         await request('/api/v1/auth/site', {method: 'POST', body: JSON.stringify({site_id: siteId})});
@@ -171,15 +206,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const updated = await request<SessionProfile>("/api/v1/maintenance/users/me/email", {method: "PATCH", body: JSON.stringify({email, current_password: currentPassword})});
         profileRef.current = updated; setProfile(updated); notifyOtherTabs();
       },
-      signIn: async (email, password) => {
-        const result = await request<{profile: SessionProfile}>("/api/v1/auth/login", {
-          method: "POST", body: JSON.stringify({email, password}),
-        });
-        clearAiKey(); authVersion.current++; profileRef.current = result.profile; setProfile(result.profile); notifyOtherTabs();
-        return result.profile;
-      },
+      signIn: (email, password) => signIn(email, password),
     };
-  }, [role, profile, loading]);
+  }, [role, profile, loading, registerSessionRecovery]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 

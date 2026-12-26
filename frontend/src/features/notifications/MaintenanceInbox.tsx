@@ -13,6 +13,7 @@ interface Notification {
   message: string;
   taskId: string | null;
   instructionProposalId?: string;
+  navigateTo?: string;
   createdAt: string;
   readAt: string | null;
 }
@@ -76,7 +77,7 @@ export function MaintenanceInbox() {
         setItems(previous => previous.length === data.length && previous.every((item, index) => {
           const next = data[index];
            return item.id === next.id && item.message === next.message && item.taskId === next.taskId &&
-             item.instructionProposalId === next.instructionProposalId && item.createdAt === next.createdAt && item.readAt === next.readAt;
+             item.instructionProposalId === next.instructionProposalId && item.navigateTo===next.navigateTo && item.createdAt === next.createdAt && item.readAt === next.readAt;
         }) ? previous : data);
         setError("");
       }
@@ -209,7 +210,9 @@ export function MaintenanceInbox() {
     <h3 className="inbox-group-title">{title}<span>{group.length}</span></h3>
     <ul>{group.map(item => {
       const type = presentation(item.message);
-       const target = item.taskId ? taskPathForRole(role, item.taskId) : null;
+       const reminder = role==='chief_engineer'&&typeof item.navigateTo==='string'
+         && /^\/(?:procurement\?|equipment\/[a-f0-9-]{36}\?|planning\?mode=documents&analysis=[a-f0-9-]{36}$)/i.test(item.navigateTo) ? item.navigateTo : null;
+       const target = item.taskId ? taskPathForRole(role, item.taskId) : reminder;
        const proposal = role === "executor" && item.instructionProposalId;
        const path = target && proposal ? `${target}?${new URLSearchParams({instruction_proposal: proposal})}` : target;
       const displayTime = notificationTime(item.createdAt, timezone);
@@ -219,7 +222,7 @@ export function MaintenanceInbox() {
           <div className="inbox-item-meta"><span>{type.label}</span>{displayTime && <time dateTime={item.createdAt}>{displayTime}</time>}</div>
           <p className="inbox-item-message">{item.message}</p>
           <div className="inbox-item-actions">
-             {path && <Link to={path} onClick={() => { if (!item.readAt) void markRead([item]); setOpen(false); }}>{proposal ? "Открыть предложение" : "Открыть задание"} <Icon name="chevron" size={14}/></Link>}
+             {path && <Link to={path} onClick={() => { if (!item.readAt) void markRead([item]); setOpen(false); }}>{proposal ? "Открыть предложение" : reminder ? "Открыть источник" : "Открыть задание"} <Icon name="chevron" size={14}/></Link>}
             {!item.readAt && <button type="button" disabled={!!busy} onClick={() => void markRead([item])}>{busy === item.id ? "Сохраняем…" : "Отметить прочитанным"}</button>}
           </div>
         </div>

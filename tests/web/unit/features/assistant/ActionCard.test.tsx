@@ -130,3 +130,55 @@ it('collects a protected input only in confirmation and keeps the stored proposa
   expect(api.confirm).toHaveBeenCalledWith(action,{current_password:'TEST-ONLY-PROTECTED'});
   expect(action.arguments.body.current_password).toBe('__human_secret__');
 });
+it('links the verified training plan and staff card to their working screens',()=>{
+  show({...record,tool_name:'training_plan_change',status:'succeeded',
+    arguments:{path:{analysis_id:'analysis'},body:{action:'calculate'}},
+    result:{data:{revision:2,analysis_id:'analysis'},verification:{status:'confirmed',summary:'Готово'}}});
+  expect(screen.getByRole('link',{name:'Открыть учебный план'})).toHaveAttribute('href',
+    '/planning?mode=documents&analysis=analysis&tab=plan&trainingVersion=2');
+  show({...record,tool_name:'staff_account_edit',status:'succeeded',
+    arguments:{path:{user_id:'worker'},body:{full_name:'Имя'}},
+    result:{data:{revision:2},verification:{status:'confirmed',summary:'Готово'}}});
+  expect(screen.getAllByRole('link',{name:'Открыть сотрудника'}).at(-1)).toHaveAttribute('href','/settings/workforce?staff=worker');
+});
+it('labels the delete password and keeps the token out of the visible fields',async()=>{
+  const token='a'.repeat(64);
+  show({...record,tool_name:'document_analysis_delete',secret_fields:['password'],
+    arguments:{path:{analysis_id:'analysis'},body:{expected_revision:4,delete_token:token,password:'__human_secret__'}},
+    before_snapshot:{sha256:'b'.repeat(64),preview:{analysis_id:'analysis',delete_token:token}}});
+  const input=screen.getByLabelText(/Пароль главного инженера/);
+  expect(input).toHaveAttribute('type','password');
+  expect(input).toHaveAttribute('autocomplete','current-password');
+  expect(screen.getByRole('checkbox')).toBeInTheDocument();
+  await userEvent.setup().click(screen.getByText('Технические детали'));
+  expect(document.body.textContent).not.toContain(token);
+  expect(document.body.textContent).toContain('[скрыто]');
+});
+it('hides the delete token from the saved result details',async()=>{
+  const token='b'.repeat(64);
+  show({...record,tool_name:'document_analysis_delete',status:'succeeded',
+    arguments:{path:{analysis_id:'analysis'},body:{expected_revision:4}},
+    result:{data:{analysis_id:'analysis',deleted:true,delete_token:token},verification:{status:'confirmed',summary:'Удалено.'}}});
+  await userEvent.setup().click(screen.getByText('Технические детали'));
+  expect(document.body.textContent).not.toContain(token);
+  expect(document.body.textContent).toContain('[скрыто]');
+});
+it('offers result reconciliation for an uncertain staff change',async()=>{
+  const user=userEvent.setup();
+  const action:ChatAction={...record,tool_name:'staff_credentials_reset',status:'uncertain',
+    arguments:{path:{user_id:'worker'},body:{expected_revision:2}}};
+  vi.mocked(api.confirm).mockResolvedValue({...action,status:'succeeded',result:{
+    data:{revision:3},verification:{status:'confirmed',summary:'Изменение найдено.'}}});
+  show(action);
+  expect(screen.queryByRole('button',{name:'Подтвердить и выполнить'})).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button',{name:'Проверить, сохранилось ли изменение'}));
+  expect(api.confirm).toHaveBeenCalledExactlyOnceWith(action);
+  expect(await screen.findByText('Изменение найдено.')).toBeVisible();
+});
+it('links a retried analysis to the new analysis id from the verified result',()=>{
+  show({...record,tool_name:'document_analysis_retry',status:'succeeded',
+    arguments:{path:{analysis_id:'old-analysis'},body:{expected_revision:3}},
+    result:{data:{analysis_id:'new-analysis',revision:1},verification:{status:'confirmed',summary:'Готово'}}});
+  expect(screen.getByRole('link',{name:'Открыть документ'})).toHaveAttribute('href',
+    '/planning?mode=documents&analysis=new-analysis');
+});

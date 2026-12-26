@@ -16,7 +16,7 @@ from app.scheduling.draft_validator import digest
 from .projections import Views
 from .management import PREFIX,_guard
 from .catalog_imports import READ_ROLES
-from .calendar import _binding_payload
+from .calendar import _binding_payload, _execution_slots
 from .draft_plans import generate,clean
 
 MAX_BINDINGS=500
@@ -75,26 +75,36 @@ def _rules(v,request,now):
     _prime(reader,'maintenance_rules','maintenance_rule_id',where=(r.maintenance_rule_id.in_({x.maintenance_rule_id for x in orders}),))
     # Existing entries are matched by original obligation date, never by a
     # moved planned date. Cancelled or ambiguous entries require human review.
+    multi_pairs={(x.equipment_id,x.rule.operation_template_id) for x in bindings if (_execution_slots(x.rule)[0] or 1)>1}
+    multi_assets,multi_ops=map(list,zip(*sorted(multi_pairs))) if multi_pairs else ([],[])
     existing=v.session.execute(text('''SELECT s.binding_id,b.equipment_id,p.operation_template_id,s.source_date,s.regulatory_deadline_on,s.maintenance_rule_id,s.schedule_entry_id,s.status AS entry_status,
+        s.execution_slot,s.source_occurrence_id,(s.rule_snapshot ? 'workbook_schedule') AS workbook,
         o.work_order_id,o.status AS order_status,EXISTS(SELECT 1 FROM acceptance_reviews a WHERE a.site_id=s.site_id
             AND a.work_order_id=o.work_order_id AND a.decision='accepted' AND a.reviewed_at<=:now) AS accepted
         FROM schedule_entries s LEFT JOIN work_orders o ON o.site_id=s.site_id AND o.schedule_entry_id=s.schedule_entry_id
         JOIN maintenance_rules p ON p.site_id=s.site_id AND p.maintenance_rule_id=s.maintenance_rule_id
         LEFT JOIN rule_equipment b ON b.site_id=s.site_id AND b.binding_id=s.binding_id
-        WHERE s.site_id=:site AND (s.binding_id=ANY(CAST(:ids AS uuid[]))
-            OR (b.equipment_id=ANY(CAST(:assets AS uuid[])) AND p.operation_template_id=ANY(CAST(:ops AS uuid[]))))
-        ORDER BY s.schedule_entry_id,o.work_order_id LIMIT :limit'''),dict(site=v.principal.site_id,ids=ids,assets=list(assets),ops=list(operations),now=now,limit=MAX_FACTS+1)).mappings().all()
+        WHERE s.site_id=:site AND (s.binding_id=ANY(CAST(:ids AS uuid[])) AND s.execution_slot=1
+            OR (s.execution_slot=1 AND b.equipment_id=ANY(CAST(:assets AS uuid[])) AND p.operation_template_id=ANY(CAST(:ops AS uuid[])))
+            OR (b.equipment_id,p.operation_template_id) IN (SELECT * FROM unnest(CAST(:multi_assets AS uuid[]),CAST(:multi_ops AS uuid[]))))
+        ORDER BY s.schedule_entry_id,o.work_order_id LIMIT :limit'''),dict(site=v.principal.site_id,ids=ids,assets=list(assets),ops=list(operations),
+            multi_assets=multi_assets,multi_ops=multi_ops,now=now,limit=MAX_FACTS+1)).mappings().all()
     if len(existing)>MAX_FACTS:raise HTTPException(422,'Слишком много сохранённых обязательств; сократите состав')
     indexed=defaultdict(list)
     for row in existing:
         day=row['source_date'] or row['regulatory_deadline_on']
-        indexed[row['binding_id'],day].append(dict(row))
-        indexed['asset',row['equipment_id'],row['operation_template_id'],day].append(dict(row))
+        indexed[row['binding_id'],day,row['execution_slot']].append(row)
+        indexed['asset',row['equipment_id'],row['operation_template_id'],day,row['execution_slot']].append(row)
+        if row['source_occurrence_id'] and (row['equipment_id'],row['operation_template_id']) in multi_pairs:
+            indexed['id',row['source_occurrence_id']].append(row)
     facts={table:[{c.name:getattr(row,c.name) for c in row.__table__.columns} for row in rows] for table,rows in reader._read_rows.items()}
     facts['bindings']=[dict(binding={c.name:getattr(x,c.name) for c in x.__table__.columns},rule={c.name:getattr(x.rule,c.name) for c in x.rule.__table__.columns},
         operation={c.name:getattr(x.rule.operation,c.name) for c in x.rule.operation.__table__.columns},edition={c.name:getattr(x.rule.edition,c.name) for c in x.rule.edition.__table__.columns},
         equipment={c.name:getattr(x.equipment,c.name) for c in x.equipment.__table__.columns}) for x in bindings]
-    facts['existing']=list(map(dict,existing))
+    # Keep previously frozen single-slot portfolio source digests replayable.
+    facts['existing']=[dict(row) if (row['equipment_id'],row['operation_template_id']) in multi_pairs else
+                       {key:value for key,value in row.items() if key not in ('execution_slot','source_occurrence_id','workbook')}
+                       for row in existing]
     return reader,bindings,indexed,facts
 
 
@@ -109,7 +119,31 @@ def _existing(rows,rule_id=None,*,catalog=False):
     return 'existing',tasks,[]
 
 
+def _check_canonical_slots(v, selected, facts):
+    if not selected:
+        return
+    # An occupied canonical ID is not a new obligation, even when its entry
+    # has corrupt scope/coordinates. Read only the identity, not foreign tasks.
+    conflicts=[]
+    for row in v.session.execute(text("""SELECT source_occurrence_id,binding_id,source_date,execution_slot,maintenance_rule_id
+        FROM schedule_entries WHERE site_id=:site AND source_occurrence_id=ANY(CAST(:ids AS uuid[]))"""),
+        dict(site=v.principal.site_id,ids=list(selected))).mappings():
+        item=selected[row['source_occurrence_id']]
+        if (row['binding_id'],row['maintenance_rule_id'],row['source_date'],row['execution_slot']) != (
+            item.binding_id,item.rule_id,item.source_date,item.execution_slot
+        ):
+            item.state='review'
+            item.task_ids=[]
+            item.issues=sorted(set(item.issues)|{'EXISTING_OCCURRENCE_REVIEW'})
+            conflicts.append(dict(row))
+    if conflicts:
+        facts['canonical_slot_conflicts']=conflicts
+
+
 def preview(v,request,now=None,*,capture=False):
+    if request.document_scope is not None:
+        from .document_analyses import verify_document_scope
+        verify_document_scope(v,request)
     now=now or datetime.now(timezone.utc);site=v.one('sites',site_id=v.principal.site_id);tz=ZoneInfo(site.timezone)
     items=[];issues=[];facts={};binding_count=0;source_labels={}
     def issue(kind,code,message,**ref):
@@ -117,6 +151,9 @@ def preview(v,request,now=None,*,capture=False):
         issues.append(dict(source_kind=kind,code=code,message=message,**ref))
     if request.include_regulations:
         reader,bindings,existing,facts=_rules(v,request,now);binding_count=len(bindings)
+        if request.document_scope is not None:
+            facts["document_scope"]=request.document_scope.model_dump(mode="json")
+        multi={}
         if not bindings:issue('regulation','NO_REGULATION_BINDINGS','Для этого периода не найдены привязки регламентов; проверьте настройки обслуживания оборудования')
         for binding in bindings:
             rule=binding.rule;asset=binding.equipment;op=rule.operation
@@ -126,7 +163,7 @@ def preview(v,request,now=None,*,capture=False):
             if rule.publication_status!='published' or not rule.edition.is_approved:
                 issue('regulation','RULE_UNCONFIRMED','Утвердите регламент и его редакцию перед расчётом',binding_id=binding.binding_id);continue
             try:
-                payload,code,message=_binding_payload(reader,binding,rule,asset,site)
+                payload,code,message=_binding_payload(reader,binding,rule,asset,site,normative_slots=True)
                 if payload is None:
                     issue('regulation',code,message,binding_id=binding.binding_id);continue
                 parsed=SchedulingBinding.model_validate_json(json.dumps(payload,default=str))
@@ -143,8 +180,20 @@ def preview(v,request,now=None,*,capture=False):
                         issue('regulation',warning,{'NORM_UNIT_UNCONFIRMED':'Подтвердите единицу нормы','NORM_VALUE_MISSING':'Укажите подтверждённую трудоёмкость','DURATION_UNCONFIRMED':'Подтвердите длительность выполнения','EQUIPMENT_OUT_OF_SERVICE':'Оборудование находится в ремонте'}[warning],binding_id=binding.binding_id)
                 for generated in result.occurrences:
                     o=generated.occurrence;source_day=o.source_date or o.occurrence_date
-                    saved=existing.get((binding.binding_id,source_day)) or existing.get(('asset',asset.equipment_id,op.operation_template_id,source_day),[])
+                    saved=existing.get((binding.binding_id,source_day,o.execution_slot)) or existing.get(
+                        ('asset',asset.equipment_id,op.operation_template_id,source_day,o.execution_slot),[])
+                    if parsed.rule.executions_per_day>1:
+                        matched_ids={row['schedule_entry_id'] for row in saved}
+                        saved=[*saved,*(row for row in existing.get(('id',o.occurrence_id),[]) if row['schedule_entry_id'] not in matched_ids)]
                     state,tasks,flags=_existing(saved,rule.maintenance_rule_id)
+                    if parsed.rule.executions_per_day>1 and saved and any(
+                        row['binding_id']!=binding.binding_id or row['maintenance_rule_id']!=rule.maintenance_rule_id
+                        or row['source_date']!=source_day
+                        or row['execution_slot']!=o.execution_slot
+                        or row['source_occurrence_id'] not in (None,o.occurrence_id)
+                        or row['workbook'] and row['source_occurrence_id']!=o.occurrence_id for row in saved
+                    ):
+                        state,tasks,flags='review',[],['EXISTING_OCCURRENCE_REVIEW']
                     flags+=list(result.warnings)
                     if generated.deadline_passed and state!='fulfilled':flags.append('OVERDUE_REQUIRES_REVIEW')
                     informational={'ROLLING_NEXT_OCCURRENCE_ONLY','SYNTHETIC_DATA','HISTORY_AFTER_CUTOFF_IGNORED'}
@@ -153,10 +202,12 @@ def preview(v,request,now=None,*,capture=False):
                         rule_id=rule.maintenance_rule_id,regulation_id=rule.regulation_edition_id,source_revision=rule.rule_version,
                         source_ref=rule.source_ref,equipment_ids=[asset.equipment_id],equipment_labels=[asset.name],
                         operation_code=parsed.operation.code,title=parsed.operation.title,maintenance_type=parsed.operation.maintenance_type,
-                        source_date=o.source_date or o.occurrence_date,earliest_date=o.earliest_date,due_date=o.mandatory_due_date,
+                        source_date=source_day,execution_slot=o.execution_slot,earliest_date=o.earliest_date,due_date=o.mandatory_due_date,
                         person_hours=generated.required_person_hours,crew_size=parsed.operation.crew_size,qualification_ids=parsed.operation.qualification_ids,
                         state=state,task_ids=tasks,explanation=generated.explanation,issues=sorted(set(flags)),synthetic=parsed.equipment.data_origin=='synthetic_demo'))
                     if len(items)>MAX_REQUIREMENTS:raise HTTPException(422,'В составе больше 10000 обязательств; сократите горизонт')
+                    if parsed.rule.executions_per_day>1:multi[o.occurrence_id]=items[-1]
+        _check_canonical_slots(v,multi,facts)
     if request.catalog:
         _,snapshot,roots,_,catalog_issues=generate(v,request.catalog,capture_issues=True);facts['catalog']=snapshot
         source=snapshot['source'];assets=source['equipment']
@@ -179,7 +230,7 @@ def preview(v,request,now=None,*,capture=False):
         for row in saved:by_key[row['obligation_key']].append(dict(row))
         facts['catalog_tasks']=list(map(dict,saved))
         # Reuse catalog diagnostics without reinterpreting marks, units or hours.
-        for row in catalog_issues:issue('catalog',row['code'],row['message'],import_id=request.catalog.import_id,source_row=row['row_number'])
+        for row in catalog_issues:issue('catalog',row['code'],row['message'],import_id=request.catalog.import_id,source_row=row.get('row_number'))
         for root in roots:
             root_keys=keys_by_root[str(root.occurrence_id)];matched=[key for key in root_keys if key in by_key]
             state,tasks,flags=_existing([row for key in matched for row in by_key[key]],catalog=True)
@@ -206,26 +257,32 @@ def preview(v,request,now=None,*,capture=False):
     counts=Counter(x.state for x in items);sources=Counter(x.source_kind for x in items)
     unknown=sum(x.person_hours is None for x in items);known=sum((x.person_hours for x in items if x.person_hours is not None),Decimal(0))
     complete=not issues and not unknown and not counts['review']
-    months=defaultdict(lambda:dict(known_person_hours=Decimal(0),requirements=0,unknown_hours_count=0))
-    for x in items:
-        month=months[x.due_date.strftime('%Y-%m')];month['requirements']+=1
-        if x.person_hours is None:month['unknown_hours_count']+=1
-        else:month['known_person_hours']+=x.person_hours
+    def month_totals(axis):
+        months=defaultdict(lambda:dict(known_person_hours=Decimal(0),requirements=0,unknown_hours_count=0))
+        for item in items:
+            month=months[getattr(item,axis).isoformat()[:7]];month['requirements']+=1
+            if item.person_hours is None:month['unknown_hours_count']+=1
+            else:month['known_person_hours']+=item.person_hours
+        return [dict(month=key,**value) for key,value in sorted(months.items())]
     summary=dict(total=len(items),known_person_hours=known,total_person_hours=known if complete else None,
         new_person_hours=sum((x.person_hours for x in items if x.state=='new'),Decimal(0)) if complete else None,
         unknown_hours_count=unknown,state_counts=dict(counts),source_counts=dict(sources),binding_count=binding_count,
         selected_catalog_rows=len(request.catalog.row_numbers) if request.catalog else 0,
         unselected_catalog_rows=source['operation_count']-len(request.catalog.row_numbers) if request.catalog else 0,complete=complete)
     needle=request.q.casefold();filtered=[x for x in items if (request.state=='all' or x.state==request.state)
+        and (request.source_month is None or x.source_date.isoformat().startswith(request.source_month))
         and (not needle or needle in ' '.join([x.operation_code,x.title,*x.equipment_labels]).casefold())]
     for rows in facts.values():
         if isinstance(rows,list):rows.sort(key=lambda value:digest(clean(value)))
-    normalized=request.model_dump(mode='json',exclude={'q','state','offset','issue_offset'})
+    normalized=request.model_dump(mode='json',exclude={'q','state','offset','issue_offset','source_month','expected_source_sha256'})
     normalized['binding_ids'].sort()
     if normalized['catalog']:normalized['catalog']['row_numbers'].sort()
+    snapshot=digest(dict(input=normalized,facts=clean(facts),day=now.astimezone(tz).date()))
+    if request.expected_source_sha256 is not None and request.expected_source_sha256!=snapshot:
+        raise HTTPException(409,'Исходные данные расчёта изменились. Перечитайте весь выбранный период.')
     result=dict(starts_on=request.starts_on,ends_on=request.ends_on,timezone=site.timezone,calculated_at=now,
-        source_sha256=digest(dict(input=normalized,facts=clean(facts),day=now.astimezone(tz).date())),summary=summary,
-        months=[dict(month=k,**v) for k,v in sorted(months.items())],items=filtered[request.offset:request.offset+25],total=len(filtered),
+         source_sha256=snapshot,summary=summary,months=month_totals('due_date'),source_months=month_totals('source_date'),
+         items=filtered[request.offset:request.offset+25],total=len(filtered),
         issues=issues[request.issue_offset:request.issue_offset+25],total_issues=len(issues))
     return (result,items,facts,issues) if capture else result
 

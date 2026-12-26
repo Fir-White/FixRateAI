@@ -12,6 +12,8 @@ from sqlalchemy import text
 
 from app.schemas.assistant import ReportAttachAndSubmit
 from app.schemas.catalog_decisions import DecisionPatch
+from app.schemas.portfolio import DraftRevisionRef
+from app.schemas.workbook_preparation import SourceRowLinksPreview, WorkbookNormReviewCommand
 from app.integration.order_table import Preview as WorksheetPreview
 from app.security.permissions import has_role, permission_profile, permits
 from . import service
@@ -24,6 +26,17 @@ from .tools import available, invoke, validate_arguments
 
 class Arguments(BaseModel):
     model_config = ConfigDict(extra='forbid')
+
+
+class MonthlyAssemblySelection(Arguments):
+    identity: UUID
+    annual_revision: int = Field(strict=True,ge=1,le=2_147_483_647)
+    months: list[DraftRevisionRef] = Field(min_length=1,max_length=12)
+
+
+class ProposedMonthlyAssembly(MonthlyAssemblySelection):
+    title: str = Field(min_length=1,max_length=256)
+    reason: str = Field(min_length=1,max_length=2000)
 
 
 class WorksheetSearch(Arguments):
@@ -60,6 +73,45 @@ class StoredWorkbookVersion(StoredWorkbook):
 class StoredWorkbookRow(StoredWorkbookVersion):
     row_number: int = Field(ge=2, le=1_048_576)
     reason: str = Field(min_length=1, max_length=1000)
+
+
+class CompareWorkbookVersions(StoredWorkbookVersion):
+    base_version: int = Field(ge=1, le=2_147_483_647)
+
+
+class PreviewWorkbookReplacement(StoredWorkbookVersion):
+    attachment_id: UUID
+
+
+class WorkbookRowLinksQuery(StoredWorkbookVersion):
+    sheet: str | None = Field(default=None, min_length=1, max_length=255)
+    checked_on: date | None = None
+    q: str = Field(default='', max_length=120)
+    history: bool = False
+    offset: int = Field(default=0, ge=0, le=100_000)
+
+
+class WorkbookRowLinksCommand(StoredWorkbookVersion):
+    links: SourceRowLinksPreview
+
+
+class WorkbookNormCoordinate(StoredWorkbookVersion):
+    row: int = Field(ge=2, le=1_048_576)
+    sheet: str = Field(min_length=1, max_length=255)
+    link_revision: int = Field(ge=1, le=2_147_483_647)
+
+
+class WorkbookNormReview(WorkbookNormCoordinate):
+    replacement_binding_id: UUID | None = None
+    history: bool = False
+
+
+class WorkbookNormDecision(WorkbookNormReviewCommand):
+    request_id: UUID = Field(default_factory=uuid4)
+
+
+class WorkbookNormAction(WorkbookNormCoordinate):
+    decision: WorkbookNormDecision
 
 
 class WorkbookLookup(Arguments):
@@ -230,6 +282,161 @@ class ProposedCatalogDraft(Arguments):
     decision: DecisionPatch = Field(description='Только явно запрошенные поля; остальные текущие значения сохраняются.')
 
 
+class DocumentAnalysisLookup(Arguments):
+    offset: int = Field(default=0, ge=0, le=1_000_000)
+    training: bool = False
+    group_books: bool = False
+    book_id: UUID | None = None
+
+
+class DocumentAnalysisRef(Arguments):
+    analysis_id: UUID
+
+
+class DocumentStaffingQuery(DocumentAnalysisRef):
+    workers: int | None = Field(default=None, ge=1, le=100)
+    capacity_minutes: int | None = Field(default=None, ge=1, le=1440)
+
+
+class TrainingPlanQuery(DocumentAnalysisRef):
+    revision: int | None = Field(default=None, ge=1)
+    capacity_minutes: int | None = Field(default=None, ge=1, le=1440)
+
+
+class TrainingPlanExport(DocumentAnalysisRef):
+    revision: int = Field(ge=1)
+
+
+class DocumentCandidatesQuery(DocumentAnalysisRef):
+    offset: int = Field(default=0, ge=0, le=1_000_000)
+    limit: int = Field(default=50, ge=1, le=100)
+    view: Literal['all', 'applied', 'review'] = 'all'
+
+
+class DocumentCandidateRef(DocumentAnalysisRef):
+    block_id: str = Field(min_length=64, max_length=64, pattern=r'^[0-9a-f]{64}$')
+
+
+class ProposedDocumentCandidateConfirm(DocumentCandidateRef):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class DocumentUpload(Arguments):
+    operation: Literal['upload']
+    attachment_ids: list[UUID] = Field(min_length=1, max_length=10)
+    external_consent: bool = False
+
+
+class DocumentExisting(Arguments):
+    operation: Literal['existing']
+    book_id: UUID
+    version: int = Field(ge=1, le=2_147_483_647)
+    source_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+    external_consent: bool = False
+    include_analysis: bool = False
+
+
+class DocumentRetry(DocumentAnalysisRef):
+    operation: Literal['retry']
+    external_consent: bool = False
+    accept_duplicate_charge: bool = False
+
+
+class DocumentCancel(DocumentAnalysisRef):
+    operation: Literal['cancel']
+
+
+class DocumentUndo(DocumentAnalysisRef):
+    operation: Literal['undo']
+
+
+class ProposedDocumentWrite(Arguments):
+    command: DocumentUpload | DocumentExisting | DocumentRetry | DocumentCancel | DocumentUndo = Field(discriminator='operation')
+
+
+class ProposedDocumentDelete(DocumentAnalysisRef):
+    pass
+
+
+class ProposedClarification(Arguments):
+    analysis_id: UUID
+    clarification_id: str = Field(min_length=1, max_length=256)
+    action: Literal['confirm', 'defer', 'reset']
+    option: str | None = Field(default=None, max_length=256)
+    value: str | float | None = None
+    unit: Literal['minutes', 'hours'] | None = None
+    frequency: str | None = Field(default=None, max_length=128)
+    window: list[int] | None = Field(default=None, min_length=2, max_length=2)
+    rows: list[int] | None = Field(default=None, max_length=2000)
+    remember: bool = True
+
+
+class ProposedTrainingCommand(Arguments):
+    analysis_id: UUID
+    action: Literal['calculate', 'move', 'rebalance_move', 'unlock', 'approve', 'release', 'revise',
+                    'assign', 'configure']
+    roster_key: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
+    job_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{20}$')
+    day: int | None = Field(default=None, ge=1, le=31)
+    time: str | None = Field(default=None, pattern=r'^([01][0-9]|2[0-3]):[0-5][0-9]$')
+    worker: int | None = Field(default=None, ge=1)
+    scenario_year: int | None = Field(default=None, ge=2000, le=2200)
+    shift_hours: float | None = Field(default=None, gt=0, le=24)
+    to_share: float | None = Field(default=None, gt=0, le=1)
+
+
+StaffRole = Literal['director', 'chief_engineer', 'admin', 'dispatcher', 'engineer', 'executor']
+
+
+class StaffSearch(Arguments):
+    q: str = Field(default='', max_length=200)
+    offset: int = Field(default=0, ge=0, le=1_000_000)
+
+
+class StaffRef(Arguments):
+    user_id: UUID
+
+
+class StaffCalendarQuery(StaffRef):
+    start: date
+    end: date
+
+
+class ProposedStaffCreate(Arguments):
+    full_name: str = Field(min_length=1, max_length=256)
+    email: str = Field(min_length=3, max_length=320, pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+    role: StaffRole
+    is_active: bool = True
+    employed_from: date | None = None
+    employed_until: date | None = None
+
+
+class ProposedStaffEdit(StaffRef):
+    role: StaffRole | None = None
+    is_active: bool | None = None
+    employed_from: date | None = None
+    employed_until: date | None = None
+
+
+class ProposedStaffAccountEdit(StaffRef):
+    full_name: str | None = Field(default=None, min_length=1, max_length=256)
+    email: str | None = Field(default=None, min_length=3, max_length=320, pattern=r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+    is_active: bool | None = None
+
+
+class ProposedStaffCredentialsReset(StaffRef):
+    pass
+
+
+class ProposedStaffApplication(Arguments):
+    application_id: UUID
+    decision: Literal['accepted', 'rejected'] = 'accepted'
+    role: StaffRole | None = None
+    is_active: bool = True
+    employed_from: date | None = None
+    employed_until: date | None = None
+
+
 class Equipment(Arguments):
     equipment_id: UUID
 
@@ -298,6 +505,12 @@ class Workbook(Arguments):
     attachment_id: UUID
     sheet: str | None = Field(default=None, max_length=255)
     offset: int = Field(default=0, ge=0, le=1048576)
+
+
+class ProposedAiModel(Arguments):
+    model: str | None = Field(default=None, min_length=1, max_length=100, pattern=r'^[A-Za-z0-9][A-Za-z0-9._:/-]*$')
+    expected_revision: int = Field(ge=0, le=2147483647)
+    reset_api_key: bool = False
 
 
 # Public model vocabulary; transport names and write command bodies are never model-selected.
@@ -478,6 +691,22 @@ class ToolSession:
         self.registry = available(app, principal.role, 'assistant')
         engineer = has_role(principal.role, ('engineer',), exact=True)
         self.definition = dict(COMMON) if engineer or principal.role == 'executor' else {}
+        if 'ai_model_settings' in self.registry:
+            self.definition.update({
+                'read_ai_model': (Arguments,
+                    'Показать текущую модель GigaChat, источник API-ключа и доступные модели для ассистента и анализа Excel.'),
+                'propose_ai_model': (ProposedAiModel,
+                    'Только по явной просьбе главного инженера подготовить подтверждение выбора модели GigaChat '
+                    'или сброса ключа объекта к серверному. Сначала прочитайте read_ai_model и передайте точную '
+                    'expected_revision. Без подтверждения настройка не меняется.'),
+            })
+        if 'portfolio_monthly_check' in self.registry:
+            self.definition['check_monthly_plan_versions'] = (MonthlyAssemblySelection,
+                'Сверить точную ревизию годового плана и 1–12 точных месячных ревизий. Не подставляйте последнюю версию. Без записи.')
+        if 'portfolio_monthly_assembly' in self.registry:
+            self.definition['propose_monthly_plan_assembly'] = (ProposedMonthlyAssembly,
+                'Только по явной просьбе подготовить подтверждение сохранения нового годового черновика из точных версий. '
+                'Не угадывайте версии или причину. Не выпускает план и не меняет календарь.')
         if 'components_read' in self.registry:
             self.definition['read_equipment_components'] = (Equipment,
                 'Читать установленные и снятые детали выбранного оборудования, остаток подтверждённого ресурса '
@@ -533,6 +762,30 @@ class ToolSession:
                 'find_source_workbooks': (WorkbookLookup, 'Найти исходные XLSX или, с точным book_id, версии одной книги; только чтение.'),
                 'download_source_workbook': (StoredWorkbookVersion, 'Выдать защищённую ссылку на конкретную сохранённую версию XLSX.'),
             })
+        if 'workbook_version_diff' in self.registry:
+            self.definition['compare_workbook_versions'] = (CompareWorkbookVersions,
+                'Получить сводку и ссылку на сравнение двух сохранённых версий одной книги. Текст ячеек недоступен.')
+        if 'workbook_replacement_preview' in self.registry:
+            self.definition['preview_workbook_replacement'] = (PreviewWorkbookReplacement,
+                'Сверить XLSX текущего сообщения с актуальной версией книги. Только сводка без записи и без публикации.')
+        if 'workbook_row_links' in self.registry:
+            self.definition.update({
+                'find_workbook_row_links': (WorkbookRowLinksQuery,
+                    'Укажите один сохранённый лист для чтения связей или дату, которую назвал пользователь, для поиска точных редакций.'),
+                'preview_workbook_row_links': (WorkbookRowLinksCommand,
+                    'Сверить выбранные пользователем строки с явно выбранными редакциями. Не трактует отметки и не пишет.'),
+                'propose_workbook_row_links': (WorkbookRowLinksCommand,
+                    'Только по явной просьбе подготовить подтверждение точных связей строк с указанными редакциями. '
+                    'Требует основание и дату пользователя; не утверждает нормы и не публикует ППР.'),
+            })
+        if 'workbook_norm_review' in self.registry:
+            self.definition.update({
+                'inspect_workbook_norm': (WorkbookNormReview,
+                    'Прочитать источник кандидата нормы конкретной уже подтверждённой строки. Нет основания — не придумывайте норму.'),
+                'propose_workbook_norm_decision': (WorkbookNormAction,
+                    'Только по явному поручению подготовить карточку решения по найденному кандидату. '
+                    'Причину указывает пользователь. Не заменяет утверждённые нормативы и не публикует ППР.'),
+            })
         if 'workbook_upload' in self.registry:
             self.definition.update({
                 'propose_workbook_write': (WorkbookWrite, 'Только по явной просьбе подготовить карточку. upload — новый оригинал; from_catalog — открыть оригинал сохранённого каталога; append_version — новая версия из указанного личного XLSX текущего сообщения, version — последняя сохранённая версия; prepare_catalog — черновик каталога из указанной версии. Не изменяет наряды.'),
@@ -558,6 +811,99 @@ class ToolSession:
                     'Укажите дату вступления в силу и основание человека; не угадывайте дату. '
                     'Проверяет конфликт нарядов и показывает правку. До подтверждения регламент не меняется.'),
             })
+        if 'document_analysis_list' in self.registry:
+            self.definition['find_document_analyses'] = (DocumentAnalysisLookup,
+                'Найти анализы загруженных документов объекта: состояние, ревизия, число блоков и планов. '
+                'training=true показывает сохранённые учебные планы. Возвращает только метаданные, без текста листов.')
+        if 'document_analysis_read' in self.registry:
+            self.definition['read_document_analysis'] = (DocumentAnalysisRef,
+                'Прочитать состояние конкретного анализа документа, его ревизию, ошибки и сводку обработки.')
+        if 'document_source_calendar' in self.registry:
+            self.definition['read_document_source_calendar'] = (DocumentAnalysisRef,
+                'Прочитать предварительный календарь по отметкам исходной книги: даты и нагрузка без назначения и выпуска.')
+        if 'document_clarifications' in self.registry:
+            self.definition['read_document_clarifications'] = (DocumentAnalysisRef,
+                'Прочитать вопросы по документу: идентификаторы, статусы, ревизии, варианты и число затронутых строк.')
+        if 'document_clarification_resolve' in self.registry:
+            self.definition['propose_document_clarification'] = (ProposedClarification,
+                'Только по явной просьбе разрешить вопрос документа: confirm/defer/reset с точным clarification_id и вариантом. '
+                'Сначала прочитайте вопросы. Исходный Excel не меняется. Без подтверждения данные не записываются.')
+        if 'document_staffing' in self.registry:
+            self.definition['read_document_staffing'] = (DocumentStaffingQuery,
+                'Проверить, хватит ли сотрудников для исходного календаря документа: нагрузка по дням, дефицит, '
+                'неизвестные работы и сценарии для N сотрудников. Только чтение.')
+        if 'document_analysis_candidates' in self.registry:
+            self.definition['read_document_candidates'] = (DocumentCandidatesQuery,
+                'Перечислить кандидатов анализа документа с идентификаторами блоков, видом, статусом и эффектом. '
+                'Текст исходных ячеек и имена листов модели не передаются.')
+        if 'document_candidate_matches' in self.registry:
+            self.definition['read_document_candidate_matches'] = (DocumentCandidateRef,
+                'Проверить точное совпадение кандидата с оборудованием объекта по block_id. Только чтение.')
+        if 'document_candidate_confirm' in self.registry:
+            self.definition['propose_document_candidate_confirm'] = (ProposedDocumentCandidateConfirm,
+                'Только по явной просьбе подтвердить связь кандидата с существующим оборудованием. '
+                'Сначала прочитайте точное совпадение и передайте block_id и основание. Без подтверждения не меняется.')
+        if 'training_plan_read' in self.registry:
+            self.definition['read_training_plan'] = (TrainingPlanQuery,
+                'Прочитать учебный план документа: версию, состояние, работы, исполнителей, roster_key и число нарядов. '
+                'capacity_minutes сравнивает фонд в минутах без изменения плана.')
+        if 'training_plan_change' in self.registry:
+            self.definition['propose_training_plan_change'] = (ProposedTrainingCommand,
+                'Только по явной просьбе изменить учебный план: calculate, move, rebalance_move, unlock, approve, '
+                'release, revise, assign или configure. Сначала прочитайте план и его ревизию. '
+                'Для move/rebalance_move нужны job_id, day, time; для unlock — job_id; для configure — параметры сценария. '
+                'assignment выполняется только после подтверждения. Не является производственным выпуском.')
+        if 'training_plan_export' in self.registry:
+            self.definition['download_training_plan'] = (TrainingPlanExport,
+                'Дать защищённую ссылку на XLSX учебного плана конкретной ревизии. Передайте analysis_id и revision.')
+        if 'document_analysis_create' in self.registry or 'document_analysis_existing' in self.registry:
+            self.definition['propose_document_analysis'] = (ProposedDocumentWrite,
+                'Только по явной просьбе загрузить XLSX из текущего сообщения (upload + attachment_ids и external_consent), '
+                'запустить точную сохранённую версию (existing), повторить (retry), отменить (cancel) или отменить импорт (undo). '
+                'Внешняя обработка GigaChat требует отдельного подтверждения и возможной оплаты. Без подтверждения не меняется.')
+        if 'document_analysis_delete' in self.registry:
+            self.definition['propose_document_delete'] = (ProposedDocumentDelete,
+                'Только по явной просьбе главного инженера безвозвратно удалить загруженный Excel-документ и все связанные данные. '
+                'Сначала прочитайте анализ. Пароль вводится только в карточке подтверждения; без подтверждения данные не удаляются.')
+        if 'staff_find' in self.registry and principal.role != 'executor':
+            self.definition['find_staff'] = (StaffSearch,
+                'Найти сотрудников объекта по имени или email. Возвращает роли, активность, ревизии и трудовой период.')
+        if 'staff_read' in self.registry and principal.role != 'executor':
+            self.definition['read_staff'] = (StaffRef,
+                'Прочитать карточку сотрудника: роль, активность, ревизии членства и аккаунта, смены, допуски и исключения.')
+        if 'workforce_read' in self.registry:
+            self.definition['read_workforce'] = (Arguments,
+                'Прочитать состав команды: сотрудников, роли, смены, квалификации, бригады, навыки и заявки на доступ.')
+        if 'staff_calendar' in self.registry and principal.role != 'executor':
+            self.definition['read_staff_calendar'] = (StaffCalendarQuery,
+                'Прочитать интервалы доступности и диагностику календаря сотрудника за период. Только чтение.')
+        if 'staff_create' in self.registry:
+            self.definition['propose_staff_create'] = (ProposedStaffCreate,
+                'Только по явной просьбе создать учётную запись сотрудника и выдать роль на объекте. '
+                'Пароль вводится только в карточке подтверждения. Без подтверждения учётная запись не создаётся.')
+        if 'staff_edit' in self.registry:
+            self.definition['propose_staff_edit'] = (ProposedStaffEdit,
+                'Только по явной просьбе изменить роль, доступ или период работы сотрудника. Сначала прочитайте сотрудника. '
+                'Не меняет ФИО, email и пароль; без подтверждения доступ не меняется.')
+        if 'staff_account_edit' in self.registry:
+            self.definition['propose_staff_account_edit'] = (ProposedStaffAccountEdit,
+                'Только по явной просьбе изменить ФИО, email или активность учётной записи сотрудника. '
+                'Сначала прочитайте сотрудника и укажите только изменяемые поля. Без подтверждения данные не меняются.')
+        if 'staff_credentials_reset' in self.registry:
+            self.definition['propose_staff_credentials_reset'] = (ProposedStaffCredentialsReset,
+                'Только по явной просьбе задать сотруднику новый пароль и завершить его сессии. '
+                'Пароль вводится только в карточке подтверждения. Нельзя сбросить пароль самому себе.')
+        if 'application_decide' in self.registry:
+            self.definition['propose_staff_application'] = (ProposedStaffApplication,
+                'Только по явной просьбе принять или отклонить заявку на доступ к объекту. '
+                'Сначала прочитайте заявки в read_workforce; для принятия укажите роль. Без подтверждения заявка не меняется.')
+        if 'enrollment_read' in self.registry:
+            self.definition['read_enrollment'] = (Arguments,
+                'Проверить, создан ли код присоединения к объекту. Сам код модели не передаётся: откройте защищённый просмотр.')
+        if 'enrollment_create' in self.registry:
+            self.definition['propose_enrollment_create'] = (Arguments,
+                'Только по явной просьбе создать код присоединения к объекту. Код не передаётся модели и '
+                'открывается только в защищённом представлении после подтверждения.')
         if not any(row['mime_type'] == 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
                    for row in files):
             self.definition.pop('read_workbook', None)
@@ -619,6 +965,217 @@ class ToolSession:
                 return Observation(page, final_answer=_schedule_answer(page))
             return page
         return value if isinstance(value, Observation) else service.compact(value, 10500)
+
+    async def find_document_analyses(self, args):
+        return await self.backend('document_analysis_list', query=args.model_dump(mode='json', exclude_none=True))
+
+    async def read_document_analysis(self, args):
+        return await self.backend('document_analysis_read', path={'analysis_id': str(args.analysis_id)})
+
+    async def read_document_source_calendar(self, args):
+        return await self.backend('document_source_calendar', path={'analysis_id': str(args.analysis_id)})
+
+    async def read_document_clarifications(self, args):
+        return await self.backend('document_clarifications', path={'analysis_id': str(args.analysis_id)})
+
+    async def read_document_staffing(self, args):
+        return await self.backend('document_staffing', path={'analysis_id': str(args.analysis_id)},
+                                  query=args.model_dump(mode='json', include={'workers', 'capacity_minutes'}, exclude_none=True))
+
+    async def read_training_plan(self, args):
+        return await self.backend('training_plan_read', path={'analysis_id': str(args.analysis_id)},
+                                  query=args.model_dump(mode='json', include={'revision', 'capacity_minutes'}, exclude_none=True))
+
+    async def download_training_plan(self, args):
+        result = await self.backend('training_plan_export', path={'analysis_id': str(args.analysis_id)},
+                                    query={'revision': args.revision})
+        return Observation(result, resources=(result['resource'],),
+                           final_answer='Учебный план в XLSX доступен по защищённой ссылке.')
+
+    async def read_document_candidates(self, args):
+        return await self.backend('document_analysis_candidates', path={'analysis_id': str(args.analysis_id)},
+                                  query=args.model_dump(mode='json', include={'offset', 'limit', 'view'}))
+
+    async def read_document_candidate_matches(self, args):
+        return await self.backend('document_candidate_matches', path={
+            'analysis_id': str(args.analysis_id), 'block_id': args.block_id})
+
+    async def propose_document_candidate_confirm(self, args):
+        result = await self.read_document_candidate_matches(args)
+        if result.get('state') != 'exact':
+            raise HTTPException(409, f"Точное совпадение кандидата недоступно: {result.get('state', 'unknown')}.")
+        match = (result.get('matches') or [None])[0]
+        if not match or not result.get('preview_sha256'):
+            raise HTTPException(409, 'Сервер не подтвердил точное совпадение кандидата.')
+        return await self._propose_change('document_candidate_confirm', dict(
+            path={'analysis_id': str(args.analysis_id), 'block_id': args.block_id},
+            body=dict(request_id=str(uuid4()), equipment_id=str(match['equipment_id']),
+                      equipment_revision=match['revision'], preview_sha256=result['preview_sha256'],
+                      reason=args.reason)), 'Подтверждается связь кандидата с существующим оборудованием без изменения реестра.')
+
+    async def propose_document_clarification(self, args):
+        current = await self.read_document_clarifications(DocumentAnalysisRef(analysis_id=args.analysis_id))
+        item = next((row for row in current.get('items', []) if row.get('id') == args.clarification_id), None)
+        body = args.model_dump(mode='json', exclude={'analysis_id', 'clarification_id'}, exclude_none=True)
+        body['request_id'] = str(uuid4())
+        if item is not None and item.get('revision') is not None:
+            body['expected_revision'] = int(item['revision'])
+        return await self._propose_change('document_clarification_resolve', dict(
+            path={'analysis_id': str(args.analysis_id), 'clarification_id': args.clarification_id}, body=body),
+            'Ответ сохраняется отдельно от исходного Excel; после подтверждения документ будет пересчитан.')
+
+    async def propose_training_plan_change(self, args):
+        current = await self.read_training_plan(TrainingPlanQuery(analysis_id=args.analysis_id))
+        body = args.model_dump(mode='json', exclude={'analysis_id'}, exclude_none=True)
+        if args.action in ('move', 'rebalance_move') and any(body.get(key) is None for key in ('job_id', 'day', 'time')):
+            raise HTTPException(422, 'Для переноса укажите job_id, day и time.')
+        if args.action == 'unlock' and not body.get('job_id'):
+            raise HTTPException(422, 'Для снятия закрепления укажите job_id.')
+        if args.action == 'configure' and all(body.get(key) is None for key in ('scenario_year', 'shift_hours', 'to_share')):
+            raise HTTPException(422, 'Укажите год, фонд смены или долю ТО для настройки сценария.')
+        if args.action == 'assign' and not body.get('roster_key'):
+            body['roster_key'] = current.get('roster_key')
+        if args.action == 'assign' and not body.get('roster_key'):
+            raise HTTPException(409, 'Нет доступного состава исполнителей для выдачи заданий.')
+        body['expected_revision'] = int(current.get('revision') or 0)
+        body['request_id'] = str(uuid4())
+        return await self._propose_change('training_plan_change', dict(
+            path={'analysis_id': str(args.analysis_id)}, body=body),
+            'Проверьте версию, состав работ и действие. До подтверждения учебный план и наряды не меняются.')
+
+    def _xlsx_attachments(self, ids):
+        selected = []
+        for identity in ids:
+            file = self.files.get(identity) or self.files.get(str(identity))
+            if not file or file.get('mime_type') != 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+                raise HTTPException(422, 'Приложите нужные файлы XLSX к текущему сообщению.')
+            selected.append(str(identity))
+        if not selected or len(selected) > 10:
+            raise HTTPException(422, 'Укажите от одного до десяти приложенных файлов XLSX.')
+        return selected
+
+    async def propose_document_analysis(self, args):
+        command = args.command
+        path, body, note = {}, {}, ''
+        if isinstance(command, DocumentUpload):
+            tool = 'document_analysis_create'
+            body = dict(request_id=str(uuid4()), file=self._xlsx_attachments(command.attachment_ids),
+                        external_consent=command.external_consent)
+            note = ('Содержимое файлов будет передано внешнему провайдеру GigaChat; возможна плата.'
+                    if command.external_consent else 'Файлы будут разобраны без отправки во внешний сервис.')
+        elif isinstance(command, DocumentExisting):
+            tool = 'document_analysis_existing'
+            body = dict(request_id=str(uuid4()), book_id=str(command.book_id), version=command.version,
+                        source_sha256=command.source_sha256, external_consent=command.external_consent,
+                        include_analysis=command.include_analysis)
+            note = 'Анализ относится к точной сохранённой версии книги по SHA-256.'
+        else:
+            tool = {'cancel': 'document_analysis_cancel', 'undo': 'document_analysis_undo',
+                    'retry': 'document_analysis_retry'}[command.operation]
+            current = await self.read_document_analysis(DocumentAnalysisRef(analysis_id=command.analysis_id))
+            path = {'analysis_id': str(command.analysis_id)}
+            body = dict(request_id=str(uuid4()), expected_revision=int(current['revision']))
+            if isinstance(command, DocumentRetry):
+                body.update(external_consent=command.external_consent,
+                            accept_duplicate_charge=command.accept_duplicate_charge)
+                note = ('Содержимое будет повторно передано GigaChat; возможна плата.'
+                        if command.external_consent else 'Повторный запуск без внешнего сервиса.')
+            elif command.operation == 'undo':
+                note = 'Будут отозваны основания импорта и восстановлены изменённые поля; исходный файл сохранится.'
+            else:
+                note = 'Обработка документа будет остановлена.'
+        return await self._propose_change(tool, dict(path=path, body=body), note)
+
+    async def propose_document_delete(self, args):
+        current = await self.read_document_analysis(DocumentAnalysisRef(analysis_id=args.analysis_id))
+        if not current.get('deletable'):
+            raise HTTPException(409, 'Документ сейчас нельзя удалить: дождитесь завершения анализа или обновите страницу.')
+        body = dict(request_id=str(uuid4()), expected_revision=int(current['revision']), acknowledge_permanent=True)
+        return await self._propose_change('document_analysis_delete', dict(
+            path={'analysis_id': str(args.analysis_id)}, body=body),
+            'Будут безвозвратно удалены документ и все связанные данные. Потребуется пароль главного инженера.')
+
+    async def find_staff(self, args):
+        return await self.backend('staff_find', query=args.model_dump(mode='json', exclude_none=True))
+
+    async def read_staff(self, args):
+        return await self.backend('staff_read', path={'user_id': str(args.user_id)})
+
+    async def read_workforce(self, args):
+        return await self.backend('workforce_read')
+
+    async def read_staff_calendar(self, args):
+        return await self.backend('staff_calendar', path={'user_id': str(args.user_id)},
+                                  query={'start': args.start.isoformat(), 'end': args.end.isoformat()})
+
+    async def propose_staff_create(self, args):
+        body = args.model_dump(mode='json', exclude_none=True)
+        return await self._propose_change('staff_create', dict(body=body),
+            'Создаётся новая учётная запись сотрудника. Пароль вводится только в карточке подтверждения.')
+
+    async def propose_staff_edit(self, args):
+        if not ({'role', 'is_active', 'employed_from', 'employed_until'} & args.model_fields_set):
+            raise HTTPException(422, 'Укажите хотя бы одно изменение роли, доступа или периода работы.')
+        current = await self.read_staff(StaffRef(user_id=args.user_id))
+        body = dict(
+            expected_revision=int(current.get('membership_revision', current['revision'])),
+            role=args.role if 'role' in args.model_fields_set else current['role'],
+            is_active=args.is_active if 'is_active' in args.model_fields_set
+            else bool(current.get('membership_is_active', current['is_active'])),
+            employed_from=(args.employed_from if 'employed_from' in args.model_fields_set
+                           else current.get('employed_from')),
+            employed_until=(args.employed_until if 'employed_until' in args.model_fields_set
+                            else current.get('employed_until')),
+        )
+        return await self._propose_change('staff_edit', dict(path={'user_id': str(args.user_id)}, body=body),
+            'Меняются роль, доступ или период работы на объекте. Учётные данные и пароль не меняются.')
+
+    async def propose_staff_account_edit(self, args):
+        if not ({'full_name', 'email', 'is_active'} & args.model_fields_set):
+            raise HTTPException(422, 'Укажите хотя бы одно изменение ФИО, email или активности аккаунта.')
+        current = await self.read_staff(StaffRef(user_id=args.user_id))
+        body = dict(
+            expected_revision=int(current.get('account_revision', current['revision'])),
+            full_name=args.full_name if args.full_name is not None else current['full_name'],
+            email=args.email if args.email is not None else current['email'],
+            is_active=args.is_active if args.is_active is not None
+            else bool(current.get('account_is_active', current['is_active'])),
+        )
+        return await self._propose_change('staff_account_edit', dict(path={'user_id': str(args.user_id)}, body=body),
+            'Меняются ФИО, email или активность учётной записи. При отключении все сессии сотрудника завершатся.')
+
+    async def propose_staff_credentials_reset(self, args):
+        current = await self.read_staff(StaffRef(user_id=args.user_id))
+        body = dict(expected_revision=int(current.get('account_revision', current['revision'])))
+        return await self._propose_change('staff_credentials_reset', dict(path={'user_id': str(args.user_id)}, body=body),
+            'Новый пароль вводится только в карточке подтверждения; все сессии сотрудника будут завершены.')
+
+    async def propose_staff_application(self, args):
+        workforce = await self.read_workforce(Arguments())
+        application = next((row for row in workforce.get('applications', [])
+                            if str(row.get('application_id')) == str(args.application_id)), None)
+        if not application:
+            raise HTTPException(404, 'Заявка на доступ не найдена.')
+        if args.decision == 'accepted' and not args.role:
+            raise HTTPException(422, 'Для принятия заявки укажите роль сотрудника.')
+        body = dict(expected_revision=int(application['revision']), decision=args.decision,
+                    role=args.role or 'executor', is_active=args.is_active)
+        if args.employed_from is not None:
+            body['employed_from'] = args.employed_from.isoformat()
+        if args.employed_until is not None:
+            body['employed_until'] = args.employed_until.isoformat()
+        return await self._propose_change('application_decide', dict(path={'application_id': str(args.application_id)}, body=body),
+            'Заявка на доступ к объекту будет принята или отклонена после подтверждения.')
+
+    async def read_enrollment(self, args):
+        result = await self.backend('enrollment_read')
+        resources = (result['resource'],) if isinstance(result, dict) and result.get('resource') else ()
+        return Observation(result, resources=resources,
+                           final_answer='Код присоединения модели не передаётся. Откройте защищённый просмотр по ссылке.')
+
+    async def propose_enrollment_create(self, args):
+        return await self._propose_change('enrollment_create', {},
+            'Будет создан код присоединения к объекту. Код откроется только в защищённом представлении после подтверждения.')
 
     async def find_work_orders(self, args):
         query = args.model_dump(mode='json', exclude={'on_date', 'relative_day', 'day_offset_from_last_selection', 'presentation'},
@@ -711,6 +1268,58 @@ class ToolSession:
         result = await self.backend('workbook_download', path=args.model_dump(mode='json'))
         return Observation(result, resources=(result['resource'],), final_answer='Указанная версия XLSX доступна по ссылке.')
 
+    async def compare_workbook_versions(self, args):
+        result = await self.backend('workbook_version_diff',
+            path={'book_id': str(args.book_id), 'version': args.version},
+            query={'base_version': args.base_version})
+        return Observation(result, resources=(result['resource'],))
+
+    def _xlsx_attachment(self, attachment_id):
+        file = self.files.get(attachment_id) or self.files.get(str(attachment_id))
+        if not file or file['mime_type'] != 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+            raise HTTPException(422, 'Приложите нужный файл XLSX к текущему сообщению.')
+        return {'file': str(attachment_id)}
+
+    async def preview_workbook_replacement(self, args):
+        result = await self.backend('workbook_replacement_preview', path={'book_id': str(args.book_id)},
+            body={**self._xlsx_attachment(args.attachment_id), 'expected_version': args.version})
+        return Observation(result, resources=(result['resource'],))
+
+    async def find_workbook_row_links(self, args):
+        return await self.backend('workbook_row_links', path=args.model_dump(mode='json', include={'book_id','version'}),
+            query=args.model_dump(mode='json', exclude={'book_id','version'}, exclude_none=True))
+
+    async def preview_workbook_row_links(self, args):
+        return await self.backend('workbook_row_links_preview', path=args.model_dump(mode='json', include={'book_id','version'}),
+            body=args.links.model_dump(mode='json'))
+
+    async def propose_workbook_row_links(self, args):
+        return await self._propose_change('workbook_row_links_save', dict(
+            path=args.model_dump(mode='json', include={'book_id','version'}),
+            body=dict(args.links.model_dump(mode='json'), request_id=str(uuid4()))))
+
+    async def inspect_workbook_norm(self, args):
+        return await self.backend('workbook_norm_review',
+            path=args.model_dump(mode='json', include={'book_id','version','row'}),
+            query=args.model_dump(mode='json', exclude={'book_id','version','row'}, exclude_none=True))
+
+    async def propose_workbook_norm_decision(self, args):
+        return await self._propose_change('workbook_norm_decide', dict(
+            path=args.model_dump(mode='json', include={'book_id','version','row'}),
+            query=args.model_dump(mode='json', include={'sheet','link_revision'}),
+            body=dict(args.decision.model_dump(mode='json'), request_id=str(uuid4()))))
+
+    async def check_monthly_plan_versions(self, args):
+        return await self.backend('portfolio_monthly_check', path={'identity': str(args.identity)},
+            query=dict(annual_revision=args.annual_revision, months=[f'{r.draft_id}:{r.revision}' for r in args.months]))
+
+    async def propose_monthly_plan_assembly(self, args):
+        report = await self.check_monthly_plan_versions(args)
+        if not report['consistent']:
+            return report
+        return await self._propose_change('portfolio_monthly_assembly', dict(path={'identity': str(args.identity)},
+            body=dict(args.model_dump(mode='json',exclude={'identity'}),idempotency_key=str(uuid4()))))
+
     async def _propose_change(self, name, arguments, note=''):
         if self.proposal:
             raise HTTPException(409, 'В этом ответе уже подготовлена карточка. Другие изменения запросите отдельно.')
@@ -725,10 +1334,7 @@ class ToolSession:
         command = args.command
         path, body = {}, {}
         if isinstance(command, (WorkbookUpload, WorkbookVersionFromFile)):
-            file = self.files.get(command.attachment_id) or self.files.get(str(command.attachment_id))
-            if not file or file['mime_type'] != 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
-                raise HTTPException(422, 'Приложите нужный файл XLSX к текущему сообщению.')
-            body = dict(file=str(command.attachment_id))
+            body = self._xlsx_attachment(command.attachment_id)
         if isinstance(command, WorkbookUpload):
             tool = 'workbook_upload'
         elif isinstance(command, WorkbookOpenCatalog):
@@ -811,6 +1417,30 @@ class ToolSession:
                 if 'photo_requirements' in readiness:
                     data['readiness']['photo_requirements'] = readiness['photo_requirements']
         return data
+
+    async def read_ai_model(self, args):
+        return await self.backend('ai_model_settings')
+
+    async def propose_ai_model(self, args):
+        if self.proposal:
+            raise HTTPException(409, 'В этом ответе уже подготовлена карточка. Другие изменения запросите отдельно.')
+        if args.model is None and not args.reset_api_key:
+            raise HTTPException(422, 'Укажите модель GigaChat или сброс сохранённого ключа объекта.')
+        tool = self.registry.get('ai_model_select')
+        if tool is None:
+            raise HTTPException(403, 'Изменение модели недоступно для текущей роли.')
+        arguments = dict(body=args.model_dump(mode='json', exclude_none=True))
+        with self.app.state.factory() as session:
+            action = await service.propose(
+                self.app, session, self.principal, self.thread, tool,
+                arguments, '', self.headers, self.turn_id,
+            )
+        self.proposal = action['action_id']
+        return Observation(
+            dict(status='awaiting_confirmation', action_id=str(self.proposal)),
+            final_answer='Подготовлено подтверждение настройки модели GigaChat для ассистента и анализа Excel. '
+                        'После подтверждения она будет общей для обоих сценариев.',
+        )
 
     async def search_work_order_instructions(self, args):
         task_id = args.task_id or self.thread.get('subject_task_id')

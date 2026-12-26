@@ -1,6 +1,6 @@
 import { request } from './request';
 import { downloadBlob } from '../lib/workspaceDownload';
-import type { Building, ComponentInput, EquipmentRegistry, InstalledComponent, SystemGroup } from '../types/registry';
+import type { Building, ComponentInstallCommand, ComponentReplacementCommand, ComponentResourceUpdate, EquipmentRegistry, InstalledComponent, SystemGroup } from '../types/registry';
 const base = '/api/v1/maintenance';
 const send = <T>(path: string, method: string, body: unknown) => request<T>(base + path, { method, body: JSON.stringify(body) });
 export interface ExcelPreview {format: string; preview_token: string; can_import: boolean; warnings: string[]; errors: {sheet: string; row: number; message: string}[]; rows: {sheet: string; row: number; action: string; label: string; changes?: string[]}[]}
@@ -17,9 +17,9 @@ export const registryApi = {
     if(!response.ok) throw new Error('Не удалось скачать Excel');
     downloadBlob(await response.blob(), template ? 'fixrate-registry-template.xlsx' : 'fixrate-registry.xlsx');
   },
-  install: (id: string, body: ComponentInput) => send<InstalledComponent>(`/equipment/${encodeURIComponent(id)}/components`, 'POST', body),
-  updateComponent: (id: string, body: Pick<ComponentInput,'name'|'part_number'|'serial_number'|'resource_limit'|'resource_basis'> & {expected_revision:number}) => send<InstalledComponent>(`/registry/components/${encodeURIComponent(id)}`, 'PATCH', body),
-  replace: (id: string, body: {expected_revision: number; removed_on: string; reason: string; replacement: ComponentInput | null}) => send(`/registry/components/${encodeURIComponent(id)}/replace`, 'POST', body),
+  install: (id: string, body: ComponentInstallCommand) => send<InstalledComponent>(`/equipment/${encodeURIComponent(id)}/components`, 'POST', body),
+  updateComponent: (id: string, body: ComponentResourceUpdate) => send<InstalledComponent>(`/registry/components/${encodeURIComponent(id)}`, 'PATCH', body),
+  replace: (id: string, body: ComponentReplacementCommand) => send<{removed:InstalledComponent;installed:InstalledComponent|null}>(`/registry/components/${encodeURIComponent(id)}/replace`, 'POST', body),
   reading: (id: string, body: {expected_revision: number; measured_at: string; usage_value: string; note: string}, photo: File | null) => {
     const data = new FormData(); data.set('payload', JSON.stringify(body)); if (photo) data.set('photo', photo);
     return request<InstalledComponent>(`${base}/registry/components/${encodeURIComponent(id)}/readings`, {method: 'POST', body: data});

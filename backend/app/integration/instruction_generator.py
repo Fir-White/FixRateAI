@@ -181,14 +181,18 @@ def generate(v, command, request):
     if command.expected_model is not None and command.expected_model != model_preferences.selection_token(preference):
         raise HTTPException(409, "Модель изменилась. Проверьте выбор перед генерацией.")
     context = _context(v, command)
+    from app import ai_settings
+    from app.assistant.gigachat_provider import GigaChatFailure
+    credential, credential_source = ai_settings.credentials(v.principal.site_id)
     try:
-        client = service.provider(preference["selection"])
-        result = client.chat([
-            {"role": "system", "content": PROMPT},
-            {"role": "user", "content": json.dumps(context, ensure_ascii=False, default=str)},
-        ], DraftReply, 2000)
+        with ai_settings.site_scope(v.principal.site_id, credential=credential, credential_source=credential_source):
+            client = service.provider(preference["selection"])
+            result = client.chat([
+                {"role": "system", "content": PROMPT},
+                {"role": "user", "content": json.dumps(context, ensure_ascii=False, default=str)},
+            ], DraftReply, 2000)
         result = DraftReply.model_validate(result)
-    except (AITunnelFailure, OllamaFailure, ValidationError, ValueError):
+    except (AITunnelFailure, OllamaFailure, GigaChatFailure, ValidationError, ValueError):
         raise HTTPException(503, "Не удалось получить проект от настроенной модели. Проверьте выбор модели или создайте черновик вручную.") from None
     content, used = _render(result, context["approved_sources"])
     draft = InstructionCreate(

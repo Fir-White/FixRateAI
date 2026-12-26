@@ -37,6 +37,8 @@ TOOLS=(
  Tool('chat_models','Доступные локальные и облачные модели чата','GET','/api/v1/assistant/models',ALL),
  Tool('chat_model_preference','Мой сохранённый выбор модели чата','GET','/api/v1/assistant/model-preference',ALL),
  Tool('chat_model_select','Выбрать мою модель чата для следующих сообщений','POST','/api/v1/assistant/model-preference',ALL,'write',before='chat_model_preference'),
+ Tool('ai_model_settings','Текущая модель GigaChat для ассистента и анализа Excel','GET',P+'/ai/model-settings',('chief_engineer',)),
+ Tool('ai_model_select','Выбрать модель GigaChat для ассистента и анализа Excel','PUT',P+'/ai/model-settings',('chief_engineer',),'write',before='ai_model_settings',optional_secrets=('api_key',)),
  Tool('tasks_analyze','Полный серверный анализ незавершённых заданий: сроки, нагрузка, бизнес-дубли и единицы норм','GET','/api/v1/assistant/workspace/task-analysis',agents=('assistant','planner','photo')),
  Tool('maintenance_catalog_read','Читаю действующие регламенты и операции ТО','GET','/api/v1/assistant/workspace/maintenance-catalog'),
  Tool('work_order_analytics','Рейтинг оборудования и исполнителей по нарядам или сравнение двух периодов планирования','GET','/api/v1/assistant/workspace/work-order-analytics',agents=('assistant',)),
@@ -86,11 +88,14 @@ TOOLS=(
  Tool('portfolio_list','Сохранённые общие планы','GET',P+'/portfolio-plans',(*PLAN,'director')),
  Tool('portfolio_preview','Рассчитать общий состав без записи','POST',P+'/portfolio-plans/preview',PLAN),
  Tool('portfolio_save','Сохранить рассчитанный общий план','POST',P+'/portfolio-plans',EDIT,'write'),
+ Tool('portfolio_monthly_check','Проверить точные месячные версии на годовой состав и пересечения без записи','GET',P+'/portfolio-plans/{identity}/monthly-check',(*PLAN,'director')),
+ Tool('portfolio_monthly_assembly','Сохранить новый годовой черновик из точных месячных версий без выпуска','POST',P+'/portfolio-plans/{identity}/monthly-assembly',EDIT,'write'),
+ Tool('portfolio_workbook_evidence','Сводка подтверждённых ссылок Excel в точной версии общего плана','GET',P+'/portfolio-plans/{identity}/workbook-evidence',('chief_engineer',)),
  Tool('draft_list','Планы из каталога','GET',P+'/draft-plans',(*PLAN,'director')),
  Tool('draft_read','Выбранная версия и сводка плана','GET',P+'/draft-plans/{identity}',(*PLAN,'director')),
  Tool('draft_occurrences','Страница работ выбранной версии','GET',P+'/draft-plans/{identity}/occurrences',(*PLAN,'director')),
  Tool('draft_policy','Параметры версии плана','GET',P+'/draft-plans/{identity}/policy',(*PLAN,'director')),
- Tool('draft_load','Проверить нагрузку одной версии','POST',P+'/draft-plans/{identity}/load-preview',PLAN),
+ Tool('draft_load','Проверить нагрузку одной версии','POST',P+'/draft-plans/{identity}/load-preview',(*PLAN,'director')),
  Tool('draft_policy_edit','Изменить параметры новой версией','POST',P+'/draft-plans/{identity}/policy',EDIT,'write',before='draft_read'),
  Tool('draft_place','Разместить или закрепить сегмент','POST',P+'/draft-plans/{identity}/placements',EDIT,'write',before='draft_read'),
  Tool('draft_undo_preview','Возможность отмены собственного изменения','GET',P+'/draft-plans/{identity}/undo',EDIT),
@@ -200,7 +205,9 @@ def describe(app,tool):
             from app.schemas.registry import UsageReading
             props['body']['properties']['payload']=UsageReading.model_json_schema()
         for name in file_fields(app,tool):
-            props['body']['properties'][name]=dict(type='string',format='uuid',description='ID уже прикреплённого файла из контекста диалога; не путь и не URL')
+            item=dict(type='string',format='uuid',description='ID личного вложения, не путь и не URL')
+            props['body']['properties'][name]=(dict(type='array',items=item,minItems=1,maxItems=10)
+                                              if tool.name=='document_analysis_create' and name=='file' else item)
         for name in (*tool.secrets,*tool.optional_secrets):
             props['body']['properties'][name]=dict(type='string',const=HUMAN_SECRET,description='Пользователь введёт секрет только в карточке подтверждения. Никогда не запрашивать его в тексте чата.')
             props['body']['required']=[k for k in props['body'].get('required',[]) if k!=name]
@@ -256,8 +263,12 @@ def validate_arguments(app,tool,arguments):
                     continue
                 if field.name in files:
                     if raw[field.name] is None and field.field_info.is_required():raise HTTPException(422,'Нужно вложение '+field.name)
-                    try:body[field.name]=str(__import__('uuid').UUID(str(raw[field.name]))) if raw[field.name] is not None else None
-                    except ValueError:raise HTTPException(422,'Для файла нужен ID прикреплённого вложения') from None
+                    try:
+                        if tool.name=='document_analysis_create' and field.name=='file':
+                            if not isinstance(raw[field.name],list) or not 1<=len(raw[field.name])<=10:raise ValueError()
+                            body[field.name]=[str(__import__('uuid').UUID(str(value))) for value in raw[field.name]]
+                        else:body[field.name]=str(__import__('uuid').UUID(str(raw[field.name]))) if raw[field.name] is not None else None
+                    except (TypeError,ValueError):raise HTTPException(422,'Для файла нужен ID прикреплённого вложения') from None
                 else:
                     val,errors=field.validate(raw[field.name],{},loc=('body',field.name))
                     if errors:raise HTTPException(422,'Проверьте поле '+field.name)
@@ -274,6 +285,13 @@ def validate_arguments(app,tool,arguments):
             # transport. Materializing defaults would turn omitted fields into
             # explicit null resets and fail the second strict model validation.
             result['body']=jsonable_encoder(body,exclude_unset=True)
+            if tool.name in ('component_edit','component_install','component_replace'):
+                # These fields are excluded from legacy ORM/XLSX dumps, not
+                # from the already validated assistant transport command.
+                for key in {'calendar_resource','idempotency_key'} & body.model_fields_set:
+                    result['body'][key]=jsonable_encoder(getattr(body,key))
+                if tool.name=='component_replace' and body.replacement is not None and 'calendar_resource' in body.replacement.model_fields_set:
+                    result['body']['replacement']['calendar_resource']=jsonable_encoder(body.replacement.calendar_resource)
     elif 'body' in arguments and arguments['body'] is not None:raise HTTPException(422,'Этот инструмент не принимает body')
     if len(json.dumps(result,ensure_ascii=False))>40000:raise HTTPException(413,'Слишком большая команда')
     return result
@@ -360,6 +378,21 @@ def protected_result(tool_name,value):
         mime='application/json',protected=True),
         note='Код доступен только в защищённом просмотре с текущей проверкой прав; значение не передаётся модели и не сохраняется в диалоге.')
 
+WORKBOOK_DIFF_TOOLS = frozenset(('workbook_version_diff', 'workbook_replacement_preview'))
+
+
+def _workbook_diff_summary(payload, *, saved):
+    base = payload['base']
+    target = payload['target']
+    query = {'book': payload['book_id'], 'version': target['version'] if saved else base['version']}
+    if saved and target['version'] != base['version']:
+        query['compare'] = base['version']
+    return dict(base={'version': base['version']}, target={'version': target['version']},
+                total=payload['total'], same_bytes=payload['same_bytes'], items=[],
+                resource=dict(url='/planning?'+urlencode(query), mime='text/html', protected=True,
+                              title='Сравнение версий Excel' if 'compare' in query else 'Открыть сохранённую версию Excel'))
+
+
 async def invoke(app,tool,args,headers):
     # ASGI transport never opens a socket or forwards cookies to the model/provider.
     if tool.name in ('site_switch','session_logout') and COOKIE_EFFECTS.get() is None:raise HTTPException(403,'Изменение сессии требует подтверждения пользователя')
@@ -370,12 +403,15 @@ async def invoke(app,tool,args,headers):
         path=path.replace('{'+key+'}',encoded)
     if re.search(r'[{}]',path):raise HTTPException(422,'Не указан идентификатор')
     options=dict(params=args.get('query',{}),headers=headers)
+    if tool.name in WORKBOOK_DIFF_TOOLS:
+        options['params'] = dict(options['params'], summary_only=True, offset=0, limit=1)
     if multipart(app,tool):
-        files={};data={}
+        files=[];data={}
         for key,value in args.get('body',{}).items():
             if value is None:continue
             if key in file_fields(app,tool):
-                row,blob=content(app,value);files[key]=(row['original_name'],blob,row['mime_type'])
+                for identity in value if isinstance(value,list) else [value]:
+                    row,blob=content(app,identity);files.append((key,(row['original_name'],blob,row['mime_type'])))
             else:data[key]=str(value)
         options.update(data=data,files=files or None)
     else:options['json']=args.get('body')
@@ -394,6 +430,92 @@ async def invoke(app,tool,args,headers):
         raise HTTPException(response.status_code,detail if isinstance(detail,str) else 'Проверьте поля команды')
     # Filter secret output BEFORE any projection/text slicing or persistence.
     payload=protected_result(tool.name,payload)
+    if tool.name=='training_plan_read':
+        for key in ("jobs","unplaced"):
+            for job in payload.get(key) or []:
+                job.pop("title",None)
+                job.pop("kind",None)
+    if tool.name=='document_source_calendar':
+        plan=payload.get("calendar")
+        payload=dict(calendar=None if not plan else {
+            **{k:plan[k] for k in ("month","capacity","reserve","minutes","count","overload")},
+            "days":[dict(date=d["date"],minutes=d["minutes"],segments=len(d["jobs"])) for d in plan["days"]],
+            "excluded":len(plan["excluded"]),"preliminary":True,
+            "clarifications":len(plan.get("clarifications") or [])})
+    if tool.name=='document_clarifications':
+        payload=dict(
+            profile_signature=payload.get("profile_signature"),
+            items=[dict(id=item.get("id"),kind=item.get("kind"),status=item.get("status"),
+                        revision=item.get("revision"),
+                        affected_rows=len(item.get("affected_rows") or []),
+                        options=item.get("options") or [],option=item.get("option"),
+                        blocking=item.get("blocking")) for item in payload.get("items") or []],
+            history_count=len(payload.get("history") or []),
+        )
+    if tool.name=='document_clarification_resolve':
+        payload=dict(clarification_id=payload.get("clarification_id"),status=payload.get("status"),
+                     state=payload.get("state"),revision=payload.get("revision"),rule_id=payload.get("rule_id"))
+    if tool.name=='document_staffing':
+        current=payload.get("current") or {}
+        payload=dict(month=payload.get("month"),workers=payload.get("workers"),
+                     available_workers=payload.get("available_workers"),
+                     known_minutes=payload.get("known_minutes"),
+                     unknown_operations=payload.get("unknown_operations"),
+                     blocked_operations=payload.get("blocked_operations"),
+                     unknown_note=payload.get("unknown_note"),
+                     current={k:current.get(k) for k in ("workers","capacity_per_shift","capacity_per_day",
+                         "known_required_minutes","peak_day_minutes","peak_percent","overloaded_days",
+                         "deficit_minutes","deficit_hours","sufficient_known","required_workers_lower_bound")},
+                     scenarios=[{k:item.get(k) for k in ("workers","capacity_per_day","peak_percent",
+                         "overloaded_days","deficit_minutes","sufficient_known")} for item in payload.get("scenarios") or []],
+                     lower_bound_note=payload.get("lower_bound_note"))
+    if tool.name=='document_analysis_candidates':
+        payload=dict(total=payload.get('total',0),offset=payload.get('offset',0),
+            items=[dict(id=row.get('id'),kind=row.get('kind'),status=row.get('status'),
+                        effect=row.get('effect'),waiting=bool(row.get('awaiting_system')),
+                        foreign_site=bool(row.get('foreign_site')),registry_conflict=bool(row.get('registry_conflict')),
+                        calendar_issue=bool(row.get('calendar_issue')))
+                   for row in (payload.get('items') or []) if isinstance(row,dict)])
+    if tool.name=='document_candidate_matches':
+        payload=dict(state=payload.get('state','unknown'),preview_sha256=payload.get('preview_sha256'),
+                     matches=[{key:item[key] for key in ('equipment_id','revision') if key in item}
+                              for item in payload.get('matches',[])])
+    if tool.name in ('document_analysis_list','document_analysis_read','document_analysis_cancel','document_analysis_retry','document_analysis_undo','document_analysis_delete'):
+        if tool.name=='document_analysis_list' and isinstance(payload,dict):
+            payload.pop('external_available',None)
+        records = payload.get('items',[]) if tool.name=='document_analysis_list' and isinstance(payload,dict) else [payload]
+        for record in records:
+            if isinstance(record,dict):
+                record.pop('filename',None)
+            if isinstance(record,dict) and isinstance(record.get('manifest'),dict):
+                # Sheet names and future extracted fields are document content,
+                # not an automatic grant to send that content to a model.
+                manifest=record['manifest']
+                record['manifest']={key:manifest[key] for key in ('schema','blocks_total','blocks_finished','stage','issues',
+                                    'progress','mapped','reused_blocks',
+                                    'created_equipment','created_systems','updated_equipment','registry_conflicts',
+                                    'school_operations','school_created_operations','school_excluded','school_system_created',
+                                    'undone','cancelled_orders','preserved_equipment','retired_equipment','retired_systems','restored_equipment')
+                                    if key in manifest}
+                if isinstance(record['manifest'].get('issues'),list):
+                    record['manifest']['issues']=[issue if isinstance(issue,str) else issue.get('code','UNKNOWN')
+                                                  for issue in record['manifest']['issues']]
+    if tool.name in WORKBOOK_DIFF_TOOLS:
+        payload = _workbook_diff_summary(payload, saved=tool.name == 'workbook_version_diff')
+    if tool.name == 'portfolio_preview' and isinstance(payload,dict) and 'workbook_evidence' in payload:
+        payload['workbook_evidence_count']=len(payload.pop('workbook_evidence'))
+    if tool.name == 'portfolio_workbook_evidence':
+        payload=dict(evidence_count=len(payload.get('items',[])),navigate_to='/planning?'+urlencode(dict(
+            mode='requirements',portfolio=args['path']['identity'],portfolio_revision=args['query']['revision'])))
+    if tool.name == 'portfolio_monthly_assembly' and isinstance(payload,dict) and payload.get('draft_id'):
+        payload=dict(data=payload,navigate_to='/planning?'+urlencode(dict(
+            mode='requirements',portfolio=payload['draft_id'],portfolio_revision=payload['revision'])))
+    if tool.name in ('planning_workspace_create','planning_workspace_update','planning_workspace_select_plan') and isinstance(payload,dict) and payload.get('workspace_id'):
+        payload=dict(data=payload,navigate_to='/planning?'+urlencode(dict(
+            mode='workspace',workspace=payload['workspace_id'])))
+    if tool.name == 'optimization_placements' and isinstance(payload,dict):
+        for item in payload.get('comparison',{}).values():
+            item.pop('workbook_evidence',None)
     if args.get('view'):
         view=args['view'];selected=payload
         for key in view['path']:
@@ -415,6 +537,54 @@ async def invoke(app,tool,args,headers):
     return payload
 
 async def preflight(app,tool,args,headers,*,assignment_summary=None):
+    if tool.name == 'document_analysis_create':
+        rows=[owned(app,identity) for identity in args['body']['file']]
+        def multipart_filename(value):
+            # HTTPX applies HTML form escaping; multipart parsing retains these
+            # percent sequences in the filename, but unescapes backslashes.
+            return ''.join(f'%{ord(c):02X}' if c=='"' or ord(c)<32 and ord(c)!=27 else c for c in value)
+        source=[(multipart_filename(row['original_name']),row['sha256']) for row in rows]
+        text=json.dumps(source,ensure_ascii=False)+(':external-consent' if args['body'].get('external_consent') else '')
+        return dict(input_digest=hashlib.sha256(text.encode()).hexdigest())
+    if tool.name == 'workbook_norm_decide':
+        read = next(t for t in TOOLS if t.name == 'workbook_norm_review')
+        query = {key:args['query'][key] for key in ('sheet','link_revision')}
+        body = args['body']
+        async def norm(query):
+            return await invoke(app, read, validate_arguments(app, read, dict(path=args['path'], query=query)), headers)
+        current = await norm(query)
+        if (current['decision_revision'] != body['expected_revision']
+                or (current.get('candidate') or {}).get('id') != body['candidate_id']):
+            raise HTTPException(409, 'Основание или решение изменились. Сверьте строку заново.')
+        result = dict(source=current['source'], decision_revision=current['decision_revision'], candidate=current['candidate'])
+        if body['action'] == 'correct':
+            alternative = await norm(dict(query, replacement_binding_id=body.get('replacement_binding_id')))
+            result['replacement'] = alternative.get('candidate')
+            if not result['replacement'] or result['replacement']['id'] != body.get('replacement_candidate_id'):
+                raise HTTPException(409, 'Альтернативное основание изменилось.')
+        return result
+    if tool.name == 'workbook_row_links_save':
+        read = next(t for t in TOOLS if t.name == 'workbook_row_links_preview')
+        body = {key:value for key,value in args['body'].items() if key != 'request_id'}
+        preview = await invoke(app, read, validate_arguments(app, read, dict(path=args['path'], body=body)), headers)
+        if not preview['can_confirm']:
+            raise HTTPException(409, 'Сопоставление содержит конфликт. Сверьте строки или редакции.')
+        return {key: preview[key] for key in ('source_sha256','revision','links')}
+    if tool.name == 'workbook_preparation_save' and args['body'].get('confirmation_token'):
+        read = next(t for t in TOOLS if t.name == 'workbook_preparation_preview')
+        body = args['body']
+        preview = await invoke(app, read, validate_arguments(app, read,
+            dict(path=args['path'], body=body['settings'])), headers)
+        if preview['confirmation_token'] != body['confirmation_token']:
+            raise HTTPException(409, 'Предпросмотр календаря устарел. Проверьте график ещё раз.')
+        return {key: preview[key] for key in ('added', 'changed', 'unselected', 'issue_count')}
+    if tool.name == 'workbook_delete':
+        read = next(t for t in TOOLS if t.name == 'workbook_versions')
+        versions = await invoke(app, read, validate_arguments(app, read, dict(path=args['path'])), headers)
+        latest = versions['items'][0]
+        if latest['version'] != args['query']['expected_version']:
+            raise HTTPException(409, 'Книга изменилась. Проверьте её последнюю версию.')
+        return latest
     if tool.name in ('started_instruction_propose','started_instruction_confirm'):
         proposing=tool.name=='started_instruction_propose'
         target='started_instruction_preview' if proposing else 'started_instruction_proposals'
@@ -477,6 +647,16 @@ async def preflight(app,tool,args,headers,*,assignment_summary=None):
             raise HTTPException(409,'Предпросмотр таблицы устарел или содержит блокировки')
         if snapshot['requires_assigned_confirmation']!=body.get('confirm_assigned',False):
             raise HTTPException(409,'Перенос назначенного наряда требует отдельного подтверждения')
+        return snapshot
+    if tool.name=='document_analysis_delete':
+        read=next(t for t in TOOLS if t.name=='document_analysis_read')
+        snapshot=await invoke(app,read,validate_arguments(app,read,
+            {'path':{'analysis_id':args['path']['analysis_id']}}),headers)
+        if not snapshot.get('deletable'):
+            raise HTTPException(409,'Документ сейчас нельзя удалить: дождитесь завершения анализа и убедитесь, что он загружен в «Документы объекта».')
+        if snapshot.get('revision') != args['body'].get('expected_revision'):
+            raise HTTPException(409,'Состояние документа изменилось. Обновите подтверждение удаления.')
+        args['body']['delete_token']=snapshot.get('delete_token')
         return snapshot
     if not tool.before:return None
     before=next(t for t in TOOLS if t.name==tool.before)

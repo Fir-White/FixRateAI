@@ -160,6 +160,10 @@ def explain_configuration(
                                    valid_from=valid_first.isoformat(),
                                    valid_until=valid_last.isoformat() if valid_last else None)
     result['semantics'] = _semantics(pattern)
+    if configuration.get('executions_per_day',1)!=1:
+        result.update(status='blocked',reason='Use the requirements ledger for the exact execution slots of this regulation.')
+        result['semantics']['range_applies_to']='not_calculated_without_execution_slots'
+        return result
     if basis == 'after_accepted_completion':
         result.update(status='blocked', reason='Actual accepted-completion history is required for this calendar basis.')
         result['semantics']['range_applies_to'] = 'not_calculated_without_accepted_history'

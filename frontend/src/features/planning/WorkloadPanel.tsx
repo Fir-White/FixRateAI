@@ -37,7 +37,7 @@ export function WorkloadPanel({year, month}: {year: number; month: number}) {
       <div className="fr-workload-summary" aria-label="Итоги расчёта">
         <Card><span>Обязательных работ</span><strong>{data.total_occurrences}</strong></Card>
         <Card><span>К назначению</span><strong>{data.unassigned_occurrences}</strong></Card>
-        <Card><span>Дней с дефицитом часов</span><strong>{data.deficit_days}</strong></Card>
+        <Card><span>Дней с выявленным дефицитом</span><strong>{data.deficit_days}</strong></Card>
         <Card><span>Дней с неполными данными</span><strong>{data.incomplete_days}</strong></Card>
       </div>
       <Callout tone="warning">Количество людей — нижняя оценка. Свободные часы учитывают занятость на других объектах. Квалификации и общий свободный интервал бригады проверяются при подборе конкретной работы.</Callout>

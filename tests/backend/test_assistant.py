@@ -234,8 +234,11 @@ def test_catalog_is_explicit_and_each_tool_has_real_typed_endpoint(assistant_cas
         schema=describe(app,tool)
         assert schema['inputSchema']['additionalProperties'] is False
         assert schema['annotations']['readOnlyHint']==(tool.mode=='read')
-    personal={'site_switch','session_logout','profile_email','notifications_read_all','notifications_clear','notification_delete','notification_read','chat_model_select'}
-    assert all(t.mode=='read' or t.name in personal for t in available(app,'director').values())
+    personal={'site_switch','session_logout','profile_email','notifications_read_all','notifications_clear','notification_delete','notification_read','chat_model_select',
+              'procurement_reminder_save','component_reminder_save','procurement_line_save',
+              'annual_procurement_supplier_create','annual_procurement_item_create','annual_procurement_item_order','annual_procurement_item_receive'}
+    assert all(t.mode=='read' or t.name in personal for t in available(app,'director').values()), [
+        t.name for t in available(app,'director').values() if t.mode!='read' and t.name not in personal]
     assert 'photo_review' not in available(app,'executor','photo')
     assert 'equipment_create' not in available(app,'chief_engineer','photo')
 
@@ -373,8 +376,11 @@ def test_director_can_chat_but_only_personal_mutations_are_exposed(runtime):
         t=thread(client)
         assert client.get(B+'/conversations/'+t).status_code==200
         tools=rpc(client,'tools/list').json()['result']['tools']
-        personal={'site_switch','session_logout','profile_email','notifications_read_all','notifications_clear','notification_delete','notification_read','chat_model_select'}
-        assert tools and all(t['annotations']['readOnlyHint'] or t['name'] in personal for t in tools)
+        personal={'site_switch','session_logout','profile_email','notifications_read_all','notifications_clear','notification_delete','notification_read','chat_model_select',
+                  'procurement_reminder_save','component_reminder_save','procurement_line_save',
+                  'annual_procurement_supplier_create','annual_procurement_item_create','annual_procurement_item_order','annual_procurement_item_receive'}
+        assert tools and all(t['annotations']['readOnlyHint'] or t['name'] in personal for t in tools), [
+            t['name'] for t in tools if not t['annotations']['readOnlyHint'] and t['name'] not in personal]
         assert rpc(client,'tools/call',dict(name='equipment_create',arguments={})).json()['error']['code']==-32602
 
 def test_director_can_rename_and_pin_own_chat_without_granting_operational_writes(assistant_case):

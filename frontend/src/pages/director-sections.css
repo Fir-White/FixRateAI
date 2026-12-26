@@ -1,0 +1,37 @@
+.director-procurement-layout,
+.director-statistics-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.director-panel { display: grid; gap: 12px; min-width: 0; padding: clamp(14px, 2.1vw, 24px); }
+.director-panel h2 { color: var(--color-ink); font-size: 19px; line-height: 1.25; font-weight: 600; }
+.director-panel-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 18px; }
+.director-panel-heading > a { font-size: 13px; padding-block: 6px; }
+.director-statistics .e3-workday-signals { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.director-statistics .e3-workday-signals > a { min-height: 56px; }
+
+.director-panel .schedule-files__row { grid-template-columns: minmax(0, 1fr) auto; text-align: start; }
+.director-panel .schedule-files__row strong { overflow-wrap: anywhere; }
+.director-panel.workbook-review details { margin: 0; }
+
+.director-stage-list a,
+.director-equipment > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: baseline; }
+.director-stage-list a { min-height: 42px; padding-block: 5px; color: var(--color-ink-soft); font-size: 13px; }
+.director-stage-list a:hover { color: var(--color-ink); }
+.director-stage-list a:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 3px; }
+.director-stage-list strong, .director-equipment dd { color: var(--color-accent); font-variant-numeric: tabular-nums; }
+.director-stage-bar { grid-column: 1 / -1; height: 4px; border-radius: 8px; overflow: hidden; background: var(--color-line); }
+.director-stage-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--color-accent); }
+
+.director-equipment > div { border-top: 1px solid var(--color-line); padding-block: 10px; font-size: 14px; }
+.director-equipment dt { color: var(--color-ink-soft); }
+.director-equipment dd { font-size: 17px; }
+.director-attention { min-width: 0; }
+
+@media (max-width: 767px) {
+  .director-procurement-layout, .director-statistics-layout { grid-template-columns: minmax(0, 1fr); }
+  .director-statistics .e3-workday-signals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

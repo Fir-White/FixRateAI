@@ -12,14 +12,15 @@ from tests.backend.test_runtime_integration import runtime,PREFIX
 
 
 @pytest.fixture
-def managed(runtime):
+def managed(runtime,request):
     engine,app=runtime
     site,user,system=uuid4(),uuid4(),uuid4()
     marker=uuid4().hex
     email=f'management-{marker}@example.test'
     with engine.begin() as c:
         password=c.scalar(text("SELECT password_hash FROM users WHERE email='fixrate-demo-admin@example.test'"))
-        c.execute(text("INSERT INTO sites(site_id,name) VALUES (:id,:name)"),dict(id=site,name='Managed test '+marker))
+        c.execute(text("INSERT INTO sites(site_id,name,is_training) VALUES (:id,:name,:school)"),
+                  dict(id=site,name='Managed test '+marker,school=getattr(request,"param",False)))
         c.execute(text('INSERT INTO users(user_id,full_name,email,password_hash) VALUES (:id,:name,:email,:password)'),dict(id=user,name='Managed admin',email=email,password=password))
         c.execute(text("INSERT INTO site_memberships(site_id,user_id,role) VALUES (:site,:user,'admin')"),dict(site=site,user=user))
         c.execute(text("INSERT INTO engineering_systems(system_id,site_id,code,name) VALUES (:id,:site,'MANAGED','Managed system')"),dict(id=system,site=site))
@@ -48,7 +49,10 @@ def managed(runtime):
             for table in ('published_catalog_tasks','published_catalog_obligations','draft_publications','draft_publication_proposals'):
                 c.execute(text(f'DELETE FROM {table} WHERE site_id=:site'),dict(site=site))
             users=list(c.scalars(text('SELECT user_id FROM site_memberships WHERE site_id=:site UNION SELECT user_id FROM employment_applications WHERE site_id=:site'),dict(site=site)))
-            for table in ['draft_optimization_runs','planning_draft_versions','catalog_operation_decisions','regulation_catalog_imports','maintenance_notifications','planning_runs','evidence_files','checklist_results','work_readings','acceptance_reviews','ai_quality_checks','work_reports','work_assignments','work_order_equipment','work_orders','schedule_entries','schedule_plans','incident_reports','orchestration_decisions','forecast_runs','rule_equipment','rule_required_skills','maintenance_rules','checklist_templates','regulation_editions','regulation_documents','operation_templates','equipment','engineering_systems','crew_members','crews','availability_slots','employee_shift_rules','user_skills','employment_applications','site_join_codes','fixrate_sessions','audit_events','site_memberships']:
+            for table in ('component_lifecycle_commands','reminder_command_receipts','component_reminder_settings','procurement_reminder_settings',
+                          'site_ai_settings','procurement_command_receipts','procurement_line_versions','procurement_sheets'):
+                c.execute(text(f'DELETE FROM {table} WHERE site_id=:site'),dict(site=site))
+            for table in ['draft_optimization_runs','planning_draft_versions','workbook_catalog_sources','catalog_operation_decisions','regulation_catalog_imports','maintenance_notifications','planning_runs','evidence_files','checklist_results','work_readings','acceptance_reviews','ai_quality_checks','work_reports','work_assignments','work_order_equipment','work_orders','schedule_entries','schedule_plans','incident_reports','orchestration_decisions','forecast_runs','rule_equipment','rule_required_skills','maintenance_rules','checklist_templates','regulation_editions','regulation_documents','operation_templates','equipment','engineering_systems','crew_members','crews','availability_slots','employee_shift_rules','user_skills','employment_applications','site_join_codes','fixrate_sessions','audit_events','training_site_workers','site_memberships']:
                 c.execute(text(f'DELETE FROM {table} WHERE site_id=:site'),dict(site=site))
             c.execute(text('DELETE FROM sites WHERE site_id=:site'),dict(site=site))
             for identity in users: c.execute(text('DELETE FROM users WHERE user_id=:id'),dict(id=identity))
@@ -302,6 +306,96 @@ def test_disabled_membership_stays_out_of_site_selection(managed,monkeypatch):
             db.execute(text('DELETE FROM fixrate_sessions WHERE site_id=:site'),dict(site=other))
             db.execute(text('DELETE FROM site_memberships WHERE site_id=:site'),dict(site=other))
             db.execute(text('DELETE FROM sites WHERE site_id=:site'),dict(site=other))
+
+
+def test_chief_engineer_creates_accounts_activates_deactivates_and_resets_password(managed):
+    engine,app,admin,login,ids=managed
+    chief=admin.chief
+    password='Created-password-1234'
+    def sign_in(address,secret):
+        client=TestClient(app)
+        response=client.post('/api/v1/auth/login',json=dict(email=address,password=secret))
+        assert response.status_code==200,response.text
+        client.headers['X-CSRF-Token']=response.json()['csrfToken']
+        return client
+    email=f'created-{uuid4().hex}@example.test'
+    created=chief.post(PREFIX+'/management/staff',json=dict(
+        full_name='Created worker',email=email,password=password,role='executor',is_active=True,
+        employed_from=date.today().isoformat()))
+    assert created.status_code==201,created.text
+    identity=created.json()['user_id']
+    duplicate=chief.post(PREFIX+'/management/staff',json=dict(
+        full_name='Duplicate',email=email.upper(),password=password,role='executor',is_active=True))
+    assert duplicate.status_code==409,duplicate.text
+    employee=next(row for row in chief.get(PREFIX+'/management/workforce').json()['staff']
+                  if row['user_id']==identity)
+    assert employee['account_is_active'] is True and employee['account_revision']==1
+    with closing(sign_in(email,password)) as person:
+        assert person.get('/api/v1/auth/session').status_code==200
+    renamed=f'renamed-{uuid4().hex}@example.test'
+    account=chief.put(PREFIX+f'/management/staff/{identity}/account',json=dict(
+        expected_revision=1,full_name='Renamed worker',email=renamed,is_active=True))
+    assert account.status_code==200 and account.json()['revision']==2,account.text
+    stale=chief.put(PREFIX+f'/management/staff/{identity}/account',json=dict(
+        expected_revision=1,full_name='Stale',email=renamed,is_active=True))
+    assert stale.status_code==409,stale.text
+    with closing(sign_in(renamed,password)) as person:
+        disabled=chief.put(PREFIX+f'/management/staff/{identity}/account',json=dict(
+            expected_revision=2,full_name='Renamed worker',email=renamed,is_active=False))
+        assert disabled.status_code==200 and disabled.json()['revision']==3,disabled.text
+        assert person.get('/api/v1/auth/session').status_code in (401,403)
+    denied=TestClient(app).post('/api/v1/auth/login',json=dict(email=renamed,password=password))
+    assert denied.status_code in (401,403)
+    restored=chief.put(PREFIX+f'/management/staff/{identity}/account',json=dict(
+        expected_revision=3,full_name='Renamed worker',email=renamed,is_active=True))
+    assert restored.status_code==200 and restored.json()['revision']==4
+    with closing(sign_in(renamed,password)) as person:
+        assert person.get('/api/v1/auth/session').status_code==200
+        changed=chief.post(PREFIX+f'/management/staff/{identity}/credentials',json=dict(
+            expected_revision=4,password='Changed-password-5678'))
+        assert changed.status_code==200 and changed.json()['revision']==5,changed.text
+        assert person.get('/api/v1/auth/session').status_code in (401,403)
+    assert TestClient(app).post('/api/v1/auth/login',json=dict(email=renamed,password=password)).status_code in (401,403)
+    assert TestClient(app).post('/api/v1/auth/login',json=dict(email=renamed,password='Changed-password-5678')).status_code==200
+    own=next(row for row in chief.get(PREFIX+'/management/workforce').json()['staff']
+             if row['user_id']==str(ids['chief']))
+    self_off=chief.put(PREFIX+f"/management/staff/{ids['chief']}/account",json=dict(
+        expected_revision=own['account_revision'],full_name=own['full_name'],email=own['email'],is_active=False))
+    assert self_off.status_code==409
+    _,engineer=join(managed,'engineer')
+    with closing(login(engineer)) as worker:
+        forbidden=worker.post(PREFIX+'/management/staff',json=dict(
+            full_name='Forbidden',email=f'forbidden-{uuid4().hex}@example.test',password=password,
+            role='executor',is_active=True))
+        assert forbidden.status_code==403
+
+
+@pytest.mark.parametrize("managed",[True],indirect=True)
+def test_training_roster_scales_with_staff_accounts_and_access(managed):
+    engine,_,admin,login,ids=managed
+    chief=admin.chief
+    created=[]
+    for index in range(5):
+        response=chief.post(PREFIX+'/management/staff',json=dict(
+            full_name=f'Training {index}',email=f'training-{uuid4().hex}@example.test',
+            password='Training-password-1234',role='executor',is_active=True))
+        assert response.status_code==201,response.text
+        created.append(response.json()['user_id'])
+    with engine.connect() as c:
+        rows=dict(c.execute(text("SELECT user_id,slot FROM training_site_workers WHERE site_id=:site"),ids).all())
+    assert sorted(rows.values())==[1,2,3,4,5] and set(created)<={str(key) for key in rows}
+    staff=chief.get(PREFIX+'/management/workforce').json()['staff']
+    person=next(row for row in staff if row['user_id']==created[2])
+    disabled=chief.put(PREFIX+f'/management/staff/{created[2]}',json=dict(
+        expected_revision=person['revision'],role='executor',is_active=False))
+    assert disabled.status_code==200,disabled.text
+    second=next(row for row in staff if row['user_id']==created[3])
+    account_off=chief.put(PREFIX+f'/management/staff/{created[3]}/account',json=dict(
+        expected_revision=second['account_revision'],full_name=second['full_name'],email=second['email'],is_active=False))
+    assert account_off.status_code==200,account_off.text
+    with engine.connect() as c:
+        remaining=set(c.scalars(text("SELECT user_id FROM training_site_workers WHERE site_id=:site"),ids))
+    assert not ({created[2],created[3]}&remaining) and len(remaining)==3
 
 
 def test_chief_engineer_can_extend_equipment_type_reference(managed):

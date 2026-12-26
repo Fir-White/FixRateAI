@@ -3,7 +3,14 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { PerformanceOverview } from "@/features/analyst/PerformanceOverview";
 import { request } from "@/shared/api/request";
 
-vi.mock("@/shared/api/request", () => ({ DEMO_MODE: false, request: vi.fn() }));
+vi.mock("@/shared/api/request", async importOriginal => ({
+  ...await importOriginal<typeof import("@/shared/api/request")>(),
+  DEMO_MODE: false,
+  request: vi.fn(),
+}));
+vi.mock("@/shared/session/SessionContext", () => ({
+  useSession: () => ({ profile: { role: "director", siteId: "site-1", timezone: "Asia/Yekaterinburg" } }),
+}));
 beforeEach(() => { vi.mocked(request).mockReset(); });
 
 const site = {
@@ -56,4 +63,13 @@ it("reports unavailable data without inventing metrics", async () => {
   await act(async () => { render(<PerformanceOverview />); });
   expect(screen.getByRole("alert")).toHaveTextContent("Нет доступа к показателям");
   expect(screen.queryByRole("definition")).not.toBeInTheDocument();
+});
+
+it("shows only the selected site's metrics in the current-site overview", async () => {
+  vi.mocked(request).mockResolvedValue([site, { ...site, siteId: "site-2", siteName: "Другой объект", jobs: 999 }]);
+  render(<PerformanceOverview currentSite />);
+  expect(await screen.findByRole("region", { name: site.siteName })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Другой объект" })).not.toBeInTheDocument();
+  expect(screen.getByText("56.500")).toBeInTheDocument();
+  expect(screen.getByText("Принято в срок")).toBeInTheDocument();
 });

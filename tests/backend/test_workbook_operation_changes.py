@@ -11,8 +11,9 @@ from tests.backend.test_management import config, join
 from tests.backend.test_workbook_instruction_changes import PREFIX, instruction_site, managed, runtime, workbook_instruction_case
 
 
-@pytest.mark.parametrize("mode", ["http", "handed_out", "v4", "v4_lost"],
-                         ids=["new_version", "undated_order_conflict", "confirmed_v4", "lost_v4_receipt"])
+@pytest.mark.parametrize("mode", ["http", "handed_out", "v4", "v4_lost", "mvp_http", "mvp_v4", "mvp_v4_lost"],
+                         ids=["new_version", "undated_order_conflict", "confirmed_v4", "lost_v4_receipt",
+                              "mvp_http", "mvp_confirmed_v4", "mvp_lost_v4_receipt"])
 def test_reviewed_xlsx_creates_new_rule_version_with_an_outbox_event(workbook_instruction_case, instruction_site, mode, monkeypatch):
     managed_case, _, _ = instruction_site
     engine, app, _, login, ids = managed_case
@@ -20,6 +21,9 @@ def test_reviewed_xlsx_creates_new_rule_version_with_an_outbox_event(workbook_in
     chief = admin.chief
     configs = f"{PREFIX}/equipment/{asset}/service-configurations"
     prior, = chief.get(configs).json()
+    mvp=mode.startswith("mvp_")
+    if mvp:
+        mode=mode.removeprefix("mvp_")
     if mode == "http":
         configured = chief.put(f"{configs}/{prior['binding_id']}", json=config(
             date.fromisoformat(prior['valid_from']), operation_id=operation, expected_revision=prior['revision'],
@@ -28,6 +32,8 @@ def test_reviewed_xlsx_creates_new_rule_version_with_an_outbox_event(workbook_in
         assert configured.status_code == 200, configured.text
         prior = configured.json()
         assert prior["checklist"][0]["photo_policy"] == {"before": 2, "after": 1}
+    if mvp:
+        monkeypatch.setenv("FIXRATE_PERMISSION_PROFILE","mvp")
     exported = chief.get(f"{configs}/{prior['binding_id']}/xlsx")
     assert exported.status_code == 200, exported.text
     rows = read_workbook(exported.content)["Правка операции"]
@@ -134,7 +140,7 @@ def test_reviewed_xlsx_creates_new_rule_version_with_an_outbox_event(workbook_in
                 AND entity_type='rule_equipment' AND entity_id=:binding
         """), {"site": ids["site"], "binding": current["binding_id"]}) == 1
 
-    if mode == "http":
+    if mode == "http" and not mvp:
         _, dispatcher = join(managed_case, "dispatcher")
         day = date.fromisoformat(command["effective_from"])
         month = dict(year=day.year, month=day.month)

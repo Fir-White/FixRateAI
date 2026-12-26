@@ -21,6 +21,91 @@
       "title": "AllowedInterval",
       "type": "object"
     },
+    "AssembleMonthlyDraft": {
+      "additionalProperties": false,
+      "properties": {
+        "annual_revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Annual Revision",
+          "type": "integer"
+        },
+        "months": {
+          "items": {
+            "$ref": "#/$defs/DraftRevisionRef"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "title": "Months",
+          "type": "array"
+        },
+        "idempotency_key": {
+          "format": "uuid",
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 2000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "annual_revision",
+        "months",
+        "idempotency_key",
+        "title",
+        "reason"
+      ],
+      "title": "AssembleMonthlyDraft",
+      "type": "object"
+    },
+    "DocumentScope": {
+      "additionalProperties": false,
+      "properties": {
+        "analysis_id": {
+          "format": "uuid",
+          "title": "Analysis Id",
+          "type": "string"
+        },
+        "book_id": {
+          "format": "uuid",
+          "title": "Book Id",
+          "type": "string"
+        },
+        "version": {
+          "exclusiveMinimum": 0,
+          "title": "Version",
+          "type": "integer"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        },
+        "scope_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Scope Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "analysis_id",
+        "book_id",
+        "version",
+        "source_sha256",
+        "scope_sha256"
+      ],
+      "title": "DocumentScope",
+      "type": "object"
+    },
     "DraftPolicy": {
       "additionalProperties": false,
       "properties": {
@@ -145,9 +230,42 @@
           "maxItems": 28,
           "title": "Service Windows",
           "type": "array"
+        },
+        "shift_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShiftBudgetPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "DraftPolicy",
+      "type": "object"
+    },
+    "DraftRevisionRef": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "format": "uuid",
+          "title": "Draft Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "draft_id",
+        "revision"
+      ],
+      "title": "DraftRevisionRef",
       "type": "object"
     },
     "GenerationInput": {
@@ -186,6 +304,16 @@
           "title": "Expansion",
           "type": "string"
         },
+        "composition_axis": {
+          "default": "window",
+          "description": "Отбор по пересечению окна (прежний) или по исходной дате подтверждённого правила. Не меняет допустимые интервалы.",
+          "enum": [
+            "window",
+            "source"
+          ],
+          "title": "Composition Axis",
+          "type": "string"
+        },
         "policy": {
           "$ref": "#/$defs/DraftPolicy"
         }
@@ -198,6 +326,258 @@
         "policy"
       ],
       "title": "GenerationInput",
+      "type": "object"
+    },
+    "MonthlyCheckIssue": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "MISSING_OCCURRENCE",
+            "DUPLICATE_OCCURRENCE",
+            "UNEXPECTED_OCCURRENCE",
+            "OCCURRENCE_CHANGED",
+            "OUTSIDE_SOURCE_PERIOD",
+            "UNPLACED_OCCURRENCE",
+            "INVALID_SEGMENTS",
+            "WORKER_OVERLAP",
+            "EQUIPMENT_OVERLAP"
+          ],
+          "title": "Code",
+          "type": "string"
+        },
+        "occurrence_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Occurrence Id"
+        },
+        "drafts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/DraftRevisionRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Drafts"
+        },
+        "resource_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resource Id"
+        },
+        "previous_segment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonthlySegmentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "segment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonthlySegmentRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "overlap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AllowedInterval"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "MonthlyCheckIssue",
+      "type": "object"
+    },
+    "MonthlyDraftCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "annual": {
+          "$ref": "#/$defs/DraftRevisionRef"
+        },
+        "months": {
+          "items": {
+            "$ref": "#/$defs/DraftRevisionRef"
+          },
+          "title": "Months",
+          "type": "array"
+        },
+        "consistent": {
+          "title": "Consistent",
+          "type": "boolean"
+        },
+        "release_readiness": {
+          "const": "not_checked",
+          "default": "not_checked",
+          "title": "Release Readiness",
+          "type": "string"
+        },
+        "expected_occurrences": {
+          "title": "Expected Occurrences",
+          "type": "integer"
+        },
+        "accounted_once": {
+          "title": "Accounted Once",
+          "type": "integer"
+        },
+        "total_issues": {
+          "title": "Total Issues",
+          "type": "integer"
+        },
+        "issue_counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Issue Counts",
+          "type": "object"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/MonthlyCheckIssue"
+          },
+          "maxItems": 25,
+          "title": "Issues",
+          "type": "array"
+        },
+        "source_observations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonthlySourceObservations"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "annual",
+        "months",
+        "consistent",
+        "expected_occurrences",
+        "accounted_once",
+        "total_issues",
+        "issue_counts",
+        "issues"
+      ],
+      "title": "MonthlyDraftCheck",
+      "type": "object"
+    },
+    "MonthlySegmentRef": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "format": "uuid",
+          "title": "Draft Id",
+          "type": "string"
+        },
+        "revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "occurrence_id": {
+          "format": "uuid",
+          "title": "Occurrence Id",
+          "type": "string"
+        },
+        "segment_id": {
+          "format": "uuid",
+          "title": "Segment Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "revision",
+        "occurrence_id",
+        "segment_id"
+      ],
+      "title": "MonthlySegmentRef",
+      "type": "object"
+    },
+    "MonthlySourceObservations": {
+      "additionalProperties": false,
+      "properties": {
+        "year": {
+          "maximum": 9999,
+          "minimum": 1,
+          "title": "Year",
+          "type": "integer"
+        },
+        "months": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 12,
+          "title": "Months",
+          "type": "array"
+        },
+        "undated_facts": {
+          "minimum": 0,
+          "title": "Undated Facts",
+          "type": "integer"
+        },
+        "outside_year_facts": {
+          "minimum": 0,
+          "title": "Outside Year Facts",
+          "type": "integer"
+        },
+        "invalid_versions": {
+          "maximum": 12,
+          "minimum": 0,
+          "title": "Invalid Versions",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "year",
+        "months",
+        "undated_facts",
+        "outside_year_facts",
+        "invalid_versions"
+      ],
+      "title": "MonthlySourceObservations",
       "type": "object"
     },
     "PlanIssue": {
@@ -284,6 +664,25 @@
         },
         "policy": {
           "$ref": "#/$defs/DraftPolicy"
+        },
+        "workbook_evidence": {
+          "items": {
+            "$ref": "#/$defs/WorkbookEvidenceClaim"
+          },
+          "maxItems": 100,
+          "title": "Workbook Evidence",
+          "type": "array"
+        },
+        "workspace_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -366,6 +765,13 @@
         "requirements_sha256": {
           "title": "Requirements Sha256",
           "type": "string"
+        },
+        "workbook_evidence": {
+          "items": {
+            "$ref": "#/$defs/WorkbookEvidenceFact"
+          },
+          "title": "Workbook Evidence",
+          "type": "array"
         }
       },
       "required": [
@@ -389,6 +795,17 @@
     "RequirementsRequest": {
       "additionalProperties": false,
       "properties": {
+        "document_scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DocumentScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "starts_on": {
           "format": "date",
           "title": "Starts On",
@@ -455,6 +872,32 @@
           ],
           "title": "State",
           "type": "string"
+        },
+        "source_month": {
+          "anyOf": [
+            {
+              "pattern": "^\\d{4}-(0[1-9]|1[0-2])$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Month"
+        },
+        "expected_source_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Source Sha256"
         }
       },
       "required": [
@@ -533,6 +976,39 @@
       "title": "ServiceWindow",
       "type": "object"
     },
+    "ShiftBudgetPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "const": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "accounted_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Accounted Minutes",
+          "type": "integer"
+        },
+        "planned_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Planned Minutes",
+          "type": "integer"
+        },
+        "booking_charge_rule": {
+          "const": "all_known_intervals",
+          "title": "Booking Charge Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format_version",
+        "accounted_minutes",
+        "planned_minutes",
+        "booking_charge_rule"
+      ],
+      "title": "ShiftBudgetPolicy",
+      "type": "object"
+    },
     "WorkOccurrence": {
       "additionalProperties": false,
       "properties": {
@@ -608,6 +1084,20 @@
           ],
           "title": "Source Slot",
           "type": "string"
+        },
+        "execution_slot": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution Slot"
         },
         "date_basis": {
           "default": "source_january",
@@ -830,6 +1320,247 @@
         "policy_note"
       ],
       "title": "WorkOccurrence",
+      "type": "object"
+    },
+    "WorkbookEvidenceClaim": {
+      "additionalProperties": false,
+      "properties": {
+        "book_id": {
+          "format": "uuid",
+          "title": "Book Id",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        },
+        "sheet": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Sheet",
+          "type": "string"
+        },
+        "address": {
+          "pattern": "^[A-Z]{1,3}[1-9][0-9]{0,6}$",
+          "title": "Address",
+          "type": "string"
+        },
+        "link_revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Link Revision",
+          "type": "integer"
+        },
+        "requirement_id": {
+          "format": "uuid",
+          "title": "Requirement Id",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "book_id",
+        "version",
+        "source_sha256",
+        "sheet",
+        "address",
+        "link_revision",
+        "requirement_id",
+        "reason"
+      ],
+      "title": "WorkbookEvidenceClaim",
+      "type": "object"
+    },
+    "WorkbookEvidenceFact": {
+      "additionalProperties": false,
+      "properties": {
+        "book_id": {
+          "format": "uuid",
+          "title": "Book Id",
+          "type": "string"
+        },
+        "version": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        },
+        "sheet": {
+          "maxLength": 255,
+          "minLength": 1,
+          "title": "Sheet",
+          "type": "string"
+        },
+        "address": {
+          "pattern": "^[A-Z]{1,3}[1-9][0-9]{0,6}$",
+          "title": "Address",
+          "type": "string"
+        },
+        "link_revision": {
+          "maximum": 2147483647,
+          "minimum": 1,
+          "title": "Link Revision",
+          "type": "integer"
+        },
+        "requirement_id": {
+          "format": "uuid",
+          "title": "Requirement Id",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "book_name": {
+          "title": "Book Name",
+          "type": "string"
+        },
+        "anchor_address": {
+          "title": "Anchor Address",
+          "type": "string"
+        },
+        "confirmed_by": {
+          "format": "uuid",
+          "title": "Confirmed By",
+          "type": "string"
+        },
+        "normative_title": {
+          "title": "Normative Title",
+          "type": "string"
+        },
+        "normative_source_date": {
+          "format": "date",
+          "title": "Normative Source Date",
+          "type": "string"
+        },
+        "normative_due_date": {
+          "format": "date",
+          "title": "Normative Due Date",
+          "type": "string"
+        },
+        "normative_execution_slot": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Normative Execution Slot"
+        },
+        "raw": {
+          "title": "Raw",
+          "type": "string"
+        },
+        "cell_type": {
+          "title": "Cell Type",
+          "type": "string"
+        },
+        "element": {
+          "const": "calendar_mark",
+          "title": "Element",
+          "type": "string"
+        },
+        "observed_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Observed On"
+        },
+        "period_address": {
+          "title": "Period Address",
+          "type": "string"
+        },
+        "deadline_on": {
+          "title": "Deadline On",
+          "type": "null"
+        },
+        "placement": {
+          "title": "Placement",
+          "type": "null"
+        }
+      },
+      "required": [
+        "book_id",
+        "version",
+        "source_sha256",
+        "sheet",
+        "address",
+        "link_revision",
+        "requirement_id",
+        "reason",
+        "book_name",
+        "anchor_address",
+        "confirmed_by",
+        "normative_title",
+        "normative_source_date",
+        "normative_due_date",
+        "raw",
+        "cell_type",
+        "element",
+        "observed_on",
+        "period_address",
+        "deadline_on",
+        "placement"
+      ],
+      "title": "WorkbookEvidenceFact",
+      "type": "object"
+    },
+    "WorkspaceScope": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace_id": {
+          "format": "uuid",
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "expected_revision": {
+          "maximum": 2147483646,
+          "minimum": 1,
+          "title": "Expected Revision",
+          "type": "integer"
+        },
+        "scope_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Scope Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "expected_revision",
+        "scope_sha256"
+      ],
+      "title": "WorkspaceScope",
       "type": "object"
     }
   }

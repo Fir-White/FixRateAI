@@ -3,6 +3,7 @@ import type { InstructionDetails } from "@/shared/api/technicalInstructions";
 import { workbooks, type WorkbookVersion } from "@/shared/api/workbooks";
 import type { ServiceConfiguration } from "@/shared/types/management";
 import { Button, buttonClassName } from "@/shared/ui/Button";
+import { FileInput } from "@/shared/ui/FileInput";
 import { FormField, Input } from "@/shared/ui/Form";
 import { InstructionXlsxDiff, type XlsxChanges } from "./InstructionXlsxDiff";
 
@@ -98,7 +99,8 @@ function WorkbookChangeForm<T>({ description, download, needsDate, minDate, conf
     <p className="text-sm text-muted">{description}</p>
     <fieldset className="space-y-3" disabled={busy}>
       <FormField label="Книга с правками">
-        <input className="max-w-full" type="file" accept=".xlsx" required onChange={event => {setFile(event.target.files?.[0] ?? null); setChecked(null);}}/>
+        <FileInput aria-label="Книга с правками" accept=".xlsx" compactFormat="XLSX" required
+          onChange={event => { setFile(event.target.files?.[0] ?? null); setChecked(null); }}/>
       </FormField>
       <FormField label="Причина правки">
         <Input value={reason} required maxLength={1000} onChange={event => {setReason(event.target.value); setChecked(null);}}/>

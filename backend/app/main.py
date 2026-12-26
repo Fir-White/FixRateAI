@@ -204,6 +204,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
             with app.state.engine.connect() as conn:
                 if not conn.scalar(text("SELECT to_regclass('public.maintenance_notifications')")):
                     raise RuntimeError("Apply migrations through 009 before starting the API")
+            from app.default_systems import initialize_site_systems
+            initialize_site_systems(app.state.engine)
             app.state.factory = make_session_factory(app.state.engine)
             app.state.optimizer = None
             if engine is None and os.environ.get('OPTIMIZATION_WORKER','true').lower()=='true':
@@ -235,6 +237,10 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
                     app.state.assistant_action_graph = build_action_graph(saver)
                     jobs = []
                     if engine is None:
+                        from app.integration.document_worker import run as run_document_worker
+                        # A slow paid request must not occupy the local-only queue.
+                        for external in (False,True):
+                            jobs.append(asyncio.create_task(run_document_worker(app,external=external)))
                         maintenance = os.environ.get("MAINTENANCE_SCHEDULER", "true")
                         if maintenance.lower() == "true":
                             jobs.append(asyncio.create_task(run_scheduler(app)))
@@ -255,6 +261,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
                 app.state.engine.dispose()
 
     app = FastAPI(title="FixRate AI", version="dev-0.1", lifespan=lifespan)
+    from app.document_analysis.request_limit import DocumentRequestLimit
+    app.add_middleware(DocumentRequestLimit)
     cors_origins = configured_cors_origins()
     if cors_origins:
         app.add_middleware(
@@ -391,7 +399,7 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
                                {"email": payload.email}).mappings().first()
         if not user or not verify_password(payload.password, user["password_hash"]):
             raise HTTPException(401, "Неверный email или пароль")
-        memberships = session.execute(text("""SELECT m.site_id,m.role,s.name,s.timezone FROM site_memberships m
+        memberships = session.execute(text("""SELECT m.site_id,m.role,s.name,s.timezone,s.is_training FROM site_memberships m
             JOIN sites s USING(site_id) WHERE m.user_id=:user AND m.is_active AND s.is_active
             ORDER BY s.name,s.site_id"""),
             {"user": user["user_id"]}).mappings().all()
@@ -416,7 +424,7 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
         response.set_cookie("fixrate_csrf", csrf, httponly=False, samesite="lax", max_age=28800,
                             secure=runtime_settings.cookie_secure, path="/")
         who = Principal(user["user_id"], member["site_id"], SQL_ROLES[member["role"]], user["full_name"],
-                        user["email"], member["name"], member["timezone"])
+                        user["email"], member["name"], member["timezone"],member["is_training"])
         return {"profile": who.profile(), "csrfToken": csrf}
 
     @app.get("/api/v1/auth/session")
@@ -455,15 +463,17 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     @app.post("/api/v1/maintenance_jobs", status_code=201, response_model=MaintenanceJobResponse, operation_id="maintenance_jobs_create")
     @app.post(prefix + "/jobs", status_code=201, response_model=MaintenanceJobResponse)
     def maintenance_job_create(command: MaintenanceJobCreate, v=Depends(views)):
+        from app.integration.management import _edit
         require_role(v.principal, "admin", "dispatcher")
-        order = create_job(
-            v,
-            command.schedule_entry_id,
-            command.equipment_id,
-            command.maintenance_rule_id,
-            command.planned_start_at,
-        )
-        return _job_payload(v, order)
+        with _edit(v,roles=("admin","dispatcher")):
+            order = create_job(
+                v,
+                command.schedule_entry_id,
+                command.equipment_id,
+                command.maintenance_rule_id,
+                command.planned_start_at,
+            )
+            return _job_payload(v, order)
 
     @app.get("/api/v1/maintenance_jobs/{job_id}", response_model=MaintenanceJobResponse, operation_id="maintenance_jobs_read")
     @app.get(prefix + "/jobs/{job_id}", response_model=MaintenanceJobResponse)
@@ -1100,6 +1110,10 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     from app.integration.management import register_routes
     register_routes(app,views,db)
     from app.integration.registry import register_routes as register_registry
+    from app.integration.procurement import register_routes as register_procurement
+    register_procurement(app,views)
+    from app.integration.reminder_settings import register_routes as register_reminder_settings
+    register_reminder_settings(app,views)
     register_registry(app, views, storage, runtime_settings)
     from app.integration.registry_excel import register_routes as register_registry_excel
     register_registry_excel(app, views)
@@ -1107,6 +1121,16 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_catalog_imports(app, views)
     from app.integration.workbooks import register_routes as register_workbooks
     register_workbooks(app, views)
+    from app.integration.document_analyses import register_routes as register_document_analyses
+    register_document_analyses(app, views)
+    from app.integration.workbook_grid import register_routes as register_workbook_grid
+    register_workbook_grid(app, views)
+    from app.integration.workbook_preparation import register_routes as register_workbook_preparation
+    register_workbook_preparation(app, views)
+    from app.integration.workbook_source_links import register_routes as register_workbook_source_links
+    register_workbook_source_links(app, views)
+    from app.integration.workbook_norm_review import register_routes as register_workbook_norm_review
+    register_workbook_norm_review(app, views)
     from app.integration.technical_instructions import register_routes as register_technical_instructions
     register_technical_instructions(app, views)
     from app.integration.task_instructions import register_routes as register_task_instructions
@@ -1131,6 +1155,8 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_requirements(app, views)
     from app.integration.portfolio_plans import register_routes as register_portfolio_plans
     register_portfolio_plans(app, views)
+    from app.integration.planning_workspaces import register_routes as register_planning_workspaces
+    register_planning_workspaces(app, views)
     from app.integration.optimization import register_routes as register_optimization
     register_optimization(app, views)
     from app.integration.publication import register_routes as register_publication
@@ -1141,10 +1167,16 @@ def create_app(engine=None, *, frontend_dist: Path | None = None):
     register_analyst_routes(app,views,photo_path,editable)
     from app.integration.incidents import register_incident_routes
     register_incident_routes(app,views)
+    from app.integration.direct_orders import register_routes as register_direct_order_routes
+    register_direct_order_routes(app, views)
+    from app.integration.annual_procurement import register_routes as register_annual_procurement_routes
+    register_annual_procurement_routes(app, views)
     from app.integration.maintenance_api import register_routes as register_maintenance_api_routes
     register_maintenance_api_routes(app, views)
     from app.integration.ml import register_ml_routes
     register_ml_routes(app, views, photo_path, require_role, check_revision)
+    from app.integration.ai_model_settings import register_routes as register_ai_model_settings
+    register_ai_model_settings(app, views)
 
     dist = frontend_dist if frontend_dist is not None else ROOT / "frontend/dist"
     if dist.is_dir():

@@ -49,6 +49,10 @@
 .fr-content-v2 .fr-property-load time, .fr-content-v2 .fr-property-load p { color: var(--fr2-secondary); }
 .fr-content-v2 .fr-property-load p { font-size: 12px; margin-top: 8px; }
 .fr-content-v2 .fr-property-state { padding-block: 24px; color: var(--fr2-secondary); }
+.fr-content-v2 .fr-property-overview--current::before { content: none; }
+.fr-content-v2 .fr-property-overview--current .fr-property-heading { color: var(--color-ink); font-size: 19px; font-weight: 600; }
+.fr-content-v2 .fr-property-overview--current .fr-property-site { max-width: none; }
+.fr-content-v2 .fr-property-overview--current .fr-property-facts { margin-top: 0; padding-top: 0; border-top: 0; }
 .fr-content-v2 .fr-property-export { display: flex; align-items: end; flex-wrap: wrap; gap: 16px 24px; padding: 20px 32px; border-top: 1px solid var(--fr2-line); background-color: rgb(16 21 22 / 78%); }
 .fr-content-v2 .fr-property-export > label { display: grid; gap: 7px; width: 220px; max-width: 100%; color: var(--fr2-muted); font-size: 12px; }
 .fr-content-v2 .fr-property-export .ui-control { min-width: 0; width: 100%; font-size: 14px; }

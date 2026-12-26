@@ -68,8 +68,12 @@ def project(roots,segments,workers,policy,report,starts_on,ends_on,timezone_name
     months=[dict(month=month,due_person_hours=sum((due_days[r['date']] for r in rows),ZERO),
         **{key:total(rows,key) for key in ('planned_person_hours','reserved_person_hours','unplaced_due_person_hours','available_person_hours','deficit_person_hours')},
         required_people_peak=max(r['required_people_peak'] for r in rows),selected_people_peak=max(r['selected_people_peak'] for r in rows)) for month,rows in sorted(groups.items())]
-    return dict(days=days,months=months,unknown_workers=unknown,totals=dict(total_person_hours=report.total_person_hours,
+    result=dict(days=days,months=months,unknown_workers=unknown,totals=dict(total_person_hours=report.total_person_hours,
         placed_person_hours=report.placed_person_hours,unplaced_person_hours=sum(remaining.values(),ZERO),
         due_outside_view_person_hours=sum((hours for day,hours in due_days.items() if day not in visible_days),ZERO),
         unplaced_outside_view_person_hours=sum((hours for day,hours in remaining.items() if day not in visible_days),ZERO),
-        available_person_hours=total(days,'available_person_hours'),deficit_person_hours=total(days,'deficit_person_hours')))
+         available_person_hours=total(days,'available_person_hours'),deficit_person_hours=total(days,'deficit_person_hours')))
+    if report.shift_budget_summary is not None:
+        result['shift_budget_summary']=report.shift_budget_summary.model_dump(mode='json')
+        result['unknown_workers']=max(unknown,report.shift_budget_summary.unknown_workers)
+    return result

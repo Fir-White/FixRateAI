@@ -1,7 +1,8 @@
 """Approval gateway: immutable additions, exact consent and atomic live writes."""
-from datetime import datetime,timedelta,timezone,time
+from datetime import date,datetime,timedelta,timezone,time
 from decimal import Decimal
 from hashlib import sha256
+from time import monotonic
 from uuid import UUID,uuid4,uuid5
 from zoneinfo import ZoneInfo
 import json
@@ -18,7 +19,12 @@ from .draft_plans import BASE,EDIT_ROLES,get_version,source_snapshot,clean,check
 from .catalog_imports import READ_ROLES
 from .management import _guard,_edit,_audit
 from .assignments import _lock
+from .assignment import local_time
+from .calendar import _execution_slots
 from .photo_evidence import photo_policy_field
+from .synthetic_annual_release import MAX_SYNTHETIC_ANNUAL_SEGMENTS,draft_only,verify_annual_release
+from .workbook_mark_evidence import frozen_evidence,verify_frozen_evidence
+from .workbooks import lock_book,require_editor
 
 PATH='/api/v1/maintenance/publication-proposals'
 PUBLIC='proposal_id,draft_id,base_revision,state,created_by,created_at,expires_at,reason,scope_note,proposal_digest,summary,validation_snapshot,blockers,blocker_count,decided_by,decided_at,decision_reason,approval_token,published_at,publication_id'
@@ -56,7 +62,54 @@ def consent_digest(row):
         validation=row['validation_snapshot'],blockers=row['blockers'],blocker_count=row['blocker_count']))
 
 
-def fresh(v,row):
+def evidence_digest(snapshot):
+    # Sign the original facts, including their author, not a new verification.
+    proof = dict(claims=snapshot['input'].get('workbook_evidence') or [],
+                 facts=snapshot.get('workbook_evidence') or [])
+    if 'workspace_creation' in snapshot:
+        proof['workspace_creation'] = snapshot['workspace_creation']
+    return digest(proof)
+
+
+def workspace_sources(snapshot):
+    origin = snapshot.get('workspace_creation')
+    scope = snapshot['input'].get('workspace_scope')
+    if origin is None and scope is None:
+        return []
+    if (not isinstance(origin, dict) or not isinstance(scope, dict)
+            or origin.get('workspace_id') != scope.get('workspace_id')
+            or origin.get('workspace_revision') != scope.get('expected_revision')
+            or not origin.get('links') or not origin.get('source_refs')):
+        raise HTTPException(409, 'WORKSPACE_SOURCE_STALE: не подтверждено происхождение плана')
+    return origin['source_refs']
+
+
+def lock_evidence(v,draft):
+    snapshot=draft['source_snapshot']
+    claims=snapshot['input'].get('workbook_evidence') or []
+    facts=snapshot.get('workbook_evidence') or []
+    refs = workspace_sources(snapshot)
+    books = {UUID(ref['book_id']) for ref in refs}
+    if claims or facts or refs:
+        require_editor(v)
+    if claims or facts:
+        roots=[WorkOccurrence.model_validate(row) for row in draft['occurrences']]
+        frozen=frozen_evidence(claims,facts,roots)
+        books.update(UUID(str(key[0])) for key in frozen)
+    # Workbook writers take book before catalog; never reverse this order.
+    for book in sorted(books):
+        lock_book(v,book)
+    if refs:
+        from .planning_workspaces import _json
+        from .workbook_source_scope import read_confirmed_source_scope
+        deadline = monotonic() + 10
+        links = [link for ref in refs for link in read_confirmed_source_scope(v, ref, deadline=deadline)]
+        if _json(links) != snapshot['workspace_creation']['links']:
+            raise HTTPException(409, 'WORKSPACE_SOURCE_STALE: связи строк изменились. Повторите сверку состава.')
+    return evidence_digest(snapshot)
+
+
+def fresh(v,row,*,annual_year=None):
     if consent_digest(row)!=row['proposal_digest']:raise HTTPException(409,'PLAN_STALE: состав предложения изменён; требуется новое предложение')
     if row['expires_at']<=datetime.now(timezone.utc):raise HTTPException(409,'PLAN_STALE: срок предложения истёк; подготовьте новое')
     draft=get_version(v,row['draft_id'])
@@ -65,6 +118,17 @@ def fresh(v,row):
     if digest(clean(source_snapshot(v,generation)))!=row['source_digest']:raise HTTPException(409,'PLAN_STALE: источник или оборудование изменились')
     roots=[WorkOccurrence.model_validate(o) for o in draft['occurrences']]
     segments=[WorkSegment.model_validate(s) for s in draft['segments']]
+    claims=snapshot['input'].get('workbook_evidence') or [];evidence=snapshot.get('workbook_evidence') or []
+    proof=row['input_snapshot'].get('workbook_evidence_sha256')
+    # Legacy proposals without evidence retain their old digest. An unfinished
+    # evidence proposal needs new consent; removal of both arrays cannot bypass it.
+    frozen_evidence(claims,evidence,roots)
+    if (proof is not None or claims or evidence or workspace_sources(snapshot)) and proof!=evidence_digest(snapshot):
+        raise HTTPException(409,'PLAN_STALE: ссылки Excel не закреплены этим согласием; подготовьте новое предложение')
+    verify_frozen_evidence(v,claims=claims,facts=evidence,roots=roots,source=snapshot['source'])
+    if annual_year is not None and row['input_snapshot'].get('annual_assembly_release')!=verify_annual_release(
+            v,draft,roots,segments,annual_year):
+        raise HTTPException(409,'PLAN_STALE: изменилось подтверждённое происхождение годовой сборки')
     report,facts=checked(v,snapshot,roots,segments,capture=True)
     if report.status!='valid' or report.resource_sha256!=row['resource_digest']:raise HTTPException(409,'PLAN_STALE: доступность, допуски или занятость изменились; нужна новая проверка')
     if conflicts(v,row['obligation_keys']):raise HTTPException(409,'PLAN_STALE: часть обязательств уже опубликована. Повторная выдача запрещена')
@@ -100,8 +164,49 @@ def lock_facts(v,row):
         raise HTTPException(409,'Объект или инженерная система отключены')
 
 
-def prepare(v,identity,command):
+def require_releasable_draft(v,identity,revision,annual_release_grant):
+    assembled=v.session.execute(text("""SELECT starts_on,ends_on
+        FROM planning_draft_versions WHERE site_id=:site AND draft_id=:id AND revision=1
+            AND source_snapshot ? 'monthly_assembly'"""),dict(site=v.principal.site_id,id=identity)).first()
+    if assembled:
+        # An in-process test fixture may grant one exact assembly. No route or
+        # deployment option can grant it or change the allowed site/year.
+        year=assembled.starts_on.year
+        if (revision!=1 or not isinstance(annual_release_grant,tuple) or len(annual_release_grant)!=3
+                or type(annual_release_grant[2]) is not int
+                or annual_release_grant!=(v.principal.site_id,identity,year)
+                or (assembled.starts_on,assembled.ends_on)!=(date(year,1,1),date(year,12,31))):
+            raise draft_only()
+        return year
+    return None
+
+
+def prepare(v,identity,command,*,annual_release_grant=None):
+    annual_year=require_releasable_draft(v,identity,command.expected_revision,annual_release_grant)
     request_sha=digest(dict(actor=str(v.principal.user_id),draft_id=str(identity),command=command.model_dump(mode='json')))
+    # Serialize identical attempts before reading the receipt or checking live links.
+    v.session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+                      {"key": f"proposal:{v.principal.site_id}:{command.idempotency_key}"})
+    old=v.session.execute(text('SELECT '+PUBLIC+",request_sha256,input_snapshot->'policy' AS planning_policy FROM draft_publication_proposals WHERE site_id=:site AND idempotency_key=:key"),dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
+    if old:
+        if old['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
+        snapshot = get_version(v, identity, command.expected_revision)['source_snapshot']
+        if (workspace_sources(snapshot) or snapshot['input'].get('workbook_evidence')
+                or snapshot.get('workbook_evidence')):
+            require_editor(v)
+        return public(old)
+    initial=get_version(v,identity)
+    if initial['revision']!=command.expected_revision:raise HTTPException(409,'Версия изменилась; откройте актуальную')
+    try:
+        proof=lock_evidence(v,initial)
+    except HTTPException as error:
+        if error.status_code==404:
+            old=v.session.execute(text('SELECT '+PUBLIC+",request_sha256,input_snapshot->'policy' AS planning_policy FROM draft_publication_proposals WHERE site_id=:site AND idempotency_key=:key"),dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
+            if old:
+                if old['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
+                return public(old)
+        raise
+    _lock_catalog(v)
     old=v.session.execute(text('SELECT '+PUBLIC+",request_sha256,input_snapshot->'policy' AS planning_policy FROM draft_publication_proposals WHERE site_id=:site AND idempotency_key=:key"),dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
     if old:
         if old['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
@@ -111,11 +216,19 @@ def prepare(v,identity,command):
     draft=get_version(v,identity)
     if (draft['import_id'] is None)!=isinstance(command,PreparePortfolioPublication):raise HTTPException(422,'Используйте подтверждение для соответствующего типа плана')
     if draft['revision']!=command.expected_revision:raise HTTPException(409,'Версия изменилась; откройте актуальную')
+    if evidence_digest(draft['source_snapshot'])!=proof:raise HTTPException(409,'PLAN_STALE: состав ссылок Excel изменился')
     snapshot=draft['source_snapshot'];generation=planning_input(snapshot['input'])
     current=clean(source_snapshot(v,generation))
     if digest(current)!=snapshot['source_digest']:raise HTTPException(409,'Источник изменился; нужен актуальный черновик')
     roots=[WorkOccurrence.model_validate(o) for o in draft['occurrences']];segments=[WorkSegment.model_validate(s) for s in draft['segments']]
-    if not segments or len(segments)>500:raise HTTPException(422,'Для публикации выберите от 1 до 500 сегментов')
+    verify_frozen_evidence(v,claims=snapshot['input'].get('workbook_evidence') or [],
+        facts=snapshot.get('workbook_evidence') or [],roots=roots,source=current)
+    limit=500 if annual_year is None else MAX_SYNTHETIC_ANNUAL_SEGMENTS
+    if not 1<=len(segments)<=limit:raise HTTPException(422,f'Для публикации выберите от 1 до {limit} сегментов')
+    annual_proof=None
+    if annual_year is not None:
+        if not isinstance(command,PreparePortfolioPublication) or command.profiles:raise draft_only()
+        annual_proof=verify_annual_release(v,draft,roots,segments,annual_year)
     numbers={r.source_row for r in roots if r.source_kind=='catalog'}
     if {p.row_number for p in command.profiles}!=numbers:raise HTTPException(422,'Нужны инструкции, безопасность и чек-листы для каждой корневой строки выбранного состава')
     report,facts=checked(v,snapshot,roots,segments,capture=True)
@@ -156,6 +269,8 @@ def prepare(v,identity,command):
         months=sorted({i['start_at'].astimezone(ZoneInfo(current['timezone'])).strftime('%Y-%m') for i in items if i['start_at']}))
     if isinstance(generation,PortfolioInput):summary['regulation_occurrences']=sum(r.source_kind=='regulation' for r in roots)
     private=clean(dict(source=current,occurrences=draft['occurrences'],segments=draft['segments'],resources=facts,policy=generation.policy.model_dump(mode='json')))
+    private['workbook_evidence_sha256']=proof
+    if annual_proof is not None:private['annual_assembly_release']=annual_proof
     items=clean(items)
     consent=consent_digest(dict(site_id=v.principal.site_id,draft_id=identity,base_revision=draft['revision'],proposal_id=identity_proposal,
         source_digest=snapshot['source_digest'],resource_digest=report.resource_sha256,items=items,obligation_keys=keys,expires_at=expires,
@@ -173,6 +288,19 @@ def prepare(v,identity,command):
             blockers=json.dumps(blockers),count=count,key=command.idempotency_key,request=request_sha))
     _audit(v,'draft_publication_proposals',identity_proposal,'prepare',dict(digest=consent,revision=draft['revision'],blockers=count))
     return public(get(v,identity_proposal))
+
+
+def publish_request(v,row,command,*,exact_replay=False):
+    identity=row['proposal_id']
+    request_sha=digest(dict(actor=str(v.principal.user_id),proposal=str(identity),command=command.model_dump(mode='json')))
+    existing=v.session.execute(text('SELECT proposal_id,request_sha256 FROM draft_publications WHERE site_id=:site AND idempotency_key=:key'),
+        dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
+    if existing and existing['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
+    if row['state'] not in ('approved','published') or row['approval_token']!=command.approval_token or row['proposal_digest']!=command.expected_digest:
+        raise HTTPException(409,'Требуется явное утверждение этого предложения главным инженером')
+    if exact_replay and row['state']=='published' and (not existing or existing['proposal_id']!=identity):
+        raise HTTPException(409,'Введите исходный ключ повтора или откройте квитанцию предложения')
+    return request_sha
 
 
 def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
@@ -196,8 +324,9 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
     binding_ids={r.binding_id for r in roots if r.source_kind=='regulation'}
     actual_rules={r.maintenance_rule_id:r for r in v.session.scalars(select(rule_cls).where(rule_cls.site_id==site,rule_cls.maintenance_rule_id.in_(rule_ids)))}
     actual_bindings={r.binding_id:r for r in v.session.scalars(select(binding_cls).where(binding_cls.site_id==site,binding_cls.binding_id.in_(binding_ids)))}
-    sequence={(r['schedule_plan_id'],r['binding_id'],r['planned_date']):r['sequence_no'] for r in v.session.execute(text('''SELECT schedule_plan_id,binding_id,planned_date,max(sequence_no) AS sequence_no
-        FROM schedule_entries WHERE site_id=:site AND binding_id=ANY(CAST(:ids AS uuid[])) GROUP BY schedule_plan_id,binding_id,planned_date'''),dict(site=site,ids=list(binding_ids))).mappings()} if binding_ids else {}
+    sequence={(r['schedule_plan_id'],r['maintenance_rule_id'],r['planned_date']):r['sequence_no'] for r in v.session.execute(text('''SELECT schedule_plan_id,maintenance_rule_id,planned_date,max(sequence_no) AS sequence_no
+        FROM schedule_entries WHERE site_id=:site AND maintenance_rule_id=ANY(CAST(:ids AS uuid[]))
+        GROUP BY schedule_plan_id,maintenance_rule_id,planned_date'''),dict(site=site,ids=list(rule_ids))).mappings()} if rule_ids else {}
     for item in proposal['items']:
         root=by_root[item['occurrence_id']];profile=item['execution'];a=datetime.fromisoformat(item['start_at']);b=datetime.fromisoformat(item['end_at'])
         local=a.astimezone(tz);period=(local.year,local.month);assets=[source['equipment'][i] for i in item['equipment_ids']]
@@ -220,6 +349,9 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
         duration=int((b-a).total_seconds()/60)
         if root.source_kind=='regulation':
             rule=actual_rules[root.rule_id];bindings=[actual_bindings[root.binding_id]]
+            slots,slot_issue=_execution_slots(rule)
+            if slot_issue or (slots>1 and (root.execution_slot is None or root.execution_slot>slots)) or (slots==1 and (root.execution_slot or 1)>1):
+                raise HTTPException(409,'Кратность обязательства не совпадает с утверждённым регламентом. Пересчитайте состав.')
             namespace='regulation:'+str(root.regulation_id)
             checks=[dict(id=identity,text=c['text'],answerKind=c['answer_kind'],unit=c['unit'],required=c['required'],
                  visualVerifiability=c['visual_verifiability'],photoRequired=c['photo_required'],
@@ -253,13 +385,18 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
             for asset in assets:bindings.append(v.repo.add('rule_equipment',site_id=site,system_id=system,maintenance_rule_id=rule.maintenance_rule_id,
                 equipment_id=UUID(asset['equipment_id']),valid_from=root.earliest_date,valid_to=root.latest_date+timedelta(days=root.source_slot=='night')))
             for skill in root.qualification_ids:v.repo.add('rule_required_skills',site_id=site,maintenance_rule_id=rule.maintenance_rule_id,skill_id=skill,minimum_holders=root.crew_size)
-        deadline=max(w.end_at for w in root.allowed_intervals);due=(deadline.astimezone(tz)-timedelta(microseconds=1)).date()
+        if root.source_kind=='regulation':
+            due=root.latest_date
+            deadline=local_time(datetime.combine(due+timedelta(days=1),time.min),tz)
+        else:
+            deadline=max(w.end_at for w in root.allowed_intervals);due=(deadline.astimezone(tz)-timedelta(microseconds=1)).date()
         task_id=tasks_by_segment[item['segment_ids'][0]]
-        sequence_key=(plans[period].schedule_plan_id,bindings[0].binding_id,local.date())
+        sequence_key=(plans[period].schedule_plan_id,rule.maintenance_rule_id,local.date())
         sequence[sequence_key]=sequence.get(sequence_key,0)+1
         entry=v.repo.add('schedule_entries',site_id=site,system_id=system,schedule_plan_id=plans[period].schedule_plan_id,
             maintenance_rule_id=rule.maintenance_rule_id,binding_id=bindings[0].binding_id,planned_date=local.date(),planned_at=a,
-            source_date=root.source_date,source_occurrence_id=root.occurrence_id if root.source_kind=='regulation' else UUID(item['item_id']),earliest_date=root.earliest_date,sequence_no=sequence[sequence_key],
+             source_date=root.source_date,source_occurrence_id=root.occurrence_id if root.source_kind=='regulation' else UUID(item['item_id']),earliest_date=root.earliest_date,sequence_no=sequence[sequence_key],
+             execution_slot=root.execution_slot or 1,
             regulatory_deadline_on=due,regulatory_deadline_at=deadline,rule_snapshot=dict(operation=dict(code=root.operation_code,title=root.title,maintenance_type=root.maintenance_type),
                 occurrence=root.model_dump(mode='json'),catalog_publication_id=str(publication_id),segment_ids=item['segment_ids']))
         deps=sorted({str(tasks_by_segment[str(d)]) for sid in item['segment_ids'] for d in by_segment[sid].depends_on_segment_ids
@@ -272,7 +409,8 @@ def materialize(v,proposal,publication_id,roots,segments,facts,*,title):
                 engineer_note=profile['engineer_note'],safety_notes=profile['safety_notes'],operation_namespace=namespace,
                 catalog_publication_id=str(publication_id),catalog_proposal_id=str(proposal['proposal_id']),source_sha256=root.source_sha256,
                 source_row=root.source_row,source_cells=root.source_cells,source_date=str(root.source_date),earliest_date=str(root.earliest_date),
-                source_occurrence_id=str(root.occurrence_id),segment_ids=item['segment_ids'],depends_on_task_ids=deps,checklist=checks,
+                 source_occurrence_id=str(root.occurrence_id),segment_ids=item['segment_ids'],depends_on_task_ids=deps,checklist=checks,
+                 **(dict(execution_slot=root.execution_slot) if root.execution_slot is not None else {}),
                 qualification_ids=list(map(str,root.qualification_ids)),norm_unit='person_hour',planning_duration_minutes=duration,
                 duration_basis='approved:catalog-segments',**(dict(publication_source_kind='regulation',binding_id=str(root.binding_id),rule_id=str(root.rule_id),regulation_id=str(root.regulation_id),
                     measurement_requirements=profile['measurement_requirements'],required_acts=profile['required_acts']) if root.source_kind=='regulation' else {}),label='Утверждено главным инженером: '+proposal['decision_reason']))
@@ -324,7 +462,8 @@ def register_routes(app,views):
     @app.post(BASE+'/{identity}/publication-proposals',response_model=PublicationProposal,status_code=201)
     def create(identity:UUID,command:PreparePublication|PreparePortfolioPublication,response:Response,v=Depends(views)):
         response.headers['Cache-Control']='private, no-store'
-        with _edit(v,roles=EDIT_ROLES,exact_roles=True,permission='edit_plan'):_lock_catalog(v);result=prepare(v,identity,command)
+        with _edit(v,roles=EDIT_ROLES,exact_roles=True,permission='edit_plan'):
+            result=prepare(v,identity,command,annual_release_grant=getattr(app.state,'synthetic_annual_release_grant',None))
         return result
 
     @app.get(BASE+'/{identity}/publication-proposals',response_model=PublicationProposalList)
@@ -355,11 +494,24 @@ def register_routes(app,views):
         response.headers['Cache-Control']='private, no-store';initial=get(v,identity,full=True)
         workers={UUID(w) for item in initial['items'] for w in item['worker_ids']}
         with _edit(v,workers=workers,roles=('chief_engineer',),exact_roles=True):
+            annual_year=require_releasable_draft(v,initial['draft_id'],initial['base_revision'],
+                getattr(app.state,'synthetic_annual_release_grant',None))
+            row=get(v,identity,full=True)
+            if row['proposal_digest']!=command.expected_digest:raise HTTPException(409,'PLAN_STALE: состав предложения не совпадает')
+            if row['state'] in ('approved','published'):return public(row)
+            try:
+                lock_evidence(v,get_version(v,row['draft_id'],row['base_revision']))
+            except HTTPException as error:
+                if error.status_code==404:
+                    row=get(v,identity,full=True)
+                    if row['proposal_digest']==command.expected_digest and row['state'] in ('approved','published'):
+                        return public(row)
+                raise
             lock_facts(v,initial);row=get(v,identity,full=True,lock=True)
             if row['proposal_digest']!=command.expected_digest:raise HTTPException(409,'PLAN_STALE: состав предложения не совпадает')
             if row['state'] in ('approved','published'):return public(row)
             if row['state']!='prepared' or row['blocker_count']:raise HTTPException(409,'Предложение отклонено или содержит блокирующие замечания')
-            fresh(v,row)
+            fresh(v,row,annual_year=annual_year)
             v.session.execute(text("UPDATE draft_publication_proposals SET state='approved',decided_by=:actor,decided_at=now(),decision_reason=:reason,approval_token=:token WHERE proposal_id=:id AND site_id=:site"),dict(actor=v.principal.user_id,reason=command.reason,token=uuid4(),id=identity,site=v.principal.site_id))
             _audit(v,'draft_publication_proposals',identity,'approve',dict(digest=row['proposal_digest'],reason=command.reason))
             return public(get(v,identity))
@@ -380,17 +532,33 @@ def register_routes(app,views):
     def publish(identity:UUID,command:PublishApproved,response:Response,v=Depends(views)):
         _guard(v,'chief_engineer')
         response.headers['Cache-Control']='private, no-store';initial=get(v,identity,full=True)
+        if initial['state']=='published':
+            with _edit(v,roles=('chief_engineer',),exact_roles=True):
+                annual_year=require_releasable_draft(v,initial['draft_id'],initial['base_revision'],
+                    getattr(app.state,'synthetic_annual_release_grant',None))
+                publish_request(v,initial,command,exact_replay=annual_year is not None)
+                return public(initial)
         workers={UUID(w) for item in initial['items'] for w in item['worker_ids']}
         with _edit(v,workers=workers,roles=('chief_engineer',),exact_roles=True):
+            annual_year=require_releasable_draft(v,initial['draft_id'],initial['base_revision'],
+                getattr(app.state,'synthetic_annual_release_grant',None))
+            row=get(v,identity,full=True)
+            publish_request(v,row,command,exact_replay=annual_year is not None)
+            if row['state']=='published':return public(row)
+            try:
+                lock_evidence(v,get_version(v,row['draft_id'],row['base_revision']))
+            except HTTPException as error:
+                if error.status_code==404:
+                    row=get(v,identity,full=True)
+                    if row['state']=='published':
+                        publish_request(v,row,command,exact_replay=annual_year is not None)
+                        return public(row)
+                raise
             lock_facts(v,initial);row=get(v,identity,full=True,lock=True)
-            request_sha=digest(dict(actor=str(v.principal.user_id),proposal=str(identity),command=command.model_dump(mode='json')))
-            existing=v.session.execute(text('SELECT proposal_id,request_sha256 FROM draft_publications WHERE site_id=:site AND idempotency_key=:key'),dict(site=v.principal.site_id,key=command.idempotency_key)).mappings().first()
-            if existing and existing['request_sha256']!=request_sha:raise HTTPException(409,'Ключ повтора использован с другими параметрами')
-            if row['state'] not in ('approved','published') or row['approval_token']!=command.approval_token or row['proposal_digest']!=command.expected_digest:
-                raise HTTPException(409,'Требуется явное утверждение этого предложения главным инженером')
+            request_sha=publish_request(v,row,command,exact_replay=annual_year is not None)
             if row['state']=='published':return public(row)
             # Serialize unique monthly revisions with the existing generator.
-            draft,roots,segments,facts=fresh(v,row);publication_id=uuid4()
+            draft,roots,segments,facts=fresh(v,row,annual_year=annual_year);publication_id=uuid4()
             v.session.execute(text('''INSERT INTO draft_publications(publication_id,site_id,proposal_id,draft_id,revision,published_by,proposal_digest,idempotency_key,request_sha256)
                 VALUES (:id,:site,:proposal,:draft,:revision,:actor,:digest,:key,:request)'''),dict(id=publication_id,site=v.principal.site_id,proposal=identity,draft=row['draft_id'],revision=row['base_revision'],actor=v.principal.user_id,digest=row['proposal_digest'],key=command.idempotency_key,request=request_sha))
             v.session.execute(text('INSERT INTO published_catalog_obligations(site_id,obligation_key,publication_id,occurrence_id,equipment_id) VALUES (:site,:key,:pub,:root,:asset)'),

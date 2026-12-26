@@ -24,7 +24,10 @@ def additions(occurrences,segments,profiles,*,regulations=None,regulation_operat
             if root.source_kind=='regulation':items[-1]['source_kind']='regulation'
         if root.source_kind=='regulation':
             for asset in root.equipment_ids:
-                key=digest(dict(source_kind='regulation',operation=regulation_operations[root.binding_id],asset=str(asset),source_date=root.source_date))
+                fact=dict(source_kind='regulation',operation=regulation_operations[root.binding_id],asset=str(asset),source_date=root.source_date)
+                if (root.execution_slot or 1)>1:
+                    fact['execution_slot']=root.execution_slot
+                key=digest(fact)
                 keys.append(dict(key=key,occurrence_id=str(root.occurrence_id),equipment_id=str(asset)))
             continue
         for row_number in [root.source_row,*root.included_rows]:

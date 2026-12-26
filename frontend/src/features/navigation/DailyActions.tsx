@@ -12,8 +12,8 @@ export function DailyActions() {
     {to:'/settings/workforce',title:'Настроить команду',description:'Сотрудники, доступы, смены и допуски.',icon:'workforce',section:'workforce_settings'},
   ]:[
     {to:'/tasks?status=overdue',title:'Проверить отклонения',description:'Просроченные задания и их состояние.',icon:'tasks',section:'tasks'},
-    {to:'/calendar',title:'Посмотреть план',description:'Даты работ и выполнение по объекту.',icon:'calendar',section:'calendar'},
-    {to:'/reports',title:'Оценить результаты',description:'Трудозатраты, качество и отчётность.',icon:'report',section:'reports'},
+    {to:'/procurement',title:'Открыть закупки',description:'Сохранённые планы и суммы по месяцам.',icon:'report',section:'procurement'},
+    {to:'/statistics',title:'Открыть статистику',description:'Сроки, приёмка и трудозатраты по объекту.',icon:'forecast',section:'statistics'},
   ];
   return <nav className="journey-launches" aria-label="Основные задачи">{choices.filter(item=>canOpenSection(profile?.role,item.section)).map(item=><Link key={item.to} className="journey-launch" to={item.to}><Icon name={item.icon} size={21}/><div><strong>{item.title}</strong><p>{item.description}</p></div></Link>)}</nav>;
 }

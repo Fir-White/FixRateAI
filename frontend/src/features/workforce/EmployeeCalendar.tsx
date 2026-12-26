@@ -68,7 +68,7 @@ export function EmployeeCalendar({ person, today, timezone, personal = false, ta
     {query.status === "loading" && <p className="fr-shift-empty" role="status">Загружаем расписание…</p>}
     {query.status === "error" && <div className="fr-shift-empty"><p role="alert">{query.error}</p><Button variant="secondary" onClick={()=>setRefresh(value=>value+1)}>Повторить загрузку смен</Button></div>}
     {query.status === "success" && <>
-      <dl className="fr-shift-metrics"><div><dt>Рабочих интервалов</dt><dd>{working.length}</dd></div><div><dt>Исключений / не работает</dt><dd>{exceptions.length}</dd></div>{personal && <div><dt>Назначенных работ</dt><dd>{assigned ? assigned.length : "—"}</dd></div>}</dl>
+      <dl className="fr-shift-metrics"><div><dt>Рабочих интервалов</dt><dd>{working.length}</dd></div><div><dt>Исключений / не работает</dt><dd>{exceptions.length}</dd></div>{personal && <div><dt>Работ в сменах</dt><dd>{assigned ? assigned.length : "—"}</dd></div>}</dl>
       {exceptions.length > 0 && <p className="fr-shift-exception-note">Интервалы «Не работает» могут перекрывать регулярный график. При назначении сервер учитывает исключения отдельно.</p>}
       {tasksError && <p className="fr-shift-error" role="alert">Не удалось загрузить назначения: {tasksError}</p>}
       {tasksLoading && <p className="fr-shift-loading" role="status">Загружаем назначенные работы…</p>}

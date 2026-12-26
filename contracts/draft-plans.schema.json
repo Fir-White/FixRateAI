@@ -331,6 +331,17 @@
           "maxItems": 28,
           "title": "Service Windows",
           "type": "array"
+        },
+        "shift_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShiftBudgetPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "DraftPolicy",
@@ -500,6 +511,22 @@
           ],
           "default": null,
           "title": "Restored Revision"
+        },
+        "monthly_assembly": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MonthlyAssemblyOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "synthetic_annual_release_available": {
+          "default": false,
+          "title": "Synthetic Annual Release Available",
+          "type": "boolean"
         }
       },
       "required": [
@@ -617,6 +644,16 @@
             "confirmed_rule"
           ],
           "title": "Expansion",
+          "type": "string"
+        },
+        "composition_axis": {
+          "default": "window",
+          "description": "Отбор по пересечению окна (прежний) или по исходной дате подтверждённого правила. Не меняет допустимые интервалы.",
+          "enum": [
+            "window",
+            "source"
+          ],
+          "title": "Composition Axis",
           "type": "string"
         },
         "policy": {
@@ -789,6 +826,93 @@
       "title": "LocalPlacement",
       "type": "object"
     },
+    "MonthlyAssemblyOrigin": {
+      "additionalProperties": false,
+      "properties": {
+        "annual": {
+          "$ref": "#/$defs/MonthlyAssemblySource"
+        },
+        "months": {
+          "items": {
+            "$ref": "#/$defs/MonthlyAssemblySource"
+          },
+          "maxItems": 12,
+          "minItems": 1,
+          "title": "Months",
+          "type": "array"
+        }
+      },
+      "required": [
+        "annual",
+        "months"
+      ],
+      "title": "MonthlyAssemblyOrigin",
+      "type": "object"
+    },
+    "MonthlyAssemblySource": {
+      "additionalProperties": false,
+      "properties": {
+        "draft_id": {
+          "format": "uuid",
+          "title": "Draft Id",
+          "type": "string"
+        },
+        "revision": {
+          "minimum": 1,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "starts_on": {
+          "format": "date",
+          "title": "Starts On",
+          "type": "string"
+        },
+        "ends_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ends On"
+        },
+        "import_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Import Id"
+        },
+        "snapshot_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Snapshot Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "draft_id",
+        "revision",
+        "title",
+        "starts_on",
+        "import_id",
+        "snapshot_sha256"
+      ],
+      "title": "MonthlyAssemblySource",
+      "type": "object"
+    },
     "OccurrencePage": {
       "additionalProperties": false,
       "properties": {
@@ -802,6 +926,20 @@
         "total": {
           "title": "Total",
           "type": "integer"
+        },
+        "placement_minutes": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "title": "Placement Minutes",
+          "type": "object"
         }
       },
       "required": [
@@ -961,6 +1099,17 @@
           },
           "title": "Days",
           "type": "array"
+        },
+        "shift_budget_summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShiftBudgetSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "ready_for_real_plan": {
           "const": false,
@@ -1180,6 +1329,150 @@
       "title": "ServiceWindow",
       "type": "object"
     },
+    "ShiftBudgetPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "const": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "accounted_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Accounted Minutes",
+          "type": "integer"
+        },
+        "planned_minutes": {
+          "exclusiveMinimum": 0,
+          "title": "Planned Minutes",
+          "type": "integer"
+        },
+        "booking_charge_rule": {
+          "const": "all_known_intervals",
+          "title": "Booking Charge Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format_version",
+        "accounted_minutes",
+        "planned_minutes",
+        "booking_charge_rule"
+      ],
+      "title": "ShiftBudgetPolicy",
+      "type": "object"
+    },
+    "ShiftBudgetSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "scope": {
+          "const": "whole_intersecting_shifts",
+          "default": "whole_intersecting_shifts",
+          "title": "Scope",
+          "type": "string"
+        },
+        "capacity_confirmed": {
+          "title": "Capacity Confirmed",
+          "type": "boolean"
+        },
+        "accounted_minutes_per_shift": {
+          "title": "Accounted Minutes Per Shift",
+          "type": "integer"
+        },
+        "planned_minutes_per_shift": {
+          "title": "Planned Minutes Per Shift",
+          "type": "integer"
+        },
+        "reserve_minutes_per_shift": {
+          "title": "Reserve Minutes Per Shift",
+          "type": "integer"
+        },
+        "shift_count": {
+          "title": "Shift Count",
+          "type": "integer"
+        },
+        "unknown_workers": {
+          "title": "Unknown Workers",
+          "type": "integer"
+        },
+        "available_budget_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Available Budget Seconds"
+        },
+        "assigned_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Assigned Seconds"
+        },
+        "remaining_budget_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Remaining Budget Seconds"
+        },
+        "excess_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Excess Seconds"
+        }
+      },
+      "required": [
+        "capacity_confirmed",
+        "accounted_minutes_per_shift",
+        "planned_minutes_per_shift",
+        "reserve_minutes_per_shift",
+        "shift_count",
+        "unknown_workers",
+        "available_budget_seconds",
+        "assigned_seconds",
+        "remaining_budget_seconds",
+        "excess_seconds"
+      ],
+      "title": "ShiftBudgetSummary",
+      "type": "object"
+    },
     "UndoDraft": {
       "additionalProperties": false,
       "properties": {
@@ -1352,6 +1645,20 @@
           ],
           "title": "Source Slot",
           "type": "string"
+        },
+        "execution_slot": {
+          "anyOf": [
+            {
+              "maximum": 64,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution Slot"
         },
         "date_basis": {
           "default": "source_january",

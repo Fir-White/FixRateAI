@@ -39,7 +39,7 @@ def register_routes(app,views):
         response.headers['Cache-Control']='private, no-store'
         preference=model_preferences.read(v.session,v.principal)
         version = svc.prompt_version(app.state.settings)
-        return dict(**svc.configured(preference['selection']),model_preference=preference,prompt_version=version,agents=AGENTS,
+        return dict(**svc.configured(preference['selection'],v.principal.site_id),model_preference=preference,prompt_version=version,agents=AGENTS,
             tools={a['id']:catalog(app,v.principal.role,a['id']) for a in AGENTS})
 
     @app.get(BASE+'/conversations')
@@ -286,12 +286,12 @@ def register_routes(app,views):
         if sum(row['mime_type'].startswith('image/') for row in files)>4:raise HTTPException(422,'К одному сообщению можно отправить не больше четырёх изображений')
         if v.session.scalar(text("SELECT EXISTS(SELECT 1 FROM assistant_turns WHERE conversation_id=:id AND status='running')"),dict(id=identity)):
             raise HTTPException(409,'Дождитесь ответа на предыдущее сообщение')
-        if not svc.configured(preference['selection'])['available'] and not hasattr(app.state,'assistant_provider_factory'):raise HTTPException(503,'ИИ не настроен. Проверьте провайдер и модель чата на сервере.')
+        if not svc.configured(preference['selection'],v.principal.site_id)['available'] and not hasattr(app.state,'assistant_provider_factory'):raise HTTPException(503,'ИИ не настроен. Проверьте провайдер и модель чата на сервере.')
         if not svc.SLOTS.acquire(blocking=False):raise HTTPException(429,'ИИ сейчас занят. Попробуйте через несколько секунд.')
         turn=uuid4()
         try:
             v.session.execute(text("INSERT INTO assistant_turns(turn_id,conversation_id,request_key,content,status,prompt_version,model_selection,deadline_at,workflow,resume_turn_id,execution_engine) VALUES (:id,:conversation,:key,:content,'running',:prompt,CAST(:model AS jsonb),:deadline,CAST(:workflow AS jsonb),:resume,:engine)"),
-                dict(id=turn,conversation=identity,key=command.idempotency_key,content=message_content,prompt=version,model=svc.dump(selected_model) if selected_model is not None else None,deadline=svc.now()+timedelta(seconds=svc.turn_timeout_seconds(preference['selection'])),workflow=svc.dump(resumed_workflow) if resumed_workflow else None,resume=command.resume_turn_id,engine=execution_engine))
+                dict(id=turn,conversation=identity,key=command.idempotency_key,content=message_content,prompt=version,model=svc.dump(selected_model) if selected_model is not None else None,deadline=svc.now()+timedelta(seconds=svc.turn_timeout_seconds(preference['selection'],v.principal.site_id)),workflow=svc.dump(resumed_workflow) if resumed_workflow else None,resume=command.resume_turn_id,engine=execution_engine))
             if selected:
                 v.session.execute(text('INSERT INTO assistant_turn_attachments(turn_id,attachment_id,conversation_id,position) VALUES (:turn,:file,:conversation,:position)'),
                     [dict(turn=turn,file=file_id,conversation=identity,position=position) for position,file_id in enumerate(selected)])
@@ -299,7 +299,9 @@ def register_routes(app,views):
             v.session.execute(text("UPDATE assistant_conversations SET updated_at=now(),title=CASE WHEN NOT title_manually_set AND title='Новый диалог' THEN :title ELSE title END WHERE conversation_id=:id"),dict(id=identity,title=title[:100]))
             v.session.commit()
         except BaseException:svc.SLOTS.release();raise
-        background.add_task(svc.run_turn,app,v.principal,identity,turn,forwarded(request))
+        from app import ai_settings
+        credential, credential_source = ai_settings.credentials(v.principal.site_id)
+        background.add_task(svc.run_turn,app,v.principal,identity,turn,forwarded(request),credential,credential_source)
         return dict(turn_id=turn,status='running')
 
     @app.post(BASE+'/actions/{identity}/reject')
@@ -318,6 +320,12 @@ def register_routes(app,views):
             return await run_in_threadpool(svc.reconcile_instruction_generation,v,row,request)
         if row['status']=='uncertain' and row['tool_name']=='workbook_operation_apply':
             return await run_in_threadpool(svc.reconcile_workbook_operation,v,row,request)
+        if row['status']=='uncertain' and row['tool_name'] in ('document_analysis_create','document_analysis_existing','document_analysis_cancel','document_analysis_retry','document_analysis_undo','training_plan_change','document_analysis_delete','document_clarification_resolve'):
+            return await run_in_threadpool(svc.reconcile_document_action,v,row,request)
+        if row['status']=='uncertain' and row['tool_name']=='document_candidate_confirm':
+            return await run_in_threadpool(svc.reconcile_document_decision,v,row,request)
+        if row['status']=='uncertain' and row['tool_name'] in ('staff_create','staff_account_edit','staff_credentials_reset','application_decide'):
+            return await run_in_threadpool(svc.reconcile_management_action,v,row,request)
         if row['status']!='proposed':return svc.public_action(row)
         if row['expires_at']<svc.now():raise HTTPException(409,'Предложение истекло. Подготовьте новое по свежим данным.')
         if row['turn_id']:

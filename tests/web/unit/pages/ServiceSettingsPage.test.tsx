@@ -6,12 +6,15 @@ import { ServiceSettingsPage } from "@/pages/ServiceSettingsPage";
 import { managementApi } from "@/shared/api/management";
 import { maintenanceApi } from "@/shared/api/maintenance";
 import { patternDefaults, type CalendarPattern, type EquipmentRecord, type ServiceConfiguration } from "@/shared/types/management";
+import type {SessionProfile} from "@/shared/types/domain";
 
+const {session} = vi.hoisted(() => ({session: {profile: {role: "chief_engineer", timezone: "Asia/Yekaterinburg"} as SessionProfile}}));
 vi.mock("@/shared/api/request", () => ({ DEMO_MODE: false, request: vi.fn(async () => ({ profiles: [] })) }));
-vi.mock("@/shared/session/SessionContext", () => ({ useSession: () => ({ profile: { role: "chief_engineer", timezone: "Asia/Yekaterinburg" } }) }));
+vi.mock("@/shared/session/SessionContext", () => ({ useSession: () => ({ profile: session.profile }) }));
 let service: ServiceConfiguration;
 beforeEach(() => {
   vi.restoreAllMocks();
+  session.profile = {role: "chief_engineer", timezone: "Asia/Yekaterinburg"} as SessionProfile;
   service = { binding_id: "rule", revision: 3, rule_version: 2, code: "1.1", title: "Проверка", instructions: "Сверить показания", maintenance_type: "ТО1",
     pattern: patternDefaults("2026-11-06", "day"), basis: "fixed_calendar", valid_from: "2026-11-06", valid_until: null, crew_size: 2,
     norm_value: "0.5", norm_unit: "person_hour", duration_minutes: 15, qualification_ids: ["skill"], checklist: [{ text: "Показание", answer_kind: "number", unit: "бар", required: true, photo_required: true, visual_verifiability: "partial" }],
@@ -28,6 +31,67 @@ async function open() {
   await user.click(await screen.findByRole("button", { name: "Настроить" }));
   return user;
 }
+
+it("offers explicit service approval to the MVP chief without granting general approval exceptions", async () => {
+  session.profile = {...session.profile, permissionProfile: "mvp", permissions: ["edit_service", "approve_service"]};
+  await open();
+  expect(screen.getByRole("checkbox", {name: "Утвердить и опубликовать (главный инженер)"})).toBeVisible();
+});
+
+it.each(["engineer", "admin"] as const)("does not offer service approval to %s in MVP", async role => {
+  session.profile = {...session.profile, role, permissionProfile: "mvp", permissions: ["edit_service"]};
+  await open();
+  expect(screen.queryByRole("checkbox", {name: "Утвердить и опубликовать (главный инженер)"})).toBeNull();
+});
+
+it("preserves legacy admin access to prepare a draft revision without service approval",async()=>{
+  session.profile={...session.profile,role:"admin"};
+  service.enabled=true;
+  const save=vi.spyOn(managementApi,"saveService").mockResolvedValue({...service,enabled:false});
+  const user=await open();
+  expect(screen.getByRole("region",{name:"Редактор обслуживания"})).toBeVisible();
+  expect(screen.queryByRole("checkbox",{name:"Утвердить и опубликовать (главный инженер)"})).toBeNull();
+  expect(screen.getByRole("button",{name:"Сохранить обслуживание"})).toBeDisabled();
+  await user.click(screen.getByRole("checkbox",{name:"Сохранить новую редакцию как черновик"}));
+  await user.click(screen.getByRole("button",{name:"Сохранить обслуживание"}));
+  await waitFor(()=>expect(save).toHaveBeenCalledWith("eq",expect.objectContaining({enabled:false,expected_revision:3}),"rule"));
+});
+
+it.each([null, "type-id"])("preserves the optional equipment type %s when editing without touching the select", async equipmentType => {
+  vi.spyOn(managementApi, "catalog").mockResolvedValue({
+    systems: [{ id: "sys", code: "AIR", name: "Воздух" }],
+    equipment_types: equipmentType ? [{ id: equipmentType, code: "UNIT", name: "Установка" }] : [],
+    skills: [], operations: [],
+  });
+  vi.spyOn(managementApi, "getEquipment").mockResolvedValue({
+    equipment_id: "eq", system_id: "sys", equipment_type_id: equipmentType,
+    parent_equipment_id: null, name: "Установка", asset_code: "UNIT-1", serial_number: null,
+    commissioned_on: null, location: null, status: "active", revision: 3, properties: {},
+  } as EquipmentRecord);
+  const save = vi.spyOn(managementApi, "saveEquipment").mockRejectedValue(new Error("Проверка запроса"));
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={["/settings/equipment?equipment=eq"]}><ServiceSettingsPage /></MemoryRouter>);
+  await user.click(await screen.findByText("Паспорт оборудования", {exact: true}));
+  await user.click(screen.getByRole("button", {name: "Сохранить оборудование"}));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({equipment_type_id: equipmentType, expected_revision: 3}), "eq"));
+  expect(screen.getByLabelText("Инвентарный номер")).toHaveValue("UNIT-1");
+});
+
+it("creates equipment without a type when the type catalog is empty", async () => {
+  vi.spyOn(managementApi, "catalog").mockResolvedValue({
+    systems: [{id: "sys", code: "AIR", name: "Воздух"}], equipment_types: [], skills: [], operations: [],
+  });
+  const save = vi.spyOn(managementApi, "saveEquipment").mockRejectedValue(new Error("Проверка запроса"));
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={["/settings/equipment"]}><ServiceSettingsPage /></MemoryRouter>);
+  await user.type(await screen.findByLabelText("Инвентарный номер"), "UNIT-1");
+  await user.type(screen.getByLabelText("Название оборудования"), "Установка");
+  await user.click(screen.getByRole("button", {name: "Сохранить оборудование"}));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({system_id: "sys", equipment_type_id: null, asset_code: "UNIT-1"}), undefined));
+  expect(screen.getByLabelText("Название оборудования")).toHaveValue("Установка");
+});
 
 it("supports a saved TO3 service without replacing its recurrence", async () => {
   service.maintenance_type = "ТО3";

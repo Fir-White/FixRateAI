@@ -124,4 +124,9 @@ async def run_component_replacement_reminders(app) -> None:
             await asyncio.to_thread(send_component_replacement_reminders, app)
         except (SQLAlchemyError, ZoneInfoNotFoundError) as exc:
             log.error("component_replacement_reminders_failed type=%s", type(exc).__name__)
+        try:
+            from .configured_reminders import send_configured_reminders
+            await asyncio.to_thread(send_configured_reminders, app)
+        except (SQLAlchemyError, ZoneInfoNotFoundError) as exc:
+            log.error("configured_reminders_failed type=%s", type(exc).__name__)
         await asyncio.sleep(30 * 60)

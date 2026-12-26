@@ -20,7 +20,7 @@ from app.security.permissions import permits
 from .analyst import workbook
 from .assignment import _job, assignment_preview, local_time
 from .assignments import _lock, save_assignment
-from .calendar import checklist_for_rule
+from .calendar import checklist_for_rule, legacy_slot_issue, refuse_legacy_slots
 from .photo_evidence import photo_policy_field
 from .draft_resources import ensure_equipment_free
 from .management import _edit
@@ -88,8 +88,10 @@ def _locked(order, has_report, *, workbook=False):
 
 
 LIST_SQL = """
+    WITH page AS (
     SELECT w.work_order_id, w.revision, w.status, w.started_at, w.planned_start_at, w.planned_end_at,
            w.operation_snapshot, w.norm_hours_snapshot, w.regulatory_deadline_at,
+           e.planned_date AS entry_date,
            coalesce(e.regulatory_deadline_on, (w.operation_snapshot->>'worksheet_due_date')::date,
                     (w.regulatory_deadline_at AT TIME ZONE :tz)::date) AS due,
            s.name AS system_name, a.labels AS equipment,
@@ -112,9 +114,21 @@ LIST_SQL = """
       AND coalesce((w.planned_start_at AT TIME ZONE :tz)::date, e.planned_date,
                    (w.regulatory_deadline_at AT TIME ZONE :tz)::date, (w.created_at AT TIME ZONE :tz)::date)
           < :last
-      AND (:needle='' OR strpos(lower(concat_ws(' ', w.work_order_id, w.operation_snapshot->>'title', o.title, a.labels)), :needle)>0)
+      AND (:needle='' OR strpos(lower(concat_ws(' ', w.work_order_id, w.operation_snapshot->>'title', o.title, a.labels)
+                                     COLLATE pg_catalog.pg_unicode_fast), :needle)>0)
     ORDER BY w.planned_start_at NULLS LAST, e.planned_date NULLS LAST, w.work_order_id
     LIMIT :limit OFFSET :offset
+    ), assignees AS (
+        SELECT a.work_order_id, array_agg(u.full_name ORDER BY u.full_name, a.user_id) AS worker_names
+        FROM page p
+        JOIN work_assignments a ON a.work_order_id=p.work_order_id AND a.site_id=:site
+        JOIN users u USING(user_id)
+        WHERE a.status NOT IN ('cancelled','declined')
+        GROUP BY a.work_order_id
+    )
+    SELECT p.*, coalesce(a.worker_names, ARRAY[]::text[]) AS worker_names
+    FROM page p LEFT JOIN assignees a USING(work_order_id)
+    ORDER BY p.planned_start_at NULLS LAST, p.entry_date NULLS LAST, p.work_order_id
 """
 
 
@@ -131,6 +145,7 @@ def _list(v, month, q, offset=0, limit=PAGE + 1):
                                                  needle=q.strip().lower(), offset=offset, limit=limit))
     return [dict(task_id=str(row.work_order_id), revision=row.revision, state=row.status, title=row.title,
                  system=row.system_name, equipment=row.equipment or "Не указано", due_date=row.due,
+                 worker_names=row.worker_names,
                  planned_start=_local(row.planned_start_at, tz), planned_end=_local(row.planned_end_at, tz),
                  normative_hours=str(row.norm_hours_snapshot), normative_unit=row.operation_snapshot.get("norm_unit"),
                  planned_person_hours=row.operation_snapshot.get("planned_person_hours"),
@@ -312,9 +327,9 @@ def _hours(value):
     return format(value.normalize(), "f") if value is not None else None
 
 
-def _new(v, change, now, tz):
-    binding = v.one("rule_equipment", binding_id=change.binding_id)
+def new_order_source(v, binding):
     rule, equipment = binding.rule, binding.equipment
+    refuse_legacy_slots(legacy_slot_issue(rule))
     op, edition, params = rule.operation, rule.edition, rule.schedule_parameters
     if (equipment.status != "active" or not v.one("engineering_systems", system_id=binding.system_id).is_active
         or not op.is_active or not edition.is_approved or rule.publication_status != "published"
@@ -332,18 +347,6 @@ def _new(v, change, now, tz):
     checks = checklist_for_rule(v, op.operation_template_id, params)
     if not checks:
         raise HTTPException(422, "У регламента нет утверждённого чек-листа")
-    begin = _moment(change.planned_start, tz)
-    local_day = begin.astimezone(tz).date()
-    first = max(local_day, binding.valid_from, rule.active_from, edition.effective_from,
-                equipment.commissioned_on or date.min)
-    last = min(d for d in (binding.valid_to, rule.active_until, edition.effective_to, change.due_date) if d is not None)
-    if change.due_date < local_day or change.due_date > last or change.due_date.year > 2099:
-        raise HTTPException(422, "Срок разового наряда должен быть в периоде действия регламента")
-    deadline = datetime.combine(change.due_date + timedelta(days=1), time.min, tz)
-    end = _future_window(begin, params["planning_duration_minutes"], datetime.combine(first, time.min, tz), deadline, now)
-    order_id = uuid5(NAMESPACE_URL, f"fixrate:order-table:{v.principal.site_id}:{binding.binding_id}:{local_day}")
-    if v.rows("work_orders", work_order_id=order_id):
-        raise HTTPException(409, "Разовый наряд по этой привязке на этот день уже создан")
     metadata = params.get("checklist_metadata", {})
     operation = params.get("operation_metadata", {})
     snapshot = dict(data_origin=rule.data_origin, code=operation.get("code") or op.code,
@@ -351,16 +354,45 @@ def _new(v, change, now, tz):
                     maintenance_type=v.one("maintenance_types", maintenance_type_id=op.maintenance_type_id).name,
                     methodology_ref=params["methodology_ref"], norm_unit=params["norm_unit"],
                     planning_duration_minutes=params["planning_duration_minutes"], duration_basis="configured:explicit-duration",
-                    earliest_date=str(first), measurement_requirements=params.get("measurement_requirements", []),
+                    measurement_requirements=params.get("measurement_requirements", []),
                     required_acts=params.get("required_acts", []), operation_version=rule.rule_version,
-                    table_binding_id=str(binding.binding_id), worksheet_due_date=str(change.due_date),
+                    table_binding_id=str(binding.binding_id),
                     qualification_ids=sorted(str(skill.skill_id) for skill in skills),
                     checklist=[dict(id=str(c.checklist_template_id), text=c.prompt, unit=c.unit_code, required=c.is_required,
                         answerKind={"checkbox": "boolean", "number": "number", "text": "text"}[c.input_kind],
                         visualVerifiability=metadata.get(str(c.checklist_template_id), {}).get("visual_verifiability", "not_verifiable"),
                          photoRequired=metadata.get(str(c.checklist_template_id), {}).get("photo_required", False),
                          **photo_policy_field(metadata.get(str(c.checklist_template_id), {}), field="photoPolicy"))
-                         for c in checks],
+                         for c in checks])
+    return snapshot
+
+
+def new_order_window(binding, start, due, now, tz):
+    rule, equipment = binding.rule, binding.equipment
+    edition = rule.edition
+    begin = _moment(start, tz)
+    local_day = begin.astimezone(tz).date()
+    first = max(local_day, binding.valid_from, rule.active_from, edition.effective_from,
+                equipment.commissioned_on or date.min)
+    last = min(d for d in (binding.valid_to, rule.active_until, edition.effective_to, due) if d is not None)
+    if due < local_day or due > last or due.year > 2099:
+        raise HTTPException(422, "Срок разового наряда должен быть в периоде действия регламента")
+    deadline = datetime.combine(due + timedelta(days=1), time.min, tz)
+    end = _future_window(begin, rule.schedule_parameters["planning_duration_minutes"],
+                         datetime.combine(first, time.min, tz), deadline, now)
+    return begin, end, deadline, first, last
+
+
+def _new(v, change, now, tz):
+    binding = v.one("rule_equipment", binding_id=change.binding_id)
+    rule, equipment = binding.rule, binding.equipment
+    source = new_order_source(v, binding)
+    begin, end, deadline, first, last = new_order_window(binding, change.planned_start, change.due_date, now, tz)
+    local_day = begin.astimezone(tz).date()
+    order_id = uuid5(NAMESPACE_URL, f"fixrate:order-table:{v.principal.site_id}:{binding.binding_id}:{local_day}")
+    if v.rows("work_orders", work_order_id=order_id):
+        raise HTTPException(409, "Разовый наряд по этой привязке на этот день уже создан")
+    snapshot = dict(source, earliest_date=str(first), worksheet_due_date=str(change.due_date),
                     planned_person_hours=_hours(change.planned_person_hours), worksheet_note=(change.note or "").strip())
     facts = _facts(order_id, snapshot["title"], begin, end, tz, "create", due_date=str(change.due_date),
                     equipment=f"{equipment.asset_code} · {equipment.name}", normative_hours=str(rule.norm_hours),
@@ -415,6 +447,7 @@ def _materialize(v, data, facts, reason, tz, *, workbook_source=None):
         rule = binding.rule
         order = v.repo.add("work_orders", work_order_id=identity, site_id=v.principal.site_id,
             system_id=binding.system_id, maintenance_rule_id=rule.maintenance_rule_id, origin="manual", status="draft",
+            schedule_entry_id=data.get("schedule_entry_id"),
             required_people_snapshot=rule.required_people, norm_hours_snapshot=rule.norm_hours,
             norm_hours_basis_snapshot=rule.norm_hours_basis, operation_snapshot=data["snapshot"],
             planned_start_at=data["start"], planned_end_at=data["end"], regulatory_deadline_at=data["deadline"],

@@ -6,6 +6,7 @@ from collections import defaultdict
 from calendar import monthrange
 from datetime import date,datetime,time,timedelta,timezone
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID,uuid4
 from zoneinfo import ZoneInfo
 import json
@@ -24,9 +25,15 @@ from .assignment import local_time
 
 EDIT_ROLES=('chief_engineer','dispatcher','admin')
 BASE=PREFIX+'/draft-plans'
+MAX_DRAFT_SEGMENTS=10_000
+MAX_DRAFT_DEPENDENCIES=100_000
 
 
 def clean(value): return json.loads(json.dumps(value,default=str))
+
+def check_segment_budget(segments):
+    if len(segments)>MAX_DRAFT_SEGMENTS or sum(len(s.depends_on_segment_ids) for s in segments)>MAX_DRAFT_DEPENDENCIES:
+        raise HTTPException(422,'Превышен лимит сегментов или зависимостей версии')
 
 
 def generator_version(request):
@@ -86,9 +93,18 @@ def checked(v,snapshot,occurrences,segments,*,stale=False,previous=(),unlock=Fal
     tz=ZoneInfo(snapshot['source']['timezone']);now=datetime.now(timezone.utc)
     start=datetime.combine(request.starts_on,time.min,tz)
     end=datetime.combine(request.ends_on+timedelta(days=2),time.min,tz)
-    people,equipment,unknown=resources(v,start,end,now,{i for o in occurrences for i in o.equipment_ids},exclude_order_ids=exclude_order_ids)
+    shift_mode=getattr(request.policy,'shift_budget',None) is not None
+    if shift_mode:
+        core_end=datetime.combine(request.ends_on+timedelta(days=1),time.min,tz).astimezone(timezone.utc)
+        hard_end=end.astimezone(timezone.utc)
+        night_ends=[min(w.end_at.astimezone(timezone.utc),hard_end)
+            for o in occurrences if o.source_slot=='night' for w in o.allowed_intervals
+            if w.start_at.astimezone(timezone.utc)<hard_end and w.end_at.astimezone(timezone.utc)>start.astimezone(timezone.utc)]
+        end=max([core_end,*night_ends]).astimezone(tz)
+    people,equipment,unknown=resources(v,start,end,now,{i for o in occurrences for i in o.equipment_ids},
+        exclude_order_ids=exclude_order_ids,capture_actual_shifts=shift_mode)
     report=validate(occurrences,segments,people,request.policy,request.starts_on,request.ends_on,str(tz),now,
-        source_stale=stale,equipment_bookings=equipment,equipment_unknown=unknown,previous_segments=previous,unlock=unlock)
+        source_stale=stale,equipment_bookings=equipment,equipment_unknown=unknown,previous_segments=previous,unlock=unlock,site_id=v.principal.site_id)
     facts=dict(as_of=now.isoformat(),workers=[w.model_dump(mode='json') for w in people],
         equipment_bookings={str(k):[(a.isoformat(),b.isoformat()) for a,b in values] for k,values in equipment.items()},equipment_unknown=sorted(map(str,unknown)))
     return (report,facts) if capture else report
@@ -114,6 +130,7 @@ def persist(v,*,draft_id,revision,title,reason,snapshot,sha,occurrences,segments
     summary=dict(occurrence_count=len(occurrences),segment_count=len(segments),total_person_hours=str(sum((o.total_person_hours for o in occurrences),Decimal(0))))
     if isinstance(request,PortfolioInput):summary['source_kind']='portfolio'
     if change_metadata:summary.update(change_metadata)
+    if 'monthly_assembly' in snapshot:summary['monthly_assembly']=snapshot['monthly_assembly']
     due=defaultdict(Decimal);planned=defaultdict(Decimal)
     for o in occurrences: due[o.latest_date.isoformat()[:7]]+=o.total_person_hours
     for day in report.days: planned[day.date.isoformat()[:7]]+=day.planned_person_hours
@@ -244,7 +261,22 @@ def register_routes(app,views):
     def overview(identity:UUID,response:Response,revision:int|None=Query(None,ge=1),v=Depends(views)):
         _guard(v,*READ_ROLES);row=get_version(v,identity,revision,full='overview')
         response.headers['Cache-Control']='private, no-store'
-        return dict(record=metadata(row),months=row['month_summary'],validation=row['validation_snapshot'])
+        record=metadata(row)
+        grant=getattr(app.state,'synthetic_annual_release_grant',None)
+        if record.get('monthly_assembly') and grant:
+            from .publication import require_releasable_draft
+            from .synthetic_annual_release import verify_annual_release
+            try:
+                _guard(v,*EDIT_ROLES,permission='edit_plan',exact=True)
+                year=require_releasable_draft(v,identity,row['revision'],grant)
+                draft=get_version(v,identity)
+                if draft['revision']==row['revision'] and year is not None:
+                    verify_annual_release(v,draft,[WorkOccurrence.model_validate(o) for o in draft['occurrences']],
+                        [WorkSegment.model_validate(s) for s in draft['segments']],year)
+                    record['synthetic_annual_release_available']=True
+            except HTTPException:
+                pass
+        return dict(record=record,months=row['month_summary'],validation=row['validation_snapshot'])
 
     @app.get(BASE+'/{identity}/versions',response_model=DraftList)
     def versions(identity:UUID,response:Response,offset:int=Query(0,ge=0,le=1000000),v=Depends(views)):
@@ -258,19 +290,47 @@ def register_routes(app,views):
 
     @app.get(BASE+'/{identity}/occurrences',response_model=OccurrencePage)
     def occurrences_page(identity:UUID,response:Response,revision:int|None=Query(None,ge=1),offset:int=Query(0,ge=0,le=1000000),
-        q:str=Query('',max_length=320),period:str=Query('',pattern=r'^$|^(20\d{2}|21\d{2}|2200)-(0[1-9]|1[0-2])$'),v=Depends(views)):
+        q:str=Query('',max_length=320),period:str=Query('',pattern=r'^$|^(20\d{2}|21\d{2}|2200)-(0[1-9]|1[0-2])$'),
+        axis:Literal['window','source','due','start','overlap']='window',v=Depends(views)):
         _guard(v,*READ_ROLES);row=get_version(v,identity,revision,full=False)
         params=dict(site=v.principal.site_id,id=identity,revision=row['revision'],offset=offset,
             q='%'+q.strip().replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%')
         condition=" AND concat(o->>'title',' ',o->>'operation_code') ILIKE :q"
+        if not period and axis!='window':
+            raise HTTPException(422,'Выберите месяц для этой оси отображения.')
         if period:
-            year,month=map(int,period.split('-'));params.update(first=date(year,month,1),last=date(year,month,monthrange(year,month)[1]))
-            condition+=" AND (o->>'earliest_date')::date<=:last AND (o->>'latest_date')::date+CASE WHEN o->>'source_slot'='night' THEN 1 ELSE 0 END>=:first"
+            year,month=map(int,period.split('-'))
+            first,last=date(year,month,1),date(year,month,monthrange(year,month)[1])
+            params.update(first=first,last=last)
+            if axis=='window':
+                condition+=" AND (o->>'earliest_date')::date<=:last AND (o->>'latest_date')::date+CASE WHEN o->>'source_slot'='night' THEN 1 ELSE 0 END>=:first"
+            elif axis in ('source','due'):
+                field='source_date' if axis=='source' else 'latest_date'
+                condition+=f" AND (o->>'{field}')::date BETWEEN :first AND :last"
+            else:
+                timezone_name=v.session.scalar(text("""SELECT source_snapshot#>>'{source,timezone}' FROM planning_draft_versions
+                    WHERE site_id=:site AND draft_id=:id AND revision=:revision"""),params)
+                tz=ZoneInfo(timezone_name)
+                params.update(left=local_time(datetime.combine(first,time.min),tz),right=local_time(
+                    datetime.combine(last+timedelta(days=1),time.min),tz))
+                condition+=""" AND EXISTS(SELECT 1 FROM jsonb_array_elements(d.segments) s
+                    WHERE s->>'occurrence_id'=o->>'occurrence_id' AND (s->>'start_at')::timestamptz<:right AND """
+                condition+=("(s->>'start_at')::timestamptz>=:left)" if axis=='start' else "(s->>'end_at')::timestamptz>:left)")
         body=" FROM planning_draft_versions d,LATERAL jsonb_array_elements(d.occurrences) o WHERE d.site_id=:site AND d.draft_id=:id AND d.revision=:revision"+condition
         rows=v.session.execute(text('SELECT o'+body+" ORDER BY o->>'latest_date',o->>'occurrence_id' LIMIT 25 OFFSET :offset"),params).scalars().all()
         total=v.session.scalar(text('SELECT count(*)'+body),params)
         response.headers['Cache-Control']='private, no-store'
-        return dict(items=rows,total=total)
+        result=dict(items=rows,total=total)
+        if axis=='overlap' and rows:
+            result['placement_minutes']=dict(v.session.execute(text("""SELECT s->>'occurrence_id',
+                sum(extract(epoch FROM least((s->>'end_at')::timestamptz,:right)
+                    - greatest((s->>'start_at')::timestamptz,:left))/60)
+                FROM planning_draft_versions d,LATERAL jsonb_array_elements(d.segments) s
+                WHERE d.site_id=:site AND d.draft_id=:id AND d.revision=:revision
+                  AND s->>'occurrence_id'=ANY(CAST(:ids AS text[]))
+                  AND (s->>'start_at')::timestamptz<:right AND (s->>'end_at')::timestamptz>:left GROUP BY 1
+            """),dict(params,ids=[item['occurrence_id'] for item in rows])).all())
+        return result
 
     @app.get(BASE+'/{identity}/occurrences/{occurrence_id}/segments',response_model=SegmentPage)
     def segment_page(identity:UUID,occurrence_id:UUID,response:Response,revision:int|None=Query(None,ge=1),offset:int=Query(0,ge=0,le=1000000),v=Depends(views)):
@@ -313,8 +373,7 @@ def register_routes(app,views):
             if not owned or not replaced.issubset(owned) or any(s.occurrence_id!=command.occurrence_id for s in command.segments):
                 raise HTTPException(422,'Выберите сегменты только указанной работы этой версии')
             segments=[s for s in previous if s.segment_id not in replaced]+command.segments
-            if len(segments)>10000 or sum(len(s.depends_on_segment_ids) for s in segments)>100000:
-                raise HTTPException(422,'Превышен лимит сегментов или зависимостей версии')
+            check_segment_budget(segments)
             report,facts=checked(v,snapshot,occurrences,segments,previous=previous,unlock=command.unlock,capture=True)
             if report.status=='invalid':
                 raise HTTPException(422,'Изменение нарушает ограничения: '+'; '.join(i.message for i in report.issues if i.code not in ('UNPLACED','QUALIFICATIONS_UNCONFIRMED','CAPACITY_UNCONFIRMED')))

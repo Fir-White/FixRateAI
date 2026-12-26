@@ -36,6 +36,59 @@
       "title": "BuildingCreate",
       "type": "object"
     },
+    "CalendarResourcePolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "format_version": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "Format Version",
+          "type": "integer"
+        },
+        "unit": {
+          "enum": [
+            "month",
+            "year"
+          ],
+          "title": "Unit",
+          "type": "string"
+        },
+        "count": {
+          "exclusiveMinimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "anchor_on": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Anchor On"
+        },
+        "month_end_rule": {
+          "enum": [
+            "clip",
+            "same_day"
+          ],
+          "title": "Month End Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format_version",
+        "unit",
+        "count",
+        "anchor_on",
+        "month_end_rule"
+      ],
+      "title": "CalendarResourcePolicy",
+      "type": "object"
+    },
     "ComponentCreate": {
       "additionalProperties": false,
       "properties": {
@@ -132,6 +185,30 @@
           ],
           "default": null,
           "title": "Resource Basis"
+        },
+        "calendar_resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CalendarResourcePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "idempotency_key": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotency Key"
         }
       },
       "required": [
@@ -141,6 +218,124 @@
         "initial_usage"
       ],
       "title": "ComponentCreate",
+      "type": "object"
+    },
+    "ComponentDefinition": {
+      "additionalProperties": false,
+      "properties": {
+        "position_code": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Position Code",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "part_number": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Part Number"
+        },
+        "serial_number": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Serial Number"
+        },
+        "installed_on": {
+          "format": "date",
+          "title": "Installed On",
+          "type": "string"
+        },
+        "usage_unit": {
+          "default": "hour",
+          "enum": [
+            "hour",
+            "cycle",
+            "km"
+          ],
+          "title": "Usage Unit",
+          "type": "string"
+        },
+        "initial_usage": {
+          "anyOf": [
+            {
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "title": "Initial Usage"
+        },
+        "resource_limit": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resource Limit"
+        },
+        "resource_basis": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resource Basis"
+        },
+        "calendar_resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CalendarResourcePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "position_code",
+        "name",
+        "installed_on",
+        "initial_usage"
+      ],
+      "title": "ComponentDefinition",
       "type": "object"
     },
     "ComponentMetadata": {
@@ -211,6 +406,30 @@
           ],
           "default": null,
           "title": "Resource Basis"
+        },
+        "calendar_resource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CalendarResourcePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "idempotency_key": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotency Key"
         }
       },
       "required": [
@@ -242,7 +461,7 @@
         "replacement": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ComponentCreate"
+              "$ref": "#/$defs/ComponentDefinition"
             },
             {
               "type": "null"
@@ -275,6 +494,19 @@
           ],
           "default": null,
           "title": "Work Report Id"
+        },
+        "idempotency_key": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotency Key"
         }
       },
       "required": [

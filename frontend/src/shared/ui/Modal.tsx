@@ -1,4 +1,4 @@
-import { useId, useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconButton } from "@/shared/ui/Button";
@@ -17,7 +17,10 @@ export function Modal({
   tone = "default",
   size = "default",
   instant = false,
+  fitVisualViewport = false,
+  keepMounted = false,
   className = "",
+  portalTarget,
 }: {
   open: boolean;
   title: string;
@@ -28,7 +31,10 @@ export function Modal({
   tone?: "default" | "danger";
   size?: "default" | "wide";
   instant?: boolean;
+  fitVisualViewport?: boolean;
+  keepMounted?: boolean;
   className?: string;
+  portalTarget?: HTMLElement | null;
 }) {
   const titleId = useId();
   const contentTheme = useContentTheme();
@@ -36,14 +42,35 @@ export function Modal({
   const dialogRef = useDialogFocus<HTMLDivElement>(open, onClose);
   const scrollRef = useRef<HTMLDivElement>(null);
   useScrollBoundary(scrollRef, open);
+  useLayoutEffect(() => {
+    const overlay = scrollRef.current;
+    const viewport = window.visualViewport;
+    if (!open || !fitVisualViewport || !overlay || !viewport) return;
+    const align = () => {
+      overlay.style.top = `${viewport.offsetTop}px`;
+      overlay.style.height = `${viewport.height}px`;
+    };
+    align();
+    viewport.addEventListener("resize", align, { passive: true });
+    viewport.addEventListener("scroll", align, { passive: true });
+    return () => {
+      viewport.removeEventListener("resize", align);
+      viewport.removeEventListener("scroll", align);
+      overlay.style.removeProperty("top");
+      overlay.style.removeProperty("height");
+    };
+  }, [open, fitVisualViewport]);
 
-  if (!open) {
+  if (!open && !keepMounted) {
     return null;
   }
 
   return createPortal(
     <div
       ref={scrollRef}
+      hidden={!open}
+      inert={!open}
+      style={!open ? {display:"none"} : undefined}
       className={`${contentTheme ? "fr-content-v2" : ""} fixed inset-0 z-[80] flex items-end justify-center bg-black/75 p-0 ${instant ? "" : "backdrop-blur-sm"} sm:items-center sm:p-6`}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
@@ -57,7 +84,7 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
-        style={instant ? { animation: "none" } : undefined}
+        style={{...(instant && {animation: "none"}), ...(fitVisualViewport && {maxHeight: "min(92dvh, 100%)"})}}
         className={`fr-modal ${className} ${size === "wide" ? "fr-modal--wide" : ""} scroll-boundary max-h-[92dvh] w-full overflow-y-auto rounded-t-2xl border bg-surface shadow-2xl shadow-black/60 sm:max-w-lg sm:rounded-2xl ${
           tone === "danger" ? "border-rose-400/30" : "border-line-strong"
         }`}
@@ -88,6 +115,6 @@ export function Modal({
         ) : null}
       </div>
     </div>,
-    document.querySelector(".workspace-root") ?? document.body,
+    portalTarget ?? document.querySelector(".workspace-root") ?? document.body,
   );
 }

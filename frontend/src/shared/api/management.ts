@@ -24,6 +24,9 @@ export const managementApi = {
     expected_revision: revision, role, decision, is_active: true, employed_from: employedFrom,
   }),
   saveStaff: (key: string, body: {expected_revision: number; role: Role; is_active: boolean; employed_from: string | null; employed_until: string | null}) => send(`/management/staff/${id(key)}`,"PUT",body),
+  createStaff: (body: {full_name: string; email: string; password: string; role: Role; is_active: boolean; employed_from?: string | null; employed_until?: string | null}) => send<{user_id: string; revision: number}>("/management/staff","POST",body),
+  saveAccount: (key: string, body: {expected_revision: number; full_name: string; email: string; is_active: boolean}) => send<{revision: number}>(`/management/staff/${id(key)}/account`,"PUT",body),
+  resetPassword: (key: string, body: {expected_revision: number; password: string}) => send<{revision: number}>(`/management/staff/${id(key)}/credentials`,"POST",body),
   saveShift: (user: string, body: ShiftRule) => {
     const {shift_rule_id: key, revision: _revision, ...input}=body;
     return send(`/management/staff/${id(user)}/shifts${key ? "/"+id(key) : ""}`,key ? "PUT" : "POST",input);

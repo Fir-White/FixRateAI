@@ -165,18 +165,20 @@ def _generate_binding(item: SchedulingBinding, start: date, end: date,
             return result("needs_input", "TRANSFER_OUTSIDE_VALIDITY",
                           "Перенос выходит за срок действия привязки. Уточните регламент; задание не создаётся.")
         lead = min(rule.allowed_lead_days, (day - date.min).days)
-        occurrence = PlanOccurrence(
-            occurrence_id=uuid5(OCCURRENCE_NAMESPACE, f"{binding.binding_id}:{rule.rule_version_id}:{source_day.isoformat()}"),
-            binding_id=binding.binding_id, rule_version_id=rule.rule_version_id,
-            operation_version_id=op.operation_version_id, source_date=source_day,occurrence_date=day,
-            earliest_date=max(activation, day - timedelta(days=lead)), mandatory_due_date=day,
-            runtime_due_at_hours=None, status="draft", revision=1, task_id=None,
-        )
-        entries.append(GeneratedOccurrence(
-            occurrence=occurrence, explanation=f"Обязательство за {source_day.isoformat()}, выполнение {day.isoformat()}: {explanation}",
-            deadline_passed=day < today, is_assumption=is_assumption,
-            required_person_hours=hours, planning_person_minutes=person_minutes,
-        ))
+        base_key = f"{binding.binding_id}:{rule.rule_version_id}:{source_day.isoformat()}"
+        for slot in range(1, rule.executions_per_day + 1):
+            occurrence = PlanOccurrence(
+                occurrence_id=uuid5(OCCURRENCE_NAMESPACE, base_key if slot == 1 else f"{base_key}:slot:{slot}"),
+                binding_id=binding.binding_id, rule_version_id=rule.rule_version_id,
+                operation_version_id=op.operation_version_id, source_date=source_day, occurrence_date=day,
+                execution_slot=slot, earliest_date=max(activation, day - timedelta(days=lead)), mandatory_due_date=day,
+                runtime_due_at_hours=None, status="draft", revision=1, task_id=None,
+            )
+            entries.append(GeneratedOccurrence(
+                occurrence=occurrence, explanation=f"Обязательство за {source_day.isoformat()}, выполнение {day.isoformat()}: {explanation}",
+                deadline_passed=day < today, is_assumption=is_assumption,
+                required_person_hours=hours, planning_person_minutes=person_minutes,
+            ))
     return result(status, code, explanation, entries)
 
 
@@ -206,7 +208,7 @@ def generate_month(request: CalendarGenerationRequest) -> CalendarGenerationResu
     tz = ZoneInfo(request.site.timezone)
     results, calendar_items = [], []
     for item in sorted(request.bindings, key=lambda b: b.binding.binding_id.int):
-        generated = _generate_binding(item, start, end, request.as_of, tz)
+        generated, = generate_binding_period(item, start, end, request.as_of, tz)
         results.append(generated)
         op = item.operation
         for entry in generated.occurrences:
@@ -214,6 +216,7 @@ def generate_month(request: CalendarGenerationRequest) -> CalendarGenerationResu
             calendar_items.append(CalendarOccurrence(
                 occurrence_id=occurrence.occurrence_id, equipment_id=item.equipment.equipment_id,
                 operation_version_id=op.operation_version_id,source_date=occurrence.source_date, occurrence_date=occurrence.occurrence_date,
+                execution_slot=occurrence.execution_slot,
                 maintenance_type=op.maintenance_type, recurrence=item.rule.source_text,
                 crew_size=op.crew_size, raw_norm_value=op.raw_norm_value, norm_unit=op.norm_unit,
                 planning_duration_minutes=op.planning_duration_minutes,
@@ -221,7 +224,7 @@ def generate_month(request: CalendarGenerationRequest) -> CalendarGenerationResu
                 status="draft",
             ))
     calendar_items.sort(key=lambda x: (x.occurrence_date, x.equipment_id.int,
-                                      x.operation_version_id.int, x.occurrence_id.int))
+                                      x.operation_version_id.int, x.execution_slot, x.occurrence_id.int))
     return CalendarGenerationResult(
         schema_version="maintenance-0.1", data_origin=request.site.data_origin,
         method_version=METHOD_VERSION, as_of=request.as_of,

@@ -32,22 +32,139 @@ def test_entire_authenticated_business_api_is_accounted_for(assistant_case):
         assert (tool.method,tool.path) in {(m,r.path) for r in app.routes if isinstance(r,APIRoute) for m in r.methods}
         schema=describe(app,tool)
         if file_fields(app,tool):
-            for name in file_fields(app,tool):assert schema['inputSchema']['properties']['body']['properties'][name]['format']=='uuid'
-    assert all(t.mode=='read' or t.name=='chat_model_select' or t.name.startswith(('notification','profile_email','site_switch','session_logout')) for t in available(app,'director').values())
+            for name in file_fields(app,tool):
+                field=schema['inputSchema']['properties']['body']['properties'][name]
+                if field.get('type')=='array':
+                    assert field['items']['format']=='uuid' and field['minItems']==1 and field['maxItems']==10
+                else:assert field['format']=='uuid'
+    director_writes={'chat_model_select','procurement_reminder_save','component_reminder_save','procurement_line_save',
+                     'annual_procurement_supplier_create','annual_procurement_item_create','annual_procurement_item_order',
+                     'annual_procurement_item_receive'}
+    assert all(t.mode=='read' or t.name in director_writes or t.name.startswith(('notification','profile_email','site_switch','session_logout')) for t in available(app,'director').values())
     assert 'staff_edit' in available(app,'admin') and 'staff_edit' not in available(app,'engineer')
-    permitted={'users_list','enrollment_read','enrollment_create','application_decide','staff_edit','equipment_type_create'}
-    assert permitted <= available(app,'chief_engineer').keys()
+    permitted={'users_list','enrollment_read','enrollment_create','application_decide','staff_edit',
+               'staff_create','staff_account_edit','staff_credentials_reset','equipment_type_create'}
+    if os.environ.get('FIXRATE_PERMISSION_PROFILE') == 'mvp':
+        assert {'operation_edit'}.isdisjoint(available(app,'chief_engineer'))
+        assert permitted <= available(app,'chief_engineer').keys()
+        assert permitted <= available(app,'admin').keys()
+    else:
+        assert permitted <= available(app,'chief_engineer').keys()
+        assert 'operation_edit' in available(app,'chief_engineer')
+        assert permitted <= available(app,'admin').keys()
     assert permitted.isdisjoint(available(app,'dispatcher'))
-    assert 'operation_edit' in available(app,'chief_engineer') and 'operation_edit' not in available(app,'executor')
+    assert 'operation_edit' not in available(app,'executor')
     assert 'photo_upload' in available(app,'executor') and 'photo_upload' not in available(app,'director')
     assert 'draft_photo_advice' in available(app,'executor') and 'draft_photo_advice' not in available(app,'engineer')
     from scripts.assistant_capabilities import manifest
     assert json.loads((Path(__file__).resolve().parents[2]/'contracts/assistant-tools.json').read_text(encoding='utf-8'))==manifest(app)
 
+def test_workbook_schedule_tools_respect_mvp_write_boundary(monkeypatch):
+    from app.security.permissions import tool_allowed
+
+    monkeypatch.setenv('FIXRATE_PERMISSION_PROFILE', 'mvp')
+    tools = {tool.name: tool for tool in TOOLS}
+    check = tools['workbook_schedule_check']
+    for write in (tools['workbook_cells_save'], tools['workbook_delete']):
+        assert write.mode == 'write'
+        assert tool_allowed('chief_engineer', write)
+        assert not tool_allowed('engineer', write)
+        assert not tool_allowed('director', write)
+    assert tool_allowed('engineer', check)
+    assert tool_allowed('director', check)
+
+def test_workbook_delete_through_assistant_requires_confirmation_and_current_version(assistant_case):
+    from app.assistant.erp_operator import exposure
+    from app.catalog_excel import write_workbook
+
+    _, app, admin, _, _ = assistant_case
+    chief = admin.chief
+    chat = thread(chief)
+    source = write_workbook({'Лист': [['Проверка удаления']]})
+    filename = 'Удаляемая книга.xlsx'
+    uploaded = chief.post(P + '/workbooks', files={'file': (filename, source)})
+    assert uploaded.status_code == 201, uploaded.text
+    book = uploaded.json()['book_id']
+    versions = f'{P}/workbooks/{book}/versions'
+    arguments = {'path': {'book_id': book}, 'query': {'expected_version': 1}}
+    tool = available(app, 'chief_engineer')['workbook_delete']
+    assert exposure(tool) == 'confirmation'
+    action = proposal(chief, chat, tool.name, arguments)
+    assert action['status'] == 'proposed' and filename in action['explanation']
+    assert chief.get(versions + '/1/xlsx').content == source
+
+    edited = chief.post(versions + '/1/cells', json={
+        'sheet': 'Лист', 'request_id': str(uuid4()), 'edits': [{'row': 1, 'values': {'A': 'Новая версия'}}],
+    })
+    assert edited.status_code == 200, edited.text
+    assert confirm(chief, action).status_code == 409
+    assert chief.get(versions + '/2/xlsx').status_code == 200
+
+    arguments['query']['expected_version'] = 2
+    current = proposal(chief, chat, tool.name, arguments)
+    response = confirm(chief, current)
+    assert response.status_code == 200, response.text
+    outcome = response.json()
+    assert outcome['status'] == 'succeeded' and outcome['result']['verification']['status'] == 'confirmed', outcome
+    assert confirm(chief, current).json()['result'] == outcome['result']
+    for version in (1, 2):
+        assert chief.get(f'{versions}/{version}/xlsx').status_code == 404
+
 def upload(client,chat,content,name='TEST.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'):
     response=client.post(B+f'/conversations/{chat}/attachments',files={'file':(name,content,mime)})
     assert response.status_code==201,response.text
     return response.json()
+
+@pytest.fixture
+def workbook_assistant_case(assistant_case):
+    engine, _, _, _, ids = assistant_case
+    try:
+        yield assistant_case
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text('DELETE FROM source_workbooks WHERE site_id=:site'), ids)
+
+
+def test_workbook_version_tools_return_only_metadata_to_assistant(workbook_assistant_case):
+    from app.catalog_excel import write_workbook
+
+    _, app, admin, _, _ = workbook_assistant_case
+    assert {'workbook_version_diff','workbook_replacement_preview'} <= available(app, 'chief_engineer').keys()
+    chief = admin.chief
+    chat = thread(chief)
+    sentinel = 'EXCEL-CELL-CONTENT-DO-NOT-SEND'
+    base = write_workbook({'Лист': [['Старая строка']]})
+    candidate = write_workbook({'Лист': [[sentinel]]})
+    book = chief.post(P + '/workbooks', files={'file': ('Base.xlsx', base)})
+    assert book.status_code == 201
+    book_id = book.json()['book_id']
+    versions = f'{P}/workbooks/{book_id}/versions'
+    assert 'workbook_version_diff' not in available(app, 'director')
+    assert 'workbook_replacement_preview' not in available(app, 'engineer')
+    file = upload(chief, chat, candidate)
+    arguments = dict(path=dict(book_id=book_id), query=dict(summary_only=False),
+                     body=dict(file=file['attachment_id'], expected_version=1))
+    result = rpc(chief, 'tools/call', dict(name='workbook_replacement_preview',
+                 arguments=dict(conversation_id=chat, **arguments))).json()['result']
+    assert not result['isError'], result
+    preview = json.loads(result['content'][0]['text'])
+    assert preview['total'] == 1 and preview['items'] == [] and sentinel not in json.dumps(preview)
+    assert chief.get(versions + '/2/xlsx').status_code == 404
+
+    args = dict(path=arguments['path'], body=arguments['body'] | {'idempotency_key': str(uuid4())})
+    action = proposal(chief, chat, 'workbook_version_from_file', args)
+    assert action['status'] == 'proposed'
+    assert chief.get(versions + '/2/xlsx').status_code == 404
+    assert confirm(chief, action).json()['status'] == 'succeeded'
+    assert chief.get(versions + '/2/xlsx').content == candidate
+    result = rpc(chief, 'tools/call', dict(name='workbook_version_diff', arguments={
+        'path': {'book_id': book_id, 'version': 2},
+        'query': {'base_version': 1, 'summary_only': False},
+    })).json()['result']
+    assert not result['isError'], result
+    diff = json.loads(result['content'][0]['text'])
+    assert diff['total'] == 1 and diff['items'] == [] and sentinel not in json.dumps(diff)
+    assert diff['resource']['url'] == f'/planning?book={book_id}&version=2&compare=1'
 
 def test_excel_preview_import_export_use_same_file_and_explicit_approval(assistant_case):
     from app.catalog_excel import write_workbook
@@ -118,6 +235,7 @@ def test_switch_site_and_logout_forward_real_session_cookies(assistant_case):
         c.execute(text('DELETE FROM assistant_conversations WHERE conversation_id=:id'),dict(id=new_chat))
         c.execute(text('DELETE FROM audit_events WHERE site_id=:id'),dict(id=site))
         c.execute(text('DELETE FROM site_memberships WHERE site_id=:id'),dict(id=site))
+        c.execute(text('DELETE FROM engineering_systems WHERE site_id=:id'),dict(id=site))
         c.execute(text('DELETE FROM sites WHERE site_id=:id'),dict(id=site))
 
 def test_tool_responses_remain_valid_bounded_json():

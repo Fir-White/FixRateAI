@@ -21,6 +21,22 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://fixrate:${POSTGRES_PASSWORD:?Set a unique URL-safe database password}@db:5432/fixrate
       PHOTO_STORAGE_ROOT: /app/var/photos
+      DOCUMENT_AI_PROVIDER: ${DOCUMENT_AI_PROVIDER:-auto}
+      DOCUMENT_AI_AUTO_RELEASE: ${DOCUMENT_AI_AUTO_RELEASE:-0}
+      DOCUMENT_AI_RELEASES: ${DOCUMENT_AI_RELEASES:-}
+      GIGACHAT_CREDENTIALS: ${GIGACHAT_CREDENTIALS:-}
+      GIGACHAT_SCOPE: ${GIGACHAT_SCOPE:-GIGACHAT_API_PERS}
+      GIGACHAT_MODEL: ${GIGACHAT_MODEL:-GigaChat-2-Max}
+      DOCUMENT_AI_COLUMN_MODEL: ${DOCUMENT_AI_COLUMN_MODEL:-}
+      GIGACHAT_BASE_URL: ${GIGACHAT_BASE_URL:-https://api.giga.chat/v1}
+      GIGACHAT_VERIFY_SSL_CERTS: ${GIGACHAT_VERIFY_SSL_CERTS:-true}
+      GIGACHAT_CA_BUNDLE_FILE: ${GIGACHAT_CA_BUNDLE_FILE:-}
+      GIGACHAT_TIMEOUT: ${GIGACHAT_TIMEOUT:-120}
+      GIGACHAT_MAX_RETRIES: ${GIGACHAT_MAX_RETRIES:-3}
+      DOCUMENT_AI_MAX_CONCURRENCY: ${DOCUMENT_AI_MAX_CONCURRENCY:-2}
+      DOCUMENT_AI_MAX_REQUESTS_PER_DOCUMENT: ${DOCUMENT_AI_MAX_REQUESTS_PER_DOCUMENT:-30}
+      DOCUMENT_AI_MAX_TOKENS_PER_DOCUMENT: ${DOCUMENT_AI_MAX_TOKENS_PER_DOCUMENT:-200000}
+      FIXRATE_LLM_LOCAL_ONLY: ${FIXRATE_LLM_LOCAL_ONLY:-0}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       FIXRATE_DEFAULT_TIMEZONE: ${FIXRATE_DEFAULT_TIMEZONE:-Asia/Yekaterinburg}
       FIXRATE_ACTIVE_ROLES: ${FIXRATE_ACTIVE_ROLES:-chief_engineer,executor,admin}
@@ -36,6 +52,8 @@ services:
       - "127.0.0.1:${FIXRATE_PORT:-8000}:8000"
     volumes:
       - photos:/app/var/photos
+      - private_data:/app/var/private
+      - ./var/certs:/etc/ssl/fixrate-certs:ro
     depends_on:
       db:
         condition: service_healthy
@@ -48,6 +66,7 @@ services:
 volumes:
   postgres_data:
   photos:
+  private_data:
 networks:
   default: {}
   private: {internal: true}

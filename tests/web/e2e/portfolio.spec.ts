@@ -1,19 +1,22 @@
 import {test,expect} from '@playwright/test';
-import {readFile} from 'node:fs/promises';
 
-for(const width of [1440,390,320])test(`real common plan save, policy, solver, history and reload at ${width}px`,async({page,context},info)=>{
-  test.skip(!process.env.FIXRATE_PORTFOLIO_E2E,'Requires disposable portfolio QA with synthetic workers');
-  expect(process.env.FIXRATE_BASE_URL).toBe('http://127.0.0.1:8885');
-  const scenario=JSON.parse(await readFile('reports/requirements-qa-scenario.json','utf8'));
+for(const width of [1440,390,320])test.describe(`Portfolio at ${width}px`,()=>{
+  test.use({isMobile:width<640,hasTouch:width<640});
+  test(`real common plan save, policy, solver, history and reload at ${width}px`,async({page,context},info)=>{
+  const fixture=process.env.FIXRATE_COMMON_PLANNING_FIXTURE, password=process.env.FIXRATE_TEST_PASSWORD;
+  test.skip(!fixture||!password,'Requires verify_web.py --common-planning');
+  const scenario=JSON.parse(fixture!);
+  expect(process.env.FIXRATE_BASE_URL).toBe(scenario.baseUrl);
+  expect(scenario.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   const errors:string[]=[],liveWrites:string[]=[];page.on('pageerror',e=>errors.push(e.message));
   page.on('request',r=>{if(r.method()==='POST'&&/\/(publication-proposals|schedule-plans|assignments|work-orders)(\/|$)/.test(new URL(r.url()).pathname))liveWrites.push(r.url());});
-  const login=await context.request.post('/api/v1/auth/login',{data:{email:'chief@requirements.test',password:'Test-Requirements-2026!'}});expect(login.ok()).toBe(true);const auth=await login.json();
+  const login=await context.request.post('/api/v1/auth/login',{data:{email:scenario.chiefEmail,password}});expect(login.ok()).toBe(true);const auth=await login.json();
   try{
     await page.setViewportSize({width,height:900});
-    await page.goto(`/planning?mode=requirements&requirements_catalog=${scenario.catalog}&requirements_start=2027-01-01&requirements_end=2027-12-31`);
+    await page.goto(`/planning?mode=requirements&requirements_catalog=${scenario.catalog}&requirements_start=${scenario.year}-01-01&requirements_end=${scenario.year}-12-31`);
     await page.getByLabel('Даты из Excel',{exact:true}).selectOption('source_january');
     await page.getByRole('button',{name:'Выбрать все подготовленные строки Excel',exact:true}).click();
-    await page.getByRole('button',{name:'Рассчитать состав обязательств',exact:true}).click();
+    await page.getByRole('button',{name:'Рассчитать план обслуживания',exact:true}).click();
     await expect(page.getByRole('list',{name:'Работы общего состава'}).getByRole('listitem')).toHaveCount(2);
     const save=page.getByRole('region',{name:'Сохранение общего состава'});
     await save.getByRole('button',{name:'Проверить общий черновик'}).click();
@@ -34,6 +37,7 @@ for(const width of [1440,390,320])test(`real common plan save, policy, solver, h
     await expect(drawer.getByRole('link',{name:'Скачать исходный Excel'})).toHaveCount(0);
     await drawer.getByRole('button',{name:'Закрыть подробности'}).click();
     await saved.getByRole('button',{name:'Изменить условия расчёта'}).click();
+    await saved.getByLabel('Способ учёта ёмкости').selectOption('daily');
     await saved.getByLabel('Полезная ёмкость сотрудника за 24 часа присутствия').fill('24');
     await saved.getByLabel('Источник политики ёмкости').fill('TEST ONLY synthetic capacity for QA');
     await saved.getByLabel('Статус полезной ёмкости').selectOption('confirmed');
@@ -55,7 +59,7 @@ for(const width of [1440,390,320])test(`real common plan save, policy, solver, h
     await expect(saved.getByRole('button',{name:'Подготовить предложение к публикации'})).toBeVisible();
     await page.reload();await expect(saved.getByRole('button',{name:'Подготовить предложение к публикации'})).toBeVisible();
     await steps.getByRole('button',{name:'Состав работ',exact:true}).click();
-    await expect(saved).toContainText(/Размещено 5(?:\.0+)? из 5(?:\.0+)?/);
+    await expect(saved).toContainText('Размещено 5 из 5 чел.-ч');
     await saved.getByRole('button',{name:'История версий плана'}).click();
     await saved.getByRole('button',{name:/Версия 1 ·/}).click();
     await expect(page).toHaveURL(/portfolio_revision=1/);
@@ -67,4 +71,5 @@ for(const width of [1440,390,320])test(`real common plan save, policy, solver, h
     await page.screenshot({path:info.outputPath(`portfolio-${width}.png`)});
     expect(errors).toEqual([]);expect(liveWrites).toEqual([]);
   }finally{await context.request.post('/api/v1/auth/logout',{data:{},headers:{'X-CSRF-Token':auth.csrfToken}});}
+  });
 });

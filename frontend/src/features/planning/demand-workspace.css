@@ -1,0 +1,8 @@
+.demand-table-scroll { max-width: 100%; overflow-x: auto; border: 1px solid var(--color-line); border-radius: 12px; }
+.demand-table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 14px; }
+.demand-table th, .demand-table td { padding: 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--color-line); max-width: 28ch; overflow-wrap: anywhere; }
+.demand-table th { color: var(--color-ink-soft); font-weight: 600; }
+.demand-table td p { margin-top: 4px; }
+.demand-table td button { margin: 0 8px 8px 0; }
+.demand-workspace { min-width: 0; }
+.demand-workspace button { max-width: 100%; height: auto; min-height: 44px; padding-block: 10px; white-space: normal; overflow-wrap: anywhere; text-align: left; }

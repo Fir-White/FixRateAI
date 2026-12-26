@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+from collections import defaultdict, deque
 from uuid import UUID, uuid5, NAMESPACE_URL
 from fastapi import Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
@@ -25,7 +26,27 @@ FREQUENCIES = {'день':'day','неделя':'week','месяц':'month','кв
 def service_values(asset, service):
     pattern = service['pattern'] or {}
     extra = {k: service[k] for k in ('basis','allowed_lead_days','qualification_ids','checklist','measurement_requirements','required_acts')}
+    if "executions_per_day" in service:
+        extra["executions_per_day"]=service["executions_per_day"]
     return [asset, service['code'], service['title'], service['maintenance_type'], pattern.get('frequency'), pattern.get('interval'), pattern.get('anchor_date'), service['valid_from'], service['valid_until'], service['norm_value'], service['norm_unit'], service['crew_size'], service['duration_minutes'], service['instructions'], '\n'.join(c['text'] for c in service['checklist']), service['methodology_ref'], service['binding_id'], service['revision'], json.dumps(pattern, ensure_ascii=False), json.dumps(extra, ensure_ascii=False, default=str)]
+
+
+def _checklist_from_text(original, edited):
+    by_text=defaultdict(deque)
+    for index,item in enumerate(original):
+        if not isinstance(item,dict) or not isinstance(item.get("text"),str):
+            raise ValueError("Проверьте формат пунктов регламента.")
+        by_text[item["text"].strip()].append(index)
+    matches=[by_text[text].popleft() if by_text[text] else None for text in edited]
+    used={index for index in matches if index is not None}
+    result=[]
+    for index,(text,match) in enumerate(zip(edited,matches)):
+        # A rename at the same position can retain its metadata. A removed
+        # item must not transfer its photo policy to the following item.
+        if match is None and len(edited)==len(original) and index not in used:
+            match=index
+        result.append(dict(original[match],text=text) if match is not None else dict(text=text))
+    return result
 
 
 def workbook_export(v, template=False):
@@ -140,6 +161,8 @@ def preview(v, content):
                 expected = dict(zip(WORK, service_values(asset,current)))
                 if all(row.get(k,'') == (str(value).strip() if value is not None else '') for k,value in expected.items()):
                     action('Работы',number,'unchanged',asset+' · '+code,None); continue
+                if current.get('executions_per_day',1)!=1:
+                    raise ValueError('Редакцию с несколькими выполнениями в сутки изменяйте через настройки ТО.')
             pattern = json.loads(row['Календарь (JSON)']) if row.get('Календарь (JSON)') else dict(frequency=FREQUENCIES.get(row.get('Периодичность'),row.get('Периодичность')),interval=int(row.get('Интервал') or 1),anchor_date=row.get('Опорная дата'),weekend_policy='none')
             # Visible Excel columns take precedence over the advanced round-trip fields.
             if row.get('Периодичность'):pattern['frequency']=FREQUENCIES.get(row['Периодичность'],row['Периодичность'])
@@ -151,8 +174,7 @@ def preview(v, content):
             if set(extra)-allowed: raise ValueError('Недопустимые поля настройки')
             if 'checklist' in extra and 'Пункты регламента' in row:
                 texts=[text.strip() for text in row['Пункты регламента'].splitlines() if text.strip()]
-                original=extra['checklist']
-                extra['checklist']=[dict(original[index],text=value) if index<len(original) else dict(text=value) for index,value in enumerate(texts)]
+                extra['checklist']=_checklist_from_text(extra['checklist'],texts)
             data = ServiceConfiguration(**(dict(code=code,title=row.get('Работа',''),instructions=row.get('Инструкция',''),maintenance_type=row.get('Вид ТО'),pattern=pattern,
                 valid_from=row.get('Начало действия'),valid_until=row.get('Конец действия') or None,crew_size=int(row.get('Бригада') or 0),norm_value=row.get('Часы') or None,
                 norm_unit=UNITS.get(row.get('Единица часов'),row.get('Единица часов') or 'unconfirmed'),duration_minutes=int(row['Длительность, мин']) if row.get('Длительность, мин') else None,

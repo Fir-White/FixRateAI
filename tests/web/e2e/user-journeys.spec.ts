@@ -9,6 +9,7 @@ for(const [role,home] of Object.entries(homes)){
     await context.route('**/api/**',route=>{
       const path=new URL(route.request().url()).pathname;
       if(path==='/api/v1/auth/session')return route.fulfill({json:{profile}});
+      if(path==='/api/v1/maintenance/workbooks/schedules')return route.fulfill({json:{items:[],total:0,site:profile.siteName}});
       if(path==='/api/v1/maintenance/catalog-imports')return route.fulfill({json:{items:[],total:0}});
       return route.fulfill({json:[]});
     });
@@ -19,31 +20,44 @@ for(const [role,home] of Object.entries(homes)){
       await expect(page.getByRole('heading',{name:'Мои задания'})).toHaveCount(0);
       await expect(menu.getByRole('link')).toHaveCount(4);
       await expect(menu.getByRole('link',{name:'Планирование ТО'})).toHaveCount(0);
-      await menu.getByRole('link',{name:'Мои отчёты'}).click();
+      await menu.getByRole('link',{name:'Ещё'}).click();
+      await page.getByRole('navigation',{name:'Разделы FixRate'}).getByRole('link',{name:/^Мои отчёты/}).click();
       await expect(page.getByRole('heading',{name:'Мои отчёты'})).toBeVisible();
       await expect(page.getByText('Сохранённых отчётов пока нет')).toBeVisible();
       await page.getByRole('link',{name:'Открыть задания'}).click();
       await expect(menu.getByRole('link',{name:'Мои задания'})).toHaveAttribute('aria-current','page');
       await menu.getByRole('link',{name:'Мой день'}).click();
-      await page.getByRole('link',{name:'Мой календарь'}).click();
+      await menu.getByRole('link',{name:'Календарь',exact:true}).click();
       await expect(page.getByRole('navigation',{name:'Мой график'}).getByRole('link',{name:'Мои смены'})).toBeVisible();
-      await expect(page.getByRole('navigation',{name:'Разделы планирования'})).toHaveCount(0);
+      await expect(page.getByRole('navigation',{name:'Навигация планирования'})).toHaveCount(0);
       await page.goto('/planning');await expect(page.getByRole('heading',{name:'Раздел недоступен'})).toBeVisible();
     }else{
       const shortcuts=page.getByRole('navigation',{name:'Основные задачи'});
       if(role==='admin'||role==='director')await expect(shortcuts).toBeVisible();
       else await expect(shortcuts).toHaveCount(0);
-      await menu.getByRole('link',{name:'Планирование ТО'}).click();
+      if(role==='director'||role==='dispatcher') {
+        await expect(menu.getByRole('link',{name:'Планирование ТО'})).toHaveCount(0);
+        await menu.getByRole('link',{name:'Календарь',exact:true}).click();
+        await expect(page.getByRole('heading',{name:'Календарь ППР'})).toBeVisible();
+        expect(errors).toEqual([]);
+        return;
+      }
+      if(role==='chief_engineer') await menu.getByRole('link',{name:'Планирование ТО'}).click();
+      else {
+        await menu.getByRole('link',{name:'Ещё'}).click();
+        await page.getByRole('navigation',{name:'Разделы FixRate'}).getByRole('link',{name:role==='engineer'?'Графики ТО':'Файлы регламентов'}).click();
+      }
       await expect(page.getByRole('heading',{name:'Планирование ТО',exact:true})).toBeVisible();
-      const sections=page.getByRole('navigation',{name:'Разделы планирования'});
-      await expect(sections.getByRole('link',{name:'Подготовка плана'})).toHaveAttribute('aria-current','page');
+      const sections=page.getByRole('navigation',{name:'Навигация планирования'});
+      if(role==='chief_engineer'||role==='engineer') {
+        await expect(sections.getByRole('link',{name:'Графики',exact:true})).toHaveAttribute('aria-current','page');
+      }
       if(role==='admin'){
-        await expect(sections.getByRole('link',{name:'Действующий календарь'})).toHaveCount(0);
-        await expect(sections.getByRole('link',{name:'AI-прогнозы'})).toHaveCount(0);
+        await expect(sections.getByRole('link',{name:'Календарь ППР'})).toHaveCount(0);
       }else{
-        await sections.getByRole('link',{name:'Действующий календарь'}).click();
-        await expect(menu.getByRole('link',{name:'Планирование ТО'})).toHaveAttribute('aria-current','page');
-        await expect(sections.getByRole('link',{name:'Действующий календарь'})).toHaveAttribute('aria-current','page');
+        await sections.getByRole('link',{name:'Календарь ППР',exact:true}).click();
+        await expect(menu.getByRole('link',{name:role==='chief_engineer'?'Планирование ТО':'Календарь',exact:true})).toHaveAttribute('aria-current','page');
+        await expect(sections.getByRole('link',{name:'Календарь ППР',exact:true})).toHaveAttribute('aria-current','page');
       }
     }
     expect(errors).toEqual([]);
@@ -72,13 +86,8 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       return route.fulfill({ json: [] });
     });
     await page.goto("/executor");
-    if (width < 900) {
-      await page.getByRole("navigation", { name: "Быстрые разделы" }).getByRole("link", { name: "Ещё" }).click();
-      await page.getByRole("navigation", { name: "Разделы FixRate" }).getByRole("link", { name: /^Мои отчёты/ }).click();
-    } else {
-      if (width < 1100) await page.getByRole("button", { name: "Открыть меню" }).click();
-      await page.getByRole("navigation", { name: "Основная навигация" }).getByRole("link", { name: "Мои отчёты" }).click();
-    }
+    await page.getByRole("navigation", { name: width < 900 ? "Быстрые разделы" : "Основная навигация" }).getByRole("link", { name: "Ещё" }).click();
+    await page.getByRole("navigation", { name: "Разделы FixRate" }).getByRole("link", { name: /^Мои отчёты/ }).click();
     const report = page.getByRole("link", { name: job.title });
     await expect(report).toHaveAttribute("href", `/executor/tasks/${job.id}`);
     await expect(page.getByText("Очистка сетчатого фильтра")).toHaveCount(0);
@@ -88,10 +97,8 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.screenshot({ path: info.outputPath(`executor-reports-${width}.png`) });
     await page.goBack();
-    if (width < 900) {
-      await expect(page.getByRole("heading", { name: "Ещё", exact:true })).toBeVisible();
-      await page.goBack();
-    }
+    await expect(page.getByRole("heading", { name: "Ещё", exact:true })).toBeVisible();
+    await page.goBack();
     await expect(page.getByRole("heading", { name: width < 900 ? "Мой день" : "С чего начнём рабочий день?" })).toBeVisible();
   });
 }
@@ -107,14 +114,13 @@ for(const width of [1440,390,320]){
     const auth=await login.json();
     try{
       await page.goto('/');
-      const openMenu=page.getByRole('button',{name:'Открыть меню',exact:true});
-      if(width<768)await openMenu.click();
-      await page.getByRole('navigation',{name:'Основная навигация'}).getByRole('link',{name:'Планирование ТО',exact:true}).click();
+      await page.getByRole('navigation',{name:width<768?'Быстрые разделы':'Основная навигация'})
+        .getByRole('link',{name:width<768?'План':'Планирование ТО',exact:true}).click();
       const file=page.getByRole('button',{name:/TEST_HVAC.xlsx · 217 операций/});await expect(file).toBeVisible();
       await expect(page.getByLabel('Excel каталога СВиК')).toHaveCount(0);
       await page.screenshot({path:testInfo.outputPath(`planning-files-${width}.png`)});
       await file.click();await expect(page).toHaveURL(/catalog=/);
-      await page.getByRole('button',{name:'Перейти к плану →'}).click();
+      await page.getByRole('button',{name:'К графику ППР →'}).click();
       await page.getByRole('button',{name:/ТЕСТ — одно ТО за 1–10 января · версия/}).click();
       await expect(page.getByRole('region',{name:'Сохранённая версия плана'})).toBeVisible();
       await expect(page).toHaveURL(/draft=.*revision=/);

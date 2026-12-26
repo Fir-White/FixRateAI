@@ -12,8 +12,9 @@ from sqlalchemy import select, text
 
 from app.db.session import service_transaction
 from .assignment import assignment_preview
-from .calendar import _json_value, preview_calendar
+from .calendar import _json_value, guard_legacy_month_slots, preview_calendar, refuse_legacy_slots
 from .forecasting import binding_input, make_snapshot, calculate, persist_comparison
+from .registry import lock_registry_catalog
 
 NAMESPACE = UUID("36322ca8-1c5f-46d1-a23c-b09d47d1a090")
 SOURCE_TABLES = ("equipment", "maintenance_rules", "regulation_editions", "operation_templates",
@@ -89,6 +90,8 @@ def generate_tasks(v, year, month, key, token, forecaster, *, forecast_timeout_s
     if source_token(v, year, month, now) != token:
         raise HTTPException(409, "STALE_PREVIEW: данные или локальная дата изменились; пересчитайте график")
     preview = preview_calendar(v, year, month, as_of=now)
+    for diagnostic in preview["diagnostics"]:
+        refuse_legacy_slots(diagnostic["code"])
     if len(preview["items"]) > 500:
         raise HTTPException(422, "GENERATION_LIMIT: за один запуск поддерживается до 500 вхождений")
     site = v.one("sites", site_id=v.principal.site_id)
@@ -109,19 +112,24 @@ def generate_tasks(v, year, month, key, token, forecaster, *, forecast_timeout_s
         prepared.append((row, binding.binding_id, item, snapshot, values))
     lock_key = int.from_bytes(sha256(f"{site.site_id}:planning".encode()).digest()[:8], "big", signed=True)
     with service_transaction(v.session):
-        v.session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
         v.session.expire_all()
-        old = _stored(v, key, request_hash)
-        if old:
-            return old
         # Recheck actor membership after calculation and any lock wait.
         users, members, sites = v.models["users"], v.models["site_memberships"], v.models["sites"]
         actor = v.session.scalar(select(users).where(users.user_id == v.principal.user_id).with_for_update(read=True).execution_options(populate_existing=True))
         member = v.session.scalar(select(members).where(members.site_id == site.site_id, members.user_id == v.principal.user_id).with_for_update(read=True).execution_options(populate_existing=True))
+        if not actor or not actor.is_active or not member or not member.is_active or not has_role(member.role,("dispatcher",)):
+            raise HTTPException(403, "Доступ диспетчера отозван")
+        # Same order as portfolio publication: actor, catalog, planning, sources.
+        lock_registry_catalog(v.session, site.site_id)
+        v.session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+        old = _stored(v, key, request_hash)
+        if old:
+            return old
         active_site = v.session.scalar(select(sites).where(sites.site_id == site.site_id).with_for_update(read=True).execution_options(populate_existing=True))
-        if not actor or not actor.is_active or not member or not member.is_active or not has_role(member.role,("dispatcher",)) or not active_site or not active_site.is_active:
+        if not active_site or not active_site.is_active:
             raise HTTPException(403, "Доступ диспетчера отозван")
         _lock_sources(v)
+        guard_legacy_month_slots(v, year, month)
         if approved_plan is not None and (approved_plan.status!="approved" or approved_plan.source_snapshot.get("approved_catalog_token")!=catalog_token(v)):
             raise HTTPException(409,"PLAN_APPROVAL_STALE: требуется новое утверждение исходных версий")
         if source_token(v, year, month, datetime.now(timezone.utc)) != token:
@@ -130,7 +138,9 @@ def generate_tasks(v, year, month, key, token, forecaster, *, forecast_timeout_s
         for row, binding_id, item, snapshot, values in prepared:
             algorithmic, ai, decision = values
             due = date.fromisoformat(row["mandatoryDueDate"])
-            existing = [entry for entry in v.rows("schedule_entries", binding_id=binding_id) if (entry.source_date or entry.regulatory_deadline_on) == date.fromisoformat(row.get("sourceDate",row["mandatoryDueDate"]))]
+            existing = [entry for entry in v.rows("schedule_entries", binding_id=binding_id)
+                        if entry.execution_slot == 1
+                        and (entry.source_date or entry.regulatory_deadline_on) == date.fromisoformat(row.get("sourceDate",row["mandatoryDueDate"]))]
             if len(existing) > 1:
                 raise HTTPException(409, "EXISTING_OCCURRENCE_CONFLICT: несколько сохранённых вхождений одного обязательства")
             if existing:

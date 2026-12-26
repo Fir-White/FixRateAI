@@ -30,12 +30,13 @@ export interface EquipmentRecord {
   equipment_id: string; site_id: string; system_id: string; equipment_type_id: string | null;
   parent_equipment_id: string | null; asset_code: string; name: string; serial_number: string | null;
   commissioned_on: string | null; location: string | null; status: "active" | "under_repair" | "retired";
-  properties: Record<string, unknown>; revision: number;
+  properties: Record<string, unknown>; revision: number; created_at?: string | null;
 }
-export type EquipmentInput = Omit<EquipmentRecord, "equipment_id" | "site_id" | "revision" | "properties"> & {
+export type EquipmentInput = Omit<EquipmentRecord, "equipment_id" | "site_id" | "revision" | "properties" | "created_at"> & {
   data_origin: "customer" | "synthetic_demo"; expected_revision?: number;
 };
 export interface ServiceConfiguration {
+  executions_per_day?: number;
   binding_id?: string; operation_id?: string; revision?: number; rule_version?: number; expected_revision?: number;
   code: string; title: string; instructions: string; maintenance_type: "ТО1" | "ТО2" | "ТО3";
   pattern: CalendarPattern | null; valid_from: string; valid_until: string | null; crew_size: number;
@@ -57,6 +58,8 @@ export interface ShiftRule {
 }
 export interface StaffMember {
   user_id: string; full_name: string; email: string; role: Role; is_active: boolean; revision: number;
+  account_is_active?: boolean; membership_is_active?: boolean;
+  account_revision?: number; membership_revision?: number; training_slot?: number | null;
   employed_from: string | null; employed_until: string | null; shifts: ShiftRule[];
   qualifications: {skill_id: string; verified_at: string | null; valid_until: string | null;revision:number}[];
   exceptions: {id: string; start_at: string; end_at: string; status: "available" | "unavailable"; reason: string; revision:number}[];
@@ -66,6 +69,7 @@ export interface CrewRecord {
   members: {user_id: string; valid_from: string; valid_to: string | null}[];
 }
 export interface Workforce {
+  capabilities: {edit_workforce:boolean;manage_access:boolean};
   staff: StaffMember[]; crews: CrewRecord[]; skills: Reference[]; timezone: string;
   applications: {application_id: string; user_id: string; full_name: string; email: string; revision: number}[];
 }

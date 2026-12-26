@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 
 from app.security.sessions import hash_password
+from app.default_systems import ensure_site_systems
 
 
 class FirstAdministrator(BaseModel):
@@ -80,6 +81,7 @@ def create_first_administrator(engine, command: FirstAdministrator, token: str):
         site_id, user_id = uuid4(), uuid4()
         conn.execute(text("INSERT INTO sites(site_id,name,timezone) VALUES (:id,:name,:zone)"),
                      {"id": site_id, "name": command.site_name, "zone": command.timezone})
+        ensure_site_systems(conn, site_id)
         conn.execute(text("INSERT INTO users(user_id,full_name,email,password_hash) VALUES (:id,:name,:email,:hash)"),
                      {"id": user_id, "name": command.full_name, "email": command.email, "hash": password_hash})
         conn.execute(text("INSERT INTO site_memberships(site_id,user_id,role) VALUES (:site,:user,'admin')"),

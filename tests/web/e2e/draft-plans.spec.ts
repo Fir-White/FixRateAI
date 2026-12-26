@@ -52,13 +52,14 @@ for(const [index,width] of [1440,390,320].entries()) {
     await editor.getByLabel('Причина новой версии').fill('TEST ONLY fullstack scenario source');
     await editor.getByRole('button',{name:'Подтвердить решение строки'}).click();await expect(editor).toContainText('Решение подтверждено для подготовки планирования');
     await page.getByRole('button',{name:'Закрыть подробности'}).click();
-    await catalog.getByRole('button',{name:'Перейти к плану →'}).click();
+    await catalog.getByRole('button',{name:'К графику ППР →'}).click();
     const plans=page.getByRole('region',{name:'Версии плана каталога'});
     await plans.getByRole('button',{name:'Подготовить новый черновик'}).click();
     const form=plans.getByRole('region',{name:'Подготовка черновика плана'});
     await form.getByLabel('Поиск подготовленных операций').fill(operationNumber);
     await form.getByRole('checkbox',{name:new RegExp('SYNTHETIC OPERATION '+operationNumber)}).check();
     await calendarDate(page,'Начало горизонта','01.01.2027');await calendarDate(page,'Конец горизонта','31.12.2027');
+    await form.getByLabel('Способ учёта ёмкости').selectOption('daily');
     await form.getByLabel('Полезная ёмкость сотрудника за 24 часа присутствия').fill('24');
     await form.getByLabel('Источник политики ёмкости').fill('TEST ONLY synthetic capacity');
     await form.getByLabel('Статус полезной ёмкости').selectOption('confirmed');

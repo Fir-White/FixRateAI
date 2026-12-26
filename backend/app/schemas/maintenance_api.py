@@ -6,11 +6,12 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .maintenance import (
     Assignment,
     ExecutionReport,
+    ExecutionSlot,
     OperationVersion,
     RecurrenceRule,
     Schedule,
@@ -34,7 +35,7 @@ class SourceRef(ApiModel):
 
 class EquipmentCreate(ApiModel):
     site_id: UUID
-    equipment_type_id: UUID
+    equipment_type_id: UUID | None = None
     inventory_code: Text
     name: Text
     commissioned_on: date | None = None
@@ -196,6 +197,7 @@ class CalendarOccurrence(ApiModel):
     equipment_id: UUID
     operation_version_id: UUID
     source_date: date | None = None
+    execution_slot: ExecutionSlot = Field(default=1, exclude_if=lambda value: value == 1)
     occurrence_date: date
     maintenance_type: Literal["ТО1", "ТО2", "ТО3"]
     recurrence: Text
@@ -226,10 +228,15 @@ class CalendarResponse(ApiModel):
 
 
 class MaintenanceJobCreate(ApiModel):
-    schedule_entry_id: UUID
-    equipment_id: UUID
-    maintenance_rule_id: UUID | None = None
+    schedule_entry_id: UUID = Field(strict=False)
+    equipment_id: UUID = Field(strict=False)
+    maintenance_rule_id: UUID | None = Field(default=None, strict=False)
     planned_start_at: AwareDatetime | None = None
+
+    @field_validator("planned_start_at", mode="before")
+    @classmethod
+    def parse_start(cls, value):
+        return datetime.fromisoformat(value) if isinstance(value, str) else value
 
 
 class MaintenanceJobTransition(ApiModel):

@@ -11,19 +11,44 @@ BEGIN
         'assistant_conversations','assistant_turns','assistant_actions','assistant_attachments','assistant_model_preferences',
         'assistant_graph_threads','work_consumptions','source_workbooks','source_workbook_versions','source_workbook_editor_sessions',
         'technical_instruction_documents','technical_instruction_revisions','technical_instruction_operations',
-        'technical_instruction_search'
+        'technical_instruction_search','source_workbook_equipment','source_workbook_schedule_rows','source_workbook_preparations',
+        'source_workbook_row_links','source_workbook_norm_reviews','workbook_catalog_sources','component_resource_commands',
+        'procurement_sheets','procurement_line_versions','procurement_command_receipts',
+        'procurement_reminder_settings','component_reminder_settings','reminder_command_receipts','component_lifecycle_commands',
+        'planning_workspaces','planning_workspace_commands','workbook_analysis_runs','workbook_analysis_blocks','document_decisions',
+        'document_batch_members','document_import_effects','document_region_results','training_plan_versions',
+        'site_source_operations','site_source_calendars','training_site_workers','site_ai_settings',
+        'document_clarifications','document_clarification_events','site_clarification_rules'
     ]) name WHERE NOT EXISTS (
         SELECT 1 FROM pg_constraint c WHERE c.conrelid=to_regclass('public.'||name) AND c.contype='p');
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime table/primary key: %',missing; END IF;
     SELECT count(*) INTO amount FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace
         WHERE n.nspname='public' AND c.contype='p' AND c.conrelid<>coalesce(to_regclass('public.fixrate_schema_migrations'),0::oid);
-    IF amount<>71 THEN RAISE EXCEPTION 'Expected 71 application primary keys, found %',amount; END IF;
+    IF amount<>101 THEN RAISE EXCEPTION 'Expected 101 application primary keys, found %',amount; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='document_batch_members'::regclass
+        AND convalidated AND contype='f' AND pg_get_constraintdef(oid)=
+        'FOREIGN KEY (site_id, analysis_id) REFERENCES workbook_analysis_runs(site_id, analysis_id) ON DELETE CASCADE')
+        THEN RAISE EXCEPTION 'Batch must reference an analysis within its site'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='workbook_analysis_runs'::regclass
+        AND convalidated AND contype='f' AND pg_get_constraintdef(oid)=
+        'FOREIGN KEY (site_id, book_id, version, source_sha256) REFERENCES source_workbook_versions(site_id, book_id, version, sha256)')
+        THEN RAISE EXCEPTION 'Analysis must reference the exact source bytes'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='planning_workspaces'::regclass
+        AND convalidated AND contype='f' AND pg_get_constraintdef(oid)=
+        'FOREIGN KEY (site_id, selected_draft_id, selected_revision) REFERENCES planning_draft_versions(site_id, draft_id, revision)')
+        THEN RAISE EXCEPTION 'Workspace must select the exact plan version within its site'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='planning_workspace_commands'::regclass
+        AND contype='u' AND pg_get_constraintdef(oid)='UNIQUE (site_id, actor_user_id, operation, request_id)')
+        THEN RAISE EXCEPTION 'Workspace receipts require site/actor/operation/request uniqueness'; END IF;
     SELECT string_agg(expected.rel||'.'||expected.col,', ') INTO missing FROM (VALUES
         ('schedule_entries','source_date'),('work_orders','overdue_since_at'),('work_reports','execution_context'),('work_readings','phase'),('evidence_files','verification_context'),('equipment','revision'),('work_orders','revision'),('work_orders','planned_end_at'),
         ('work_reports','checklist_snapshot'),('acceptance_reviews','decision_context'),
         ('evidence_files','checklist_item_id'),('evidence_files','view_key'),('evidence_files','equipment_id'),
         ('work_assignments','start_at'),('work_assignments','end_at'),('work_assignments','qualification_snapshot'),
         ('work_assignments','reason'),('work_assignments','released_at'),('schedule_entries','source_occurrence_id'),
+        ('schedule_entries','execution_slot'),
+        ('planning_workspaces','selected_scope_sha256'),('planning_workspaces','selected_for_revision'),
+        ('planning_workspace_commands','response_snapshot'),('planning_workspace_commands','request_sha256'),
         ('site_memberships','revision'),('site_memberships','employed_from'),('site_memberships','employed_until'),
         ('crews','revision'),('availability_slots','revision'),('availability_slots','is_active'),('user_skills','revision'),
         ('source_imports','system_id'),('source_imports','effective_from'),('source_imports','source_workbook'),
@@ -31,21 +56,80 @@ BEGIN
         ('assistant_turns','worker_claimed_at'),('assistant_turns','execution_engine'),
         ('assistant_turns','agent_context'),('assistant_conversations','subject_task_id'),
         ('work_consumptions','idempotency_key'),('equipment_components','replacement_work_report_id'),
-        ('source_workbooks','original_sha256'),('source_workbook_versions','content'),
-        ('source_workbook_versions','size_bytes'),('source_workbook_editor_sessions','snapshot_sha256'),
+        ('source_workbooks','original_sha256'),('source_workbooks','schedule_applied_version'),('source_workbook_versions','content'),
+        ('source_workbook_versions','size_bytes'),('source_workbook_versions','schedule_options'),
+         ('source_workbook_preparations','revision'),('source_workbook_preparations','settings'),
+         ('source_workbook_row_links','supersedes_revision'),('source_workbook_row_links','source_sha256'),
+         ('source_workbook_row_links','provenance'),('source_workbook_row_links','regulation_edition_id'),
+         ('source_workbook_norm_reviews','link_revision'),('source_workbook_norm_reviews','reviewed_candidate'),
+         ('workbook_catalog_sources','source_sha256'),('workbook_catalog_sources','recorded_by'),
+         ('equipment_components','calendar_resource'),('component_resource_commands','request_sha256'),
+         ('component_resource_commands','response_snapshot'),('component_resource_commands','actor_user_id'),
+         ('procurement_sheets','plan_revision'),('procurement_line_versions','source_key'),
+          ('procurement_line_versions','source_snapshot'),('procurement_command_receipts','request_sha256'),
+          ('procurement_reminder_settings','sheet_id'),('procurement_reminder_settings','recipient_user_id'),
+          ('component_reminder_settings','reminder_day'),('reminder_command_receipts','response_snapshot'),
+          ('component_lifecycle_commands','old_component_id'),('component_lifecycle_commands','request_sha256'),
+          ('component_lifecycle_commands','response_snapshot'),('component_lifecycle_commands','response_status'),
+        ('source_workbook_editor_sessions','snapshot_sha256'),
         ('technical_instruction_revisions','original_content'),('technical_instruction_revisions','approved_by'),
         ('technical_instruction_operations','operation_id'),('technical_instruction_search','search_vector')
     ) expected(rel,col) WHERE NOT EXISTS(SELECT 1 FROM information_schema.columns c
         WHERE c.table_schema='public' AND c.table_name=expected.rel AND c.column_name=expected.col);
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime columns: %',missing; END IF;
     SELECT string_agg(name,', ') INTO missing FROM unnest(ARRAY[
-        'users_email_casefold','work_assignments_current_worker','work_assignments_worker_interval',
-        'schedule_entries_source_occurrence','schedule_entries_binding_source_date','employee_shift_rules_worker',
+        'planning_workspace_site_updated','users_email_casefold','work_assignments_current_worker','work_assignments_worker_interval',
+        'schedule_entries_source_occurrence','schedule_entries_binding_source_slot','employee_shift_rules_worker',
         'source_catalog_index_vector','assistant_graph_threads_conversation_idx','work_consumptions_attempt',
         'source_workbooks_site_created','source_workbook_editor_sessions_book','technical_instructions_by_operation',
-        'technical_instruction_search_words'
+          'technical_instruction_search_words','source_workbook_row_links_root','workbook_catalog_sources_book_version',
+          'configured_reminder_delivery_once','component_install_command_once','component_replace_command_once'
     ]) name WHERE to_regclass('public.'||name) IS NULL;
     IF missing IS NOT NULL THEN RAISE EXCEPTION 'Missing runtime indexes: %',missing; END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND c.confdeltype='r'
+        AND cardinality(c.conkey)=2 AND c.conrelid=to_regclass('public.workbook_catalog_sources')
+        AND c.confrelid=to_regclass('public.regulation_catalog_imports'))
+        THEN RAISE EXCEPTION 'Catalog provenance requires a restrictive site-scoped import FK'; END IF;
+    IF EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f'
+        AND c.conrelid=to_regclass('public.workbook_catalog_sources')
+        AND c.confrelid IN (to_regclass('public.source_workbooks'),to_regclass('public.source_workbook_versions')))
+        THEN RAISE EXCEPTION 'Workbook deletion must retain historical catalog provenance'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND cardinality(c.conkey)=2
+        AND c.conrelid=to_regclass('public.component_resource_commands')
+        AND c.confrelid=to_regclass('public.equipment_components'))
+        THEN RAISE EXCEPTION 'Resource replay must be tied to the same site/component'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='p' AND cardinality(c.conkey)=4
+        AND c.conrelid=to_regclass('public.component_resource_commands'))
+        THEN RAISE EXCEPTION 'Resource replay requires site/actor/component/key identity'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='c' AND c.convalidated
+        AND c.conname='component_calendar_resource_valid'
+        AND c.conrelid=to_regclass('public.equipment_components'))
+        THEN RAISE EXCEPTION 'Calendar resource policy constraint must validate existing rows'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND cardinality(c.conkey)=3
+        AND c.conrelid=to_regclass('public.procurement_sheets') AND c.confrelid=to_regclass('public.planning_draft_versions'))
+        THEN RAISE EXCEPTION 'Demand must refer to one exact site/plan/version'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='u' AND cardinality(c.conkey)=4
+        AND c.conrelid=to_regclass('public.procurement_line_versions'))
+        THEN RAISE EXCEPTION 'Demand source history must be unique within the sheet'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='p' AND cardinality(c.conkey)=4
+        AND c.conrelid=to_regclass('public.procurement_command_receipts'))
+        THEN RAISE EXCEPTION 'Demand receipt must be scoped to site/actor/sheet/key'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='p' AND cardinality(c.conkey)=5
+        AND c.conrelid=to_regclass('public.reminder_command_receipts'))
+        THEN RAISE EXCEPTION 'Reminder receipt requires site/actor/kind/target/key'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND cardinality(c.conkey)=2
+        AND c.conrelid=to_regclass('public.procurement_reminder_settings') AND c.confrelid=to_regclass('public.procurement_sheets'))
+        THEN RAISE EXCEPTION 'Reminder selection must refer to this site sheet'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.configured_reminder_delivery_once')
+        AND indisunique AND indpred IS NOT NULL)
+        THEN RAISE EXCEPTION 'Reminder delivery needs a permanent partial unique audit key'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND cardinality(c.conkey)=2
+        AND c.conrelid=to_regclass('public.component_lifecycle_commands') AND c.confrelid=to_regclass('public.equipment_components'))
+        THEN RAISE EXCEPTION 'Replacement receipt must reference the same site old instance'; END IF;
+    SELECT count(*) INTO amount FROM pg_index WHERE indisunique AND indpred IS NOT NULL
+        AND indexrelid IN (to_regclass('public.component_install_command_once'),to_regclass('public.component_replace_command_once'));
+    IF amount<>2 THEN RAISE EXCEPTION 'Lifecycle commands require two target-scoped partial unique keys'; END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.contype='f' AND c.confdeltype='c'
         AND c.conrelid=to_regclass('public.technical_instruction_search')

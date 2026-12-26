@@ -8,10 +8,10 @@ import { FieldCaption, Input, Select } from '@/shared/ui/Form';
 import { ErrorState, LoadingState } from '@/shared/ui/States';
 import { ORDER_SHEET } from './WorkbookOrderTemplate';
 
-export function WorkbookOrderChanges({book, timezone}: {book: WorkbookVersion; timezone: string}) {
-  const [opened,setOpened] = useState(false);
-  return <details className="fr-rule-section" onToggle={event=>{if(event.currentTarget.open) setOpened(true);}}>
-    <summary>Применить к выпущенному наряду</summary>
+export function WorkbookOrderChanges({book, timezone, initiallyOpen=false}: {book: WorkbookVersion; timezone: string; initiallyOpen?:boolean}) {
+  const [opened,setOpened] = useState(initiallyOpen);
+  return <details open={initiallyOpen||undefined} className="fr-rule-section" onToggle={event=>{if(event.currentTarget.open) setOpened(true);}}>
+    <summary>Предложения из сохранённого файла</summary>
     {opened&&<OrderReview book={book} timezone={timezone}/>}
   </details>;
 }
@@ -58,7 +58,7 @@ function OrderReview({book, timezone}: {book: WorkbookVersion; timezone: string}
       {rows.status==='loading'&&<LoadingState/>}
       {rows.status==='error'&&<ErrorState description={rows.error} action={<Button onClick={()=>reload(value=>value+1)}>Повторить</Button>}/>}
       {data?.issue&&<Callout tone="warning">{data.issue}</Callout>}
-      {data&&!data.issue&&!data.total&&<Callout>В этой версии нет строк правок. Откройте последнюю версию на редактирование и выберите «Правки наряда», чтобы скопировать заготовку.</Callout>}
+      {data&&!data.issue&&!data.total&&<Callout>В этой версии нет предложений по нарядам. Откройте последнюю версию на редактирование и подготовьте строку с изменениями.</Callout>}
       {!!data?.total&&<ul className="space-y-1 text-sm" aria-label="Строки, которые нужно исправить">
         {data.items.filter(item=>item.issue).map(item=><li key={item.row_number}>Строка {item.row_number}{item.title&&` · ${item.title}`}: {item.issue}</li>)}
       </ul>}

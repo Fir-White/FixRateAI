@@ -81,6 +81,7 @@ def notify_event(v,order,event,roles):
 
 def notification_scope(v):
     from .component_replacement_reminders import NOTICE_PREFIX
+    from .configured_reminders import NOTICE_PREFIX as CONFIGURED_PREFIX, visibility
 
     table = v.models["maintenance_notifications"]
     site_id, user_id = v.principal.site_id, v.principal.user_id
@@ -92,7 +93,15 @@ def notification_scope(v):
         ).where(members.site_id == site_id, members.user_id == user_id, members.role == "chief_engineer",
                 members.is_active, users.is_active, sites.is_active).exists()
         visible = or_(visible, still_chief)
-    return table, (table.site_id == site_id, table.user_id == user_id, visible)
+    configured = table.event_key.not_like(f"{CONFIGURED_PREFIX}%")
+    if v.principal.role == "chief_engineer":
+        configured = or_(configured, visibility(site_id,user_id))
+    documents=table.event_key.not_like("document-analysis:%")
+    if v.principal.role=="chief_engineer":
+        from app.security.permissions import permits
+        if permits(v.principal.role,"edit_source_workbook"):
+            documents=or_(documents,still_chief)
+    return table, (table.site_id == site_id, table.user_id == user_id, visible, configured,documents)
 
 
 def validate_execution(v,order,report,payload,submitting=False):
@@ -303,8 +312,13 @@ def register_analyst_routes(app,views,photo_path,editable):
         notifications, scope = notification_scope(v)
         rows = v.session.scalars(select(notifications).where(*scope)
             .order_by(notifications.created_at.desc()).limit(100)).all()
+        from .configured_reminders import NOTICE_PREFIX as CONFIGURED_PREFIX, navigation
+        links=navigation(v.session,v.principal.site_id,v.principal.user_id,
+            [n.event_key for n in rows if n.event_key.startswith(CONFIGURED_PREFIX)])
+        links.update({n.event_key:"/planning?mode=documents&analysis="+n.event_key.split(":",1)[1]
+                      for n in rows if n.event_key.startswith("document-analysis:")})
         return [dict(id=str(n.notification_id),message=n.message,taskId=str(n.work_order_id) if n.work_order_id else None,
-                     createdAt=n.created_at,readAt=n.read_at, **(
+                     createdAt=n.created_at,readAt=n.read_at, **({"navigateTo":links[n.event_key]} if n.event_key in links else {}), **(
                          {"instructionProposalId": n.event_key.removeprefix(PROPOSAL_NOTICE_PREFIX)}
                          if n.event_key.startswith(PROPOSAL_NOTICE_PREFIX) else {}
                      )) for n in rows]
@@ -408,17 +422,23 @@ def register_analyst_routes(app,views,photo_path,editable):
 
     @app.post(PREFIX+'/plans/{identity}/approve')
     def approve_plan(identity:UUID,payload:Reason,v=Depends(views)):
-        chief(v);cls=v.models['schedule_plans']
-        row=v.session.scalar(select(cls).where(cls.site_id==v.principal.site_id,cls.schedule_plan_id==identity).with_for_update())
-        if row is None:raise HTTPException(404,'План не найден')
-        revise(row,payload)
-        if row.status!='draft':raise HTTPException(409,'Утверждается только черновик плана')
-        row.status='approved';row.approved_by=v.principal.user_id;row.approved_at=datetime.now(timezone.utc)
+        from .calendar import guard_legacy_month_slots
+        from .management import _edit
         from .planning import catalog_token
-        row.source_snapshot=dict(row.source_snapshot,approved_catalog_token=catalog_token(v),approval_reason=payload.reason,approved_rule_versions=sorted(str(b.maintenance_rule_id) for b in v.rows("rule_equipment") if b.rule.publication_status=="published" and not b.rule.schedule_parameters.get("superseded_binding")))
-        v.repo.add('audit_events',site_id=row.site_id,actor_type='user',actor_user_id=v.principal.user_id,
-            entity_type='schedule_plans',entity_id=identity,action='approve',after_snapshot=dict(reason=payload.reason))
-        v.session.commit();return dict(status=row.status)
+        from .registry import lock_registry_catalog
+        chief(v);cls=v.models['schedule_plans']
+        with _edit(v,roles=(v.principal.role,),exact_roles=True,permission='approve_exception'):
+            lock_registry_catalog(v.session, v.principal.site_id)
+            row=v.session.scalar(select(cls).where(cls.site_id==v.principal.site_id,cls.schedule_plan_id==identity).with_for_update())
+            if row is None:raise HTTPException(404,'План не найден')
+            revise(row,payload)
+            if row.status!='draft':raise HTTPException(409,'Утверждается только черновик плана')
+            guard_legacy_month_slots(v, row.period_year, row.period_month)
+            row.status='approved';row.approved_by=v.principal.user_id;row.approved_at=datetime.now(timezone.utc)
+            row.source_snapshot=dict(row.source_snapshot,approved_catalog_token=catalog_token(v),approval_reason=payload.reason,approved_rule_versions=sorted(str(b.maintenance_rule_id) for b in v.rows("rule_equipment") if b.rule.publication_status=="published" and not b.rule.schedule_parameters.get("superseded_binding")))
+            v.repo.add('audit_events',site_id=row.site_id,actor_type='user',actor_user_id=v.principal.user_id,
+                entity_type='schedule_plans',entity_id=identity,action='approve',after_snapshot=dict(reason=payload.reason))
+        return dict(status='approved')
 
     @app.get(PREFIX+'/overview')
     def overview(v=Depends(views)):
@@ -460,8 +480,9 @@ def register_analyst_routes(app,views,photo_path,editable):
                     rows.append([task['code'],task['title'],task['equipmentName'],task['state'],task['mandatoryDueDate'],task['crewSize'],task['normHours'],task['normUnit']])
         else:
             rows=[['Оборудование','Операция','Частота','Численность','Норма','Единица']+list(range(1,monthrange(year,month)[1]+1))]
-            from .calendar import preview_calendar
+            from .calendar import preview_calendar,refuse_legacy_slots
             preview=preview_calendar(v,year,month)
+            for entry in preview['diagnostics']:refuse_legacy_slots(entry['code'])
             for binding in v.rows('rule_equipment'):
                 if binding.rule.schedule_parameters.get('superseded_binding'):continue
                 rule=binding.rule

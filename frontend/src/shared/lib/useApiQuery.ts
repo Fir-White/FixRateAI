@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type DependencyList } from "react";
+import { ApiError } from "@/shared/api/request";
 import { useApiQueryCache } from "./ApiQueryProvider";
 import { QUERY_FRESH_MS, type ApiQueryCache } from "./apiQueryCache";
 
@@ -15,6 +16,7 @@ export function useApiQuery<T>(
   dependencies: DependencyList,
   pollWhile?: (data: T) => boolean,
   cacheKey?: string,
+  {retainOnUnavailable = false,pollMs=3000}: {retainOnUnavailable?: boolean;pollMs?:number} = {},
 ): ApiQuery<T> {
   const cache = useApiQueryCache();
   const snapshot = (): ApiQuery<T> => {
@@ -51,9 +53,15 @@ export function useApiQuery<T>(
         if (cache && cacheKey && cache.generation !== generation) { load(true); return; }
         publish({ status: "success", data, error: null });
         latest = data; hasLatest = true;
-        if (pollWhile?.(data) && !document.hidden) timer = setTimeout(() => load(true), 3000);
+        if (pollWhile?.(data) && !document.hidden) timer = setTimeout(() => load(true), pollMs);
       }).catch((error: unknown) => {
         inFlight = false;
+        const unavailable = error instanceof TypeError || error instanceof ApiError &&
+          (error.status === 401 || error.status === 408 || error.status >= 500);
+        if (retainOnUnavailable && hasLatest && unavailable) {
+          if (pollWhile?.(latest as T) && !document.hidden) timer=setTimeout(()=>load(true),Math.max(3000,pollMs));
+          return;
+        }
         publish({ status: "error", data: null, error: error instanceof Error ? error.message : "Не удалось загрузить данные" });
       });
     };
@@ -75,7 +83,7 @@ export function useApiQuery<T>(
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [cache, cacheKey, ...dependencies]);
+  }, [cache, cacheKey, retainOnUnavailable, pollMs, ...dependencies]);
 
   // Changing a route/filter never exposes the previous key's data for a frame.
   return state.cache === cache && state.cacheKey === cacheKey && sameDependencies(state.dependencies, dependencies) ? state.query : snapshot();

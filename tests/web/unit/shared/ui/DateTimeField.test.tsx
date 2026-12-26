@@ -4,6 +4,24 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { ContentTheme } from "@/shared/ui/ContentTheme";
 import { DateTimeField } from "@/shared/ui/DateTimeField";
+import { Drawer } from "@/shared/ui/Drawer";
+
+it("keeps a date picker inside its owning drawer above the drawer backdrop", async () => {
+  const changed=vi.fn(),closed=vi.fn(),user=userEvent.setup();
+  render(<ContentTheme><Drawer open title="Каталожная строка" onClose={closed}>
+    <DateTimeField label="Не раньше даты" mode="date" value="2027-01-01" onChange={changed}/>
+  </Drawer></ContentTheme>);
+  const parent=screen.getByRole("dialog",{name:"Каталожная строка"});
+  const trigger=within(parent).getByRole("button",{name:"Не раньше даты"});
+  await user.click(trigger);
+  const picker=within(parent).getByRole("dialog",{name:"Не раньше даты"});
+  fireEvent.change(within(picker).getByLabelText("Дата",{exact:true}),{target:{value:"31012027"}});
+  await user.click(within(picker).getByRole("button",{name:"Применить"}));
+  expect(changed).toHaveBeenCalledExactlyOnceWith("2027-01-31");
+  expect(closed).not.toHaveBeenCalled();
+  expect(parent).toBeInTheDocument();
+  expect(trigger).toHaveFocus();
+});
 
 function setup(initial = "2026-11-05T23:55", disabled = false) {
   const changed = vi.fn();

@@ -8,11 +8,13 @@ import { EmptyState, ErrorState, LoadingState } from "@/shared/ui/States";
 import { OverdueBadge, TaskStateBadge } from "@/shared/ui/StatusBadge";
 import type { MaintenanceTask } from "@/shared/types/domain";
 import type { ApiQuery } from "@/shared/lib/useApiQuery";
+import { WorkdaySignals, type WorkdaySignal } from "@/features/navigation/Workday";
+import { WorkdayAssistant } from "@/features/assistant/WorkdayAssistant";
 
 export const fieldTaskPath = (id: string) => `/executor/tasks/${encodeURIComponent(id)}`;
 
-export function FieldHeading({ eyebrow, title, caption }: { eyebrow?: string; title: string; caption?: string }) {
-  return <header className="field-heading">
+export function FieldHeading({ eyebrow, title, caption, workday = false }: { eyebrow?: string; title: string; caption?: string; workday?: boolean }) {
+  return <header className={workday ? "field-heading field-workday-heading" : "field-heading"}>
     {eyebrow && <p className="field-eyebrow">{eyebrow}</p>}
     <h1>{title}</h1>
     {caption && <p className="field-caption">{caption}</p>}
@@ -44,8 +46,8 @@ export function FieldLoadError({ retry }: { retry: () => void }) {
     action={<Button variant="secondary" onClick={retry}>Повторить</Button>} />;
 }
 
-export function FieldDay({ query, today, timezone, site, retry }: {
-  query: ApiQuery<MaintenanceTask[]>; today: string; timezone: string; site?: string; retry: () => void;
+export function FieldDay({ query, today, timezone, site, retry, signals }: {
+  query: ApiQuery<MaintenanceTask[]>; today: string; timezone: string; site?: string; retry: () => void; signals: WorkdaySignal[];
 }) {
   const tasks = query.data ?? [];
   const work = tasks.filter(t => t.state === "in_progress" || t.state === "assigned" || t.state === "rework_required");
@@ -57,28 +59,26 @@ export function FieldDay({ query, today, timezone, site, retry }: {
   const late = work.filter(isTaskOverdue);
   const primary = work.find(task => task.state === "in_progress") ?? rework[0] ?? late[0] ?? dated[0]?.task ?? work[0];
   const subsequent = (todayRows.length ? todayRows : dated).filter(({task}) => task.id !== primary?.id).slice(0,3);
-  const review = tasks.filter(task => task.state === "submitted").length;
-
-  return <div className="field-page">
-    <FieldHeading eyebrow={dateLabel(today,{ weekday:"long", day:"numeric", month:"long" })}
-      title="Мой день" caption={query.status === "success" ? [site, `Заданий сегодня: ${todayRows.length}`].filter(Boolean).join(" · ") : site} />
+  return <div className="field-page field-workday">
+    <div className="field-workday-intro">
+      <FieldHeading workday eyebrow={dateLabel(today,{ weekday:"long", day:"numeric", month:"long" })} title="Мой день" caption={site} />
+      <WorkdaySignals label="Мои задания" signals={signals}/>
+    </div>
     {query.status === "loading" && <LoadingState label="Загружаем задания…" />}
     {query.status === "error" && <FieldLoadError retry={retry} />}
-    {query.status === "success" && <>
-      {primary ? <FieldTaskCard task={primary} primary />
+    {query.status === "success" && (
+      primary ? <FieldTaskCard task={primary} primary />
         : <EmptyState title="Нет работ к выполнению" description="Новое задание появится здесь после назначения."
-            action={<Link to="/executor/tasks?queue=all" className={buttonClassName("secondary")}>Все задания</Link>}/>}
-      {(rework.length > 0 || late.length > 0 || review > 0) && <div className="field-signals" aria-label="Что требует внимания">
-        {rework.length > 0 && <Link to="/executor/tasks?queue=rework_required"><Icon name="alert" size={17} />На доработке <b>{rework.length}</b></Link>}
-        {late.length > 0 && <Link to="/executor/tasks?queue=overdue"><Icon name="clock" size={17} />Просрочено <b>{late.length}</b></Link>}
-        {review > 0 && <Link to="/executor/tasks?queue=submitted"><Icon name="quality" size={17} />На проверке <b>{review}</b></Link>}
-      </div>}
+            action={<Link to="/executor/tasks?queue=all" className={buttonClassName("secondary")}>Все задания</Link>}/>
+    )}
+    <WorkdayAssistant/>
+    {query.status === "success" && (
       <section className="field-section" aria-label="Ближайшие задания">
         <div className="field-section-heading"><h2>{todayRows.length ? "Далее сегодня" : "Далее по расписанию"}</h2>
           <Link to="/calendar">Календарь <Icon name="chevron" size={15} /></Link></div>
         {subsequent.length ? subsequent.map(({task}) => <FieldTaskCard key={task.id} task={task} />)
           : <p className="field-caption">Других работ в ближайшем расписании нет.</p>}
       </section>
-    </>}
+    )}
   </div>;
 }

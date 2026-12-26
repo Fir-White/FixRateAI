@@ -7,7 +7,7 @@ import { LoadingState } from "@/shared/ui/States";
 import { WorkspaceStartup } from "@/shared/ui/WorkspaceStartup";
 import { AppShell } from "@/layouts/AppShell";
 import { ExecutorLayout } from "@/layouts/ExecutorLayout";
-import { MORE_PATH, PHONE_ROLES } from "@/layouts/navigation";
+import { MORE_PATH } from "@/layouts/navigation";
 import { LoginPage } from "@/pages/LoginPage";
 import { RegistrationPage } from "@/pages/RegistrationPage";
 const SetupPage = lazy(() => import("@/pages/SetupPage").then(module => ({ default: module.SetupPage })));
@@ -19,6 +19,7 @@ import type { Role } from "@/shared/types/domain";
 const DispatcherPage = lazyPage(pageLoaders.DispatcherPage);
 const AssistantPage = lazyPage(pageLoaders.AssistantPage);
 const PlanningPage = lazyPage(pageLoaders.PlanningPage);
+const ProcurementPage = lazyPage(pageLoaders.ProcurementPage);
 const EquipmentPage = lazyPage(pageLoaders.EquipmentPage);
 const EquipmentDetailPage = lazyPage(pageLoaders.EquipmentDetailPage);
 const CalendarPage = lazyPage(pageLoaders.CalendarPage);
@@ -67,7 +68,7 @@ const routes = createRoutesFromElements(
         <Route element={<AppShell />}>
           <Route path="/assistant" element={<AssistantPage />} />
           <Route path="/profile" element={<ProfilePage />} />
-          <Route path={MORE_PATH} handle={{ roles: PHONE_ROLES }} element={null} />
+          <Route path={MORE_PATH} element={null} />
           <Route path="/director" handle={{ roles: ["director"] }} element={<DispatcherPage />} />
           <Route path="/executive" element={<Navigate to="/director" replace />} />
           <Route path="/chief-engineer" handle={{ roles: ["chief_engineer"] }} element={<DispatcherPage />} />
@@ -76,6 +77,9 @@ const routes = createRoutesFromElements(
           <Route path="/dispatcher" handle={{ roles: SECTION_ROLES.dispatcher }} element={<DispatcherPage />} />
           <Route path="/equipment" element={<EquipmentPage />} />
           <Route path="/planning" handle={{ roles: SECTION_ROLES.planning }} element={<PlanningPage />} />
+          <Route path="/documents" handle={{ roles: ["chief_engineer", "engineer"] }} element={<PlanningPage />} />
+          <Route path="/procurement" handle={{ roles: SECTION_ROLES.procurement }} element={<ProcurementPage />} />
+          <Route path="/planning/upload" handle={{ roles: ["chief_engineer"] }} element={<PlanningPage />} />
           <Route path="/equipment/:equipmentId" element={<EquipmentDetailPage />} />
           <Route path="/settings/equipment" handle={{ roles: SECTION_ROLES.service_settings }} element={<ServiceSettingsPage />} />
           <Route path="/settings/workforce" handle={{ roles: SECTION_ROLES.workforce_settings }} element={<WorkforceSettingsPage />} />
@@ -85,6 +89,7 @@ const routes = createRoutesFromElements(
           <Route path="/tasks/:taskId" handle={{ roles: SECTION_ROLES.tasks }} element={<TaskDetailPage />} />
           <Route path="/comparisons" handle={{ roles: SECTION_ROLES.comparisons }} element={<ComparisonsPage />} />
           <Route path="/reports" handle={{ roles: SECTION_ROLES.reports }} element={<ReportsPage />} />
+          <Route path="/statistics" handle={{ roles: SECTION_ROLES.statistics }} element={<ReportsPage />} />
           <Route path="/comparisons/:runId" handle={{ roles: SECTION_ROLES.comparisons }} element={<ComparisonDetailPage />} />
           <Route path="/quality" handle={{ roles: SECTION_ROLES.quality }} element={<QualityPage />} />
           <Route path="/quality/:taskId" handle={{ roles: SECTION_ROLES.quality }} element={<QualityTaskPage />} />

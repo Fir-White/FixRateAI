@@ -1,8 +1,9 @@
 """Read models for the SPA. Missing persisted facts remain null, never fixtures."""
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from calendar import monthrange
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -27,6 +28,7 @@ class Views:
         self._task_rows = {}
         self._task_refs = []
         self._read_rows = {}
+        self._schedule_analysis_dates: dict[str, str | None] = {}
 
     def prefetch(self, table, *keys, options=()):
         """Request-local snapshots for read projections only; never prime a writer."""
@@ -93,6 +95,26 @@ class Views:
         order = (cached.get(task_id) or [None])[0] if cached is not None else self.session.scalar(query)
         if order is None:
             raise HTTPException(404, "Задание не найдено")
+        if lock and "training_segment" in order.operation_snapshot:
+            # Acquire the global user lock first. A separate READ COMMITTED statement
+            # below must see memberships committed while we were waiting for it.
+            worker=self.session.scalar(text("""SELECT w.user_id FROM training_site_workers w
+                JOIN users u USING(user_id)
+                WHERE w.site_id=:site AND w.slot=:slot FOR UPDATE OF w,u"""),
+                dict(site=order.site_id,slot=order.operation_snapshot["training_slot"]))
+            if not worker:
+                raise HTTPException(409,"Учебное назначение больше не действует.")
+            valid=self.session.scalar(text("""SELECT true FROM training_site_workers w
+                JOIN site_memberships m USING(site_id,user_id) JOIN users u USING(user_id)
+                JOIN work_assignments a USING(site_id,user_id)
+                WHERE w.site_id=:site AND w.slot=:slot AND a.work_order_id=:task
+                AND m.role IN ('executor','technician') AND u.is_active AND m.is_active
+                AND a.status NOT IN ('cancelled','declined')
+                AND NOT EXISTS (SELECT FROM site_memberships other WHERE other.user_id=w.user_id
+                    AND other.site_id<>w.site_id AND other.is_active)
+                FOR SHARE OF w,m,u"""),dict(site=order.site_id,slot=order.operation_snapshot["training_slot"],task=task_id))
+            if not valid:
+                raise HTTPException(409,"Учебное назначение больше не действует.")
         if self.principal.role == "executor" and not any(
                 a.user_id == self.principal.user_id and a.status not in ("cancelled", "declined")
                 for a in self.rows("work_assignments", work_order_id=task_id)):
@@ -107,17 +129,64 @@ class Views:
                    if e.status == "planned" and not any(o.status in ("completed", "cancelled")
                        for o in self.rows("work_orders", schedule_entry_id=e.schedule_entry_id))]
         history = self.history(item.equipment_id)
+        linked_orders = []
+        for link in self.rows("work_order_equipment", equipment_id=item.equipment_id):
+            for ord_row in self.rows("work_orders", work_order_id=link.work_order_id):
+                if ord_row.status not in ("completed", "cancelled"):
+                    linked_orders.append(ord_row)
+        linked_orders.sort(key=lambda o: (o.planned_start_at or o.regulatory_deadline_at))
+        next_due = iso(min((e.regulatory_deadline_on for e in entries), default=None))
+        active_op = None
+        if linked_orders:
+            first_ord = linked_orders[0]
+            if not next_due:
+                due_iso = first_ord.operation_snapshot.get("worksheet_due_date")
+                if due_iso:
+                    next_due = str(due_iso)
+                elif first_ord.regulatory_deadline_at:
+                    next_due = iso(first_ord.regulatory_deadline_at.date())
+            ord_code = first_ord.operation_snapshot.get("code")
+            ord_title = first_ord.operation_snapshot.get("title")
+            if ord_code and ord_title:
+                active_op = f"{ord_code} · {ord_title}"
+            elif ord_title:
+                active_op = str(ord_title)
         return dict(id=str(item.equipment_id), siteId=str(item.site_id), siteName=site.name,
                     equipmentType=typ.name if typ else "Не указан", inventoryCode=item.asset_code,
                     name=item.name, location=item.location or "", commissionedOn=iso(item.commissioned_on),
                     state={"under_repair": "out_of_service"}.get(item.status, item.status),
                     revision=item.revision, dataOrigin=item.properties.get("data_origin"),
-                    nextDueDate=iso(min((e.regulatory_deadline_on for e in entries), default=None)),
+                    assetKind=item.properties.get("asset_kind"),
+                    inventoryStatus=item.properties.get("inventory_status"),
+                    sourceSheet=item.properties.get("source_sheet"),
+                    sourceRow=item.properties.get("source_row"),
+                    sourceAnalysisId=item.properties.get("analysis_id"),
+                    importedAt=self._schedule_imported_at(item),
+                    nextDueDate=next_due,
                     lastServiceAt=history[0]["acceptedAt"] if history else None,
-                    activeOperation=None,systemId=str(item.system_id),parentEquipmentId=str(item.parent_equipment_id) if item.parent_equipment_id else None,
+                    activeOperation=active_op,systemId=str(item.system_id),parentEquipmentId=str(item.parent_equipment_id) if item.parent_equipment_id else None,
                     linkedOperations=[dict(code=b.rule.operation.code,title=b.rule.operation.title,frequency=b.rule.source_text,
                         crewSize=b.rule.required_people,normValue=str(b.rule.norm_hours) if b.rule.norm_hours is not None else None,
                         normUnit=b.rule.schedule_parameters.get("norm_unit","unconfirmed"),published=b.rule.publication_status=="published") for b in bindings if not b.rule.schedule_parameters.get("superseded_binding")])
+
+    def _schedule_analysis_date(self, analysis_id):
+        try:
+            key = str(UUID(str(analysis_id)))
+        except (TypeError, ValueError, AttributeError):
+            return None
+        if key not in self._schedule_analysis_dates:
+            value = self.session.scalar(text("""SELECT created_at FROM workbook_analysis_runs
+                WHERE site_id=:site AND analysis_id=CAST(:id AS uuid)"""),
+                dict(site=self.principal.site_id, id=key))
+            self._schedule_analysis_dates[key] = value.isoformat() if value is not None else None
+        return self._schedule_analysis_dates[key]
+
+    def _schedule_imported_at(self, item):
+        props = item.properties if isinstance(getattr(item, "properties", None), dict) else {}
+        value = props.get("imported_at") or getattr(item, "created_at", None)
+        if value is not None:
+            return value.isoformat() if hasattr(value, "isoformat") else str(value)
+        return self._schedule_analysis_date(props.get("analysis_id"))
 
     def visible_equipment_ids(self):
         orders = {a.work_order_id for a in self.rows("work_assignments", user_id=self.principal.user_id)
@@ -141,7 +210,7 @@ class Views:
                 result.append(dict(id=str(review.acceptance_review_id), equipmentId=str(equipment_id),
                     performedAt=review.decision_context.get("performed_at") or iso(order.completed_at), acceptedAt=iso(review.reviewed_at),
                     operation=order.operation_snapshot.get('title') or (rule.operation.title if rule else 'Работа'),
-                    engineer=user.full_name, taskCode=str(order.work_order_id)[:8], runtimeHours=None))
+                    engineer=user.full_name, taskCode=order.operation_snapshot.get('code') or str(order.work_order_id)[:8], runtimeHours=None))
         return sorted(result, key=lambda x: x["acceptedAt"], reverse=True)
 
     def operation(self, order):
@@ -217,9 +286,20 @@ class Views:
         open_order = order.status not in ("completed", "cancelled")
         overdue = bool(open_order and deadline is not None and deadline <= now)
         remaining = max(0, int((deadline-now).total_seconds()//60)) if open_order and deadline is not None else None
-        return dict(id=str(order.work_order_id), code=str(order.work_order_id)[:8], title=title,
+        snap_code = order.operation_snapshot.get("code")
+        display_code = (
+            snap_code
+            if snap_code and (
+                order.operation_snapshot.get("training_segment")
+                or order.operation_snapshot.get("excel_segment")
+                or order.operation_snapshot.get("direct_order")
+                or str(snap_code).startswith("НР-")
+            )
+            else str(order.work_order_id)[:8]
+        )
+        return dict(id=str(order.work_order_id), code=display_code, title=title,
              equipmentId=str(eq.equipment_id) if eq else None, equipmentIds=[str(link.equipment_id) for link in links],
-             equipmentName=eq.name if eq else "Не указано",
+             equipmentName=eq.name if eq else (order.operation_snapshot.get("service_target") or "Не указано"),
             operationCode=code, maintenanceType=kind, state=TASK_STATES.get(order.status, order.status),
              isOverdue=overdue, deadlineBreached=bool(deadline and any(r.decision=="accepted" and r.reviewed_at>=deadline for r in self.rows("acceptance_reviews",work_order_id=order.work_order_id))),
              mandatoryDueDate=iso(due_date),sourceDate=iso(entry.source_date or entry.regulatory_deadline_on) if entry else None,
@@ -319,7 +399,8 @@ class Views:
                     actualRequired=bool(order.operation_snapshot.get('methodology_ref')))
 
     def calendar(self, year, month):
-        today = datetime.now(ZoneInfo(self.principal.timezone)).date()
+        tz = ZoneInfo(self.principal.timezone)
+        today = datetime.now(tz).date()
         items = []
         visible_orders = None
         if self.principal.role == "executor":
@@ -357,7 +438,11 @@ class Views:
                 kind = typ.name if catalog or typ.name in ("ТО1", "ТО2", "ТО3") else None
             done = bool(orders and orders[0].status == "completed")
             cancelled = entry.status != "planned" or bool(orders and orders[0].status == "cancelled")
+            order = orders[0] if orders else None
             items.append(dict(id=str(entry.schedule_entry_id), occurrenceDate=iso(entry.planned_date),sourceDate=iso(entry.source_date or entry.regulatory_deadline_on),
+                executionSlot=entry.execution_slot,
+                scheduledStartAt=iso(order.planned_start_at.astimezone(tz)) if order and order.planned_start_at else None,
+                scheduledEndAt=iso(order.planned_end_at.astimezone(tz)) if order and order.planned_end_at else None,
                 equipmentId=str(eq.equipment_id) if eq else None, equipmentName=eq.name if eq else "Не указано",
                 operationCode=operation_snapshot.get('code') or rule.operation.code,
                 operationTitle=operation_snapshot.get('title') or rule.operation.title, maintenanceType=kind,
@@ -365,7 +450,49 @@ class Views:
                 isOverdue=entry.regulatory_deadline_on < today and not done and not cancelled,
                 requiresInput=rule.publication_status != "published" or not binding,
                 taskId=str(orders[0].work_order_id) if orders else None))
-        return items
+        # Also include active Excel / direct work orders that do not have a schedule_entry_id
+        month_start_utc = datetime(year, month, 1, 0, 0, tzinfo=tz) - timedelta(days=1)
+        month_end_utc = datetime(year, month, monthrange(year, month)[1], 23, 59, 59, tzinfo=tz) + timedelta(days=1)
+        standalone_orders = self.session.scalars(select(order_type).where(
+            order_type.site_id == self.principal.site_id,
+            order_type.schedule_entry_id.is_(None),
+            order_type.status != "cancelled",
+            order_type.planned_start_at.is_not(None),
+            order_type.planned_start_at.between(month_start_utc, month_end_utc),
+        )).all()
+        if standalone_orders:
+            self.prefetch("work_order_equipment", "work_order_id")
+            for order in standalone_orders:
+                if visible_orders is not None and order.work_order_id not in visible_orders:
+                    continue
+                local_start = order.planned_start_at.astimezone(tz)
+                occ_date = local_start.date()
+                if not (first <= occ_date <= last):
+                    continue
+                snap = order.operation_snapshot if isinstance(order.operation_snapshot, dict) else {}
+                links = self.rows("work_order_equipment", work_order_id=order.work_order_id)
+                eq = self.one("equipment", equipment_id=links[0].equipment_id) if links else None
+                eq_name = eq.name if eq else (snap.get("service_target") or "Не указано")
+                done = order.status == "completed"
+                due_date_val = order.regulatory_deadline_at.astimezone(tz).date() if order.regulatory_deadline_at else occ_date
+                items.append(dict(
+                    id=str(order.work_order_id),
+                    occurrenceDate=iso(occ_date),
+                    sourceDate=str(snap.get("worksheet_due_date") or iso(due_date_val)),
+                    executionSlot=None,
+                    scheduledStartAt=iso(local_start),
+                    scheduledEndAt=iso(order.planned_end_at.astimezone(tz)) if order.planned_end_at else None,
+                    equipmentId=str(eq.equipment_id) if eq else None,
+                    equipmentName=str(eq_name),
+                    operationCode=str(snap.get("code") or f"WO-{str(order.work_order_id)[:6]}"),
+                    operationTitle=str(snap.get("title") or "Работа ТО"),
+                    maintenanceType=snap.get("maintenance_type"),
+                    status="fulfilled" if done else "planned",
+                    isOverdue=due_date_val < today and not done,
+                    requiresInput=False,
+                    taskId=str(order.work_order_id),
+                ))
+        return sorted(items, key=lambda item: (item["occurrenceDate"], item["scheduledStartAt"] or "", item["id"]))
 
     def comparisons(self):
         # Only persisted runs with the integrated canonical payload can be shown.

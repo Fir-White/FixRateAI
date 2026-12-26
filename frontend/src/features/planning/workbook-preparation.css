@@ -1,0 +1,186 @@
+.workbook-preparation {
+  scroll-padding-block: 78px 76px;
+}
+
+.workbook-preparation__body {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+}
+
+.workbook-preparation__body h3 {
+  color: var(--color-ink);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.workbook-preparation__body h3:focus {
+  outline: none;
+}
+
+.workbook-preparation__block {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+}
+
+.workbook-preparation__block > :is(legend, summary) {
+  padding-inline: 4px;
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.workbook-preparation__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 8px 12px;
+}
+
+.workbook-preparation__times {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 6px;
+}
+
+.workbook-preparation__time-actions,
+.workbook-preparation__weekdays-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.workbook-preparation__weekdays {
+  min-width: 0;
+}
+
+.workbook-preparation__check {
+  display: flex;
+  min-height: 36px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  font-size: .875rem;
+  cursor: pointer;
+}
+
+.workbook-preparation__check input {
+  flex: 0 0 1rem;
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--color-accent);
+}
+
+.workbook-preparation__group-actions,
+.workbook-preparation__pager,
+.workbook-preparation__preview-controls,
+.workbook-preparation__asset-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+
+.workbook-preparation__pager { align-items: center; }
+.workbook-preparation__preview-month { flex: 0 1 220px; }
+.workbook-preparation__asset-search > :first-child { flex: 1 1 170px; }
+
+.workbook-preparation__rows,
+.workbook-preparation__issues {
+  display: grid;
+  gap: 8px;
+}
+
+.workbook-preparation__row {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  color: var(--color-ink-soft);
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+
+.workbook-preparation__row:has(input[type='checkbox']:checked) {
+  background: var(--color-surface-raised);
+}
+
+.workbook-preparation__row small {
+  display: block;
+  color: var(--color-muted);
+  font-size: .75rem;
+}
+
+.workbook-preparation__row summary,
+.workbook-preparation__block summary {
+  cursor: pointer;
+}
+
+.workbook-preparation__mark-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+.workbook-preparation__mark-row {
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+}
+.workbook-preparation__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  margin-block-start: 4px;
+  gap: 8px;
+}
+.workbook-preparation__facts dt { color: var(--color-muted); }
+.workbook-preparation__facts dd { color: var(--color-ink); }
+
+.workbook-preparation__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.workbook-preparation__summary div {
+  flex: 1 1 130px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+}
+
+.workbook-preparation__summary dt { color: var(--color-muted); font-size: .75rem; }
+.workbook-preparation__summary dd { color: var(--color-ink); font-size: 1rem; font-weight: 600; }
+.workbook-preparation__issues li { font-size: .8125rem; overflow-wrap: anywhere; }
+
+.workbook-preparation .ui-dialog-footer {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  background: var(--color-surface);
+}
+
+.workbook-preparation .ui-dialog-header {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  background: var(--color-surface);
+}
+
+@media (max-width: 639px) {
+  .workbook-preparation { scroll-padding-block: 70px 128px; }
+  .workbook-preparation :is(.ui-dialog-header,.ui-dialog-body,.ui-dialog-footer) { padding-inline: 12px; }
+  .workbook-preparation__block { padding: 8px; }
+  .workbook-preparation :is(.workbook-preparation__fields,.workbook-preparation__preview-controls) .ui-control { font-size: 1rem; }
+  .workbook-preparation__preview-month { flex-basis: 100%; }
+  .workbook-preparation__check { min-height: 44px; }
+  .workbook-preparation__weekdays-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .workbook-preparation__time-actions > button { min-height: 44px; }
+  .workbook-preparation__group-actions > * { width: 100%; }
+}

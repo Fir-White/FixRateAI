@@ -68,6 +68,7 @@ export function ExecutorTaskPage(){
   const dataRouter=useContext(UNSAFE_DataRouterContext);
   const field=useMediaQuery(FIELD_MEDIA);
  const dateTime=useSiteDateTime();const {task,execution,decision}=bundle;
+ const school=useSession().profile?.trainingSite===true&&task.dataOrigin==='synthetic_demo'&&!task.equipmentId;
  const allowed=(action:NonNullable<TaskBundle["allowedActions"]>[number])=>!DEMO_MODE&&!!bundle.allowedActions?.includes(action);
  const [localDraft,setLocalDraft]=useState(local?.entry.draft);
  const localTarget=local?.target;
@@ -232,6 +233,7 @@ export function ExecutorTaskPage(){
   const start = () => act(()=>maintenanceApi.start(task.id,revision));
   const startLabel = task.state==="rework_required"?"Начать новую попытку":"Приступить к работе";
   const taskList = "/executor/tasks";
+  const reportClosed = task.state === "submitted" || task.state === "accepted";
   const ask = (label:string,focus?:string) => !DEMO_MODE && <Link to={`/assistant?${new URLSearchParams({task:task.id,...focus&&{focus}})}`} target="_blank"
     rel="noopener noreferrer" className="field-context-ai"><Icon name="assistant" size={17}/>{label}<span aria-hidden="true">↗</span></Link>;
   const readiness = editable && <div className="journey-next"><div><h3>Готовность отчёта</h3>
@@ -243,7 +245,7 @@ export function ExecutorTaskPage(){
   return <div className="space-y-5 executor-editor"><Link to={taskList} className="ops-back" onClick={event=>{
    if(!dataRouter&&(dirty||busy||photoQueueLength>0)){event.preventDefault();setConfirmLeave(true);}
   }}><Icon name="back" size={17}/>Мои задания</Link>
-  <PageHeader title={task.title} description={[!field&&task.code, task.equipmentName, siteName].filter(Boolean).join(" · ")}/>
+  <PageHeader title={task.title} description={[task.code, school?'Работа по системе':task.equipmentName, siteName].filter(Boolean).join(" · ")}/>
    <div className="flex flex-wrap items-center gap-2"><TaskStateBadge state={task.state}/>{isTaskOverdue(task)&&<OverdueBadge/>}<span className="text-xs text-muted">{execution?`Попытка №${execution.attemptNumber}`:"Выполнение ещё не начато"}</span>{!field&&ask("Спросить ИИ по наряду")}</div>
   {field&&decision&&<Callout tone={decision.verdict==="accepted"?"success":"warning"} title={decision.verdict==="accepted"?"Работа принята":"Причина возврата"}>
     <p>{decision.reason}</p><p className="mt-2 text-sm text-muted">Проверяющий: {decision.decidedBy}</p>
@@ -255,7 +257,7 @@ export function ExecutorTaskPage(){
   </Callout>}
   <div className="fr-attempt-layout"><aside className="fr-attempt-context"><h2>{field?"Сроки и оборудование":"Текущая попытка"}</h2>{!field&&<p>{attemptStateSummary(task.state)}</p>}<div className="execution-deadline"><div><span>Обязательный срок</span><strong>{formatDate(task.mandatoryDueDate)}</strong></div><div><span>Плановое начало</span><strong>{dateTime(task.scheduledStart)}</strong></div>{task.equipmentId&&<Link to={`/equipment/${task.equipmentId}`} className="text-xs text-accent">Паспорт оборудования ↗</Link>}</div></aside><div className="fr-attempt-content space-y-5">
   {!field&&task.summary&&<p className="execution-instruction">{task.summary}</p>}
-  <details className="execution-section space-y-3" open={!execution||canStart} aria-label="Инструкция перед началом работ"><summary className="font-semibold cursor-pointer">Инструкция и безопасность</summary><p className="whitespace-pre-wrap text-sm leading-6">{task.instructions||'Инструкция не указана. Уточните порядок и безопасность работ у инженера.'}</p>{!DEMO_MODE&&!local?.offline&&<TaskInstructionPanel taskId={task.id} taskRevision={revision}/>}<p className="text-xs text-muted">Бригада: {task.crewSize??'не указана'} чел. Плановая длительность: {task.durationMinutes??'не указана'} мин.</p>{field&&ask("Спросить ИИ по наряду")}</details>
+  <details className="execution-section space-y-3" open={!execution||canStart} aria-label="Инструкция перед началом работ"><summary className="font-semibold cursor-pointer">Инструкция и безопасность</summary><p className="whitespace-pre-wrap text-sm leading-6">{task.instructions||'Инструкция не указана. Уточните порядок и безопасность работ у инженера.'}</p>{!DEMO_MODE&&!local?.offline&&<TaskInstructionPanel taskId={task.id} taskRevision={revision}/>}<p className="text-xs text-muted">Бригада: {task.crewSize==null?'не указана':`${task.crewSize} чел.`} Плановая длительность: {task.durationMinutes==null?'не указана':`${task.durationMinutes} мин.`}</p>{field&&ask("Спросить ИИ по наряду")}</details>
   {!DEMO_MODE&&!local?.offline&&attemptId&&<StartedInstructionPanel taskId={task.id} revision={revision} executionId={attemptId}
     editable={editable} busy={busy||photoQueueLength>0} confirmationBlocked={instructionBlocked} onConfirm={agreeToInstructions}/>}
   {field&&task.summary&&<p className="execution-instruction">{task.summary}</p>}
@@ -283,7 +285,7 @@ export function ExecutorTaskPage(){
     :<p className="execution-photo-required"><Icon name="camera" size={13}/>{item.photoPolicy?photoPolicyLabel(item.photoPolicy):"Требуются фотографии до и после"}</p>)}
  {!editable?<ReadOnlyValue label="Сохранённый ответ">{answerLabel(answers[item.id])}{item.unit?` ${item.unit}`:""}</ReadOnlyValue>:item.answerKind==="boolean"?<label className="execution-checkbox"><input id={`answer-${item.id}`} type="checkbox" checked={answers[item.id]==="done"} disabled={!editable||busy} onChange={e=>changeAnswer(item.id,e.target.checked?"done":"not_done")}/><span>{answers[item.id]==="done"?"Выполнено":answers[item.id]==="not_done"?"Не выполнено":answers[item.id]==="not_applicable"?"Не применимо":"Отметить выполнение"}</span></label>:<div className="execution-measurement"><Input id={`answer-${item.id}`} inputMode={item.answerKind==="number"?"decimal":"text"} autoComplete="off" value={answers[item.id]??""} disabled={!editable||busy} onChange={e=>changeAnswer(item.id,e.target.value)} placeholder={item.answerKind==="number"?"Введите показание":"Введите ответ"}/>{item.unit&&<span>{item.unit}</span>}</div>}
   </div></div>)}</div>{field&&ask("Спросить ИИ по чек-листу","checklist")}</section>
-  {!field&&<div className="journey-footer"><span className="text-sm text-muted">{localTarget?"Нажмите «Сохранить на телефоне», чтобы не потерять правки без сети.":"Ответы сохраняются кнопкой «Сохранить» и перед загрузкой фотографий."}</span><Button variant="secondary" onClick={()=>changeStep('photos')}>Далее: фотографии →</Button></div>}</>},
+  {!field&&<div className="journey-footer"><span className="text-sm text-muted">{localTarget?"Нажмите «Сохранить на телефоне», чтобы не потерять правки без сети.":"Ответы сохраняются кнопкой «Сохранить»."}</span><Button variant="secondary" onClick={()=>changeStep(school?'finish':'photos')}>{school?'Далее: отчёт →':'Далее: фотографии →'}</Button></div>}</>},
     {id:'photos',title:field?'Фото':'Добавить фотографии',description:field?undefined:'Приложите фотографии к нужным пунктам текущей попытки.',content:()=> <>
   <section id="execution-photos" tabIndex={-1} className="execution-section"><header><div><h2>Фотоотчёт</h2></div><span className="text-xs text-muted">{photos.length} фото на сервере</span></header>
    {field&&ask("Спросить ИИ о фотографиях","photos")}
@@ -308,7 +310,7 @@ export function ExecutorTaskPage(){
  </li>)}</ul>}
  <section id="execution-comment" className="execution-section"><header><div><h2>Комментарий к работе</h2></div></header>{!editable?<ReadOnlyValue label="Что выполнено и какие замечания остались">{narrative||"Комментарий не указан"}</ReadOnlyValue>:<FormField label="Что выполнено и какие замечания остались" htmlFor="executor-narrative"><Textarea id="executor-narrative" rows={4} value={narrative} disabled={!editable||busy} onChange={e=>{setNarrative(e.target.value);setDirty(true);}} placeholder="Укажите обстоятельства, которые не видны на фотографиях"/></FormField>}</section>
   {!field&&readiness}</div>},
-  ]}/></div>
+  ].filter(step=>!school||step.id!=='photos')}/></div>
   {showPhotoCheck&&<div aria-label="Проверка комплектности фотографий">
     {canCheck&&photoCheck.status==="error"?<div role="alert"><Callout tone="warning" title="Не удалось проверить комплект">
       <p>{photoCheck.error}</p><Button variant="secondary" onClick={()=>setRetryPhotoCheck(n=>n+1)}>Повторить проверку фото</Button>
@@ -325,11 +327,12 @@ export function ExecutorTaskPage(){
  </>}
   </div></div><details id="executor-attempt-history" className="fr-rule-section"><summary>История выполнения и предыдущие попытки</summary><AttemptHistory taskId={task.id}/></details>
   {field&&canStart&&<div className="field-start-action"><Button disabled={busy} onClick={start}><Icon name="check" size={19}/>{startLabel}</Button></div>}
-  {field&&execution&&!canStart&&<div className="field-step-actions" aria-label="Следующее действие">
-    {reportStep==="checklist"&&<Button onClick={()=>changeStep("photos")}>Далее: фотографии <Icon name="chevron" size={17}/></Button>}
-    {reportStep==="photos"&&<Button onClick={()=>changeStep("finish")}>Далее: проверить отчёт <Icon name="chevron" size={17}/></Button>}
-    {reportStep==="finish"&&editable&&allowed("submit")&&<Button disabled={busy||!ready} onClick={()=>setConfirmSubmit(true)}>{localTarget?"Поставить на отправку":"Сдать работу"}<Icon name="chevron" size={16}/></Button>}
-    {reportStep==="finish"&&(!editable||!allowed("submit"))&&<Link to={taskList} className="field-link">Мои задания <Icon name="chevron" size={17}/></Link>}
+   {field&&execution&&!canStart&&<div className="field-step-actions" aria-label="Следующее действие">
+     {reportClosed||(reportStep==="finish"&&(!editable||!allowed("submit")))
+       ? <Link to={taskList} className="field-link">Мои задания <Icon name="chevron" size={17}/></Link>
+       : <>{reportStep==="checklist"&&<Button onClick={()=>changeStep(school?"finish":"photos")}>{school?"Далее: отчёт":"Далее: фотографии"} <Icon name="chevron" size={17}/></Button>}
+           {reportStep==="photos"&&<Button onClick={()=>changeStep("finish")}>Далее: проверить отчёт <Icon name="chevron" size={17}/></Button>}
+           {reportStep==="finish"&&editable&&allowed("submit")&&<Button disabled={busy||!ready} onClick={()=>setConfirmSubmit(true)}>{localTarget?"Поставить на отправку":"Сдать работу"}<Icon name="chevron" size={16}/></Button>}</>}
   </div>}
   <Modal open={confirmSubmit} onClose={()=>setConfirmSubmit(false)} title="Передать отчёт инженеру?" description={localTarget?"Отчёт будет сохранён на телефоне и поставлен в очередь. Сдачу подтверждает сервер.":"Ответы будут сохранены. После сдачи эта попытка станет недоступной для редактирования."} footer={<><Button variant="secondary" onClick={()=>setConfirmSubmit(false)}>Проверить ещё раз</Button><Button disabled={busy||!ready} onClick={()=>{setConfirmSubmit(false);void(localTarget?act(()=>saveLocal("SUBMIT"),false):act(async()=>{const saved=dirty?await saveDraft():revisionRef.current;return maintenanceApi.submit(task.id,saved);}));}}>Подтвердить сдачу</Button></>}><p className="text-sm text-ink-soft">Заполнено обязательных ответов: {filled} из {required.length}. Фотографий: {photos.length+evidencePhotos.length}. Полноту отчёта проверит сервер.</p></Modal>
   {preview&&<Modal open title={preview.label} description="На телефоне · не отправлено" onClose={()=>setPreview(null)} size="wide">

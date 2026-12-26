@@ -41,3 +41,19 @@ def test_out_of_service_is_not_mapped_to_under_repair():
     request = EquipmentCreate(site_id=uuid4(), equipment_type_id=uuid4(), inventory_code="x", name="x", state="out_of_service")
     with pytest.raises(ValueError, match="no agreed"):
         equipment_create_values(request, system_id=uuid4())
+
+
+@pytest.mark.parametrize("fields",[{},{"equipment_type_id":None},{"equipment_type_id":uuid4()}])
+def test_optional_type_mapping_and_canonical_contract_preserve_the_actual_value(fields):
+    from app.schemas.maintenance import Equipment
+    from pydantic import ValidationError
+    request=EquipmentCreate(site_id=uuid4(),inventory_code="TEST optional type",name="TEST unit",**fields)
+    values=equipment_create_values(request,system_id=uuid4())
+    response=equipment_response(SimpleNamespace(equipment_id=uuid4(),**values),
+                                source_ref="TEST fixture",data_origin="customer",revision=1)
+    payload=response.model_dump(exclude={"source_ref"})
+    canonical=Equipment.model_validate(payload)
+    assert canonical.equipment_type_id==request.equipment_type_id==fields.get("equipment_type_id")
+    assert response.model_dump(mode="json")["equipment_type_id"]==(str(request.equipment_type_id) if request.equipment_type_id else None)
+    with pytest.raises(ValidationError):
+        EquipmentCreate(site_id=uuid4(),inventory_code="TEST",name="TEST",equipment_type_id="")

@@ -3,6 +3,7 @@ export type Role = "director" | "chief_engineer" | "admin" | "dispatcher" | "eng
 export type DataOrigin = "customer" | "synthetic_demo" | null;
 
 export interface SessionProfile {
+  trainingSite?: boolean;
   workbookEditorOrigin?: string;
   userId: string;
   siteId?: string;
@@ -29,6 +30,12 @@ export interface Equipment {
   state: EquipmentState;
   revision: number;
   dataOrigin: DataOrigin;
+  assetKind?: "equipment" | "zone" | null;
+  inventoryStatus?: "provisional_from_schedule" | "verified" | null;
+  sourceSheet?: string | null;
+  sourceRow?: number | null;
+  sourceAnalysisId?: string | null;
+  importedAt?: string | null;
   nextDueDate: string | null;
   lastServiceAt: string | null;
   activeOperation: string | null;
@@ -68,6 +75,7 @@ export interface MaintenanceTask {
   title: string;
   equipmentId: string | null;
   equipmentName: string;
+  maintenanceRuleId?: string | null;
   operationCode: string;
   maintenanceType: MaintenanceType | null;
   state: TaskState;
@@ -93,8 +101,12 @@ export interface CalendarOccurrence {
   id: string;
   occurrenceDate: string;
   sourceDate?:string|null;
+  executionSlot?: number;
+  scheduledStartAt?: string | null;
+  scheduledEndAt?: string | null;
   equipmentId: string | null;
   equipmentName: string;
+  maintenanceRuleId?: string | null;
   operationCode: string;
   operationTitle: string;
   maintenanceType: MaintenanceType | null;
@@ -314,6 +326,7 @@ export interface ComparisonRun {
   sourceDate?:string|null;
   equipmentId: string | null;
   equipmentName: string;
+  maintenanceRuleId?: string | null;
   operationTitle: string;
   dataOrigin: DataOrigin;
   createdAt: string;

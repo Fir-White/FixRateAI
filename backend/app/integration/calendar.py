@@ -3,7 +3,9 @@ from calendar import monthrange
 from datetime import date, datetime, timezone
 import json
 
+from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy import and_, or_, select
 
 from app.scheduling import CalendarGenerationRequest, generate_month
 from .photo_evidence import photo_policy_field
@@ -41,17 +43,66 @@ def checklist_for_rule(v,operation_id,parameters):
     return sorted(checks.values(),key=lambda c:(c.position,c.item_code))
 
 
-def _binding_payload(v, binding, rule, equipment, site):
+def _execution_slots(rule):
+    """Only explicit versioned policy can opt into multiple obligations."""
+    parameters = rule.schedule_parameters
+    has_policy = "executions_per_day" in parameters
+    if not has_policy and rule.period_unit == "day" and rule.occurrences_per_period > 1:
+        return None, "EXECUTION_SLOTS_UNCONFIRMED"
+    value = parameters.get("executions_per_day", 1)
+    if (type(value) is not int or not 1 <= value <= 64
+            or has_policy and (rule.period_unit != "day" or rule.occurrences_per_period != value)):
+        return None, "INVALID_EXECUTION_SLOTS"
+    return value, None
+
+
+def legacy_slot_issue(rule):
+    slots, code = _execution_slots(rule)
+    return code or ("MULTISLOT_RELEASE_UNSUPPORTED" if slots > 1 else None)
+
+
+_BLOCKED_SLOT_CODES = frozenset({"EXECUTION_SLOTS_UNCONFIRMED", "INVALID_EXECUTION_SLOTS", "MULTISLOT_RELEASE_UNSUPPORTED"})
+
+
+def refuse_legacy_slots(code):
+    if code in _BLOCKED_SLOT_CODES:
+        raise HTTPException(409, f"{code}: Сверьте обязательства в нормативной потребности; прежний расчёт их не выпускает.")
+
+
+def guard_legacy_month_slots(v, year, month):
+    """Recheck the active set without running or projecting the monthly generator."""
+    first, last = date(year, month, 1), date(year, month, monthrange(year, month)[1])
+    b, r, d, e, o = (v.models[name] for name in (
+        'rule_equipment', 'maintenance_rules', 'regulation_editions', 'equipment', 'operation_templates'))
+    q = (select(r).join(b, and_(b.site_id==r.site_id, b.maintenance_rule_id==r.maintenance_rule_id))
+         .join(d, and_(d.site_id==r.site_id, d.regulation_edition_id==r.regulation_edition_id))
+         .join(e, and_(e.site_id==b.site_id, e.equipment_id==b.equipment_id))
+         .join(o, and_(o.site_id==r.site_id, o.operation_template_id==r.operation_template_id))
+         .where(r.site_id==v.principal.site_id, o.is_active, e.status!='retired',
+                r.publication_status=='published', d.is_approved,
+                r.schedule_parameters['catalog_publication_id'].astext.is_(None),
+                or_(r.schedule_parameters.has_key('executions_per_day'), and_(r.period_unit=='day', r.occurrences_per_period>1)),
+                b.valid_from<=last, r.active_from<=last, d.effective_from<=last))
+    for column in (b.valid_to, r.active_until, d.effective_to):
+        q=q.where(or_(column.is_(None), column>=first))
+    for rule in v.session.scalars(q.execution_options(populate_existing=True)).unique():
+        refuse_legacy_slots(legacy_slot_issue(rule))
+
+
+def _binding_payload(v, binding, rule, equipment, site, *, normative_slots=False):
     op, edition = rule.operation, rule.edition
     parameters = rule.schedule_parameters
     origin = rule.data_origin
+    slots, slot_issue = _execution_slots(rule)
+    if slot_issue:
+        return None, slot_issue, "Подтвердите явную версионную кратность нормы: исходная частота её не определяет."
+    if slots > 1 and not normative_slots:
+        return None, "MULTISLOT_RELEASE_UNSUPPORTED", "Несколько выполнений доступны в нормативной потребности; прежний расчёт не выпускает такие работы."
     checks=checklist_for_rule(v,op.operation_template_id,parameters)
     if not checks:
         return None, "CHECKLIST_MISSING", "У операции не задан чек-лист. Завершите описание регламента."
     if any(check.input_kind not in ("checkbox", "number", "text") for check in checks):
         return None, "CHECKLIST_TYPE_UNSUPPORTED", "Тип пункта чек-листа требует согласования с контрактом операции."
-    if not equipment.equipment_type_id:
-        return None, "EQUIPMENT_TYPE_MISSING", "Для оборудования не задан тип."
     if equipment.properties.get("data_origin") != origin:
         return None, "DATA_ORIGIN_MISMATCH", "Происхождение оборудования и регламента различается. Проверьте привязку."
 
@@ -68,14 +119,16 @@ def _binding_payload(v, binding, rule, equipment, site):
         recurrence = dict(kind="explicit_dates", interval=None, calendar_unit=None, anchor_date=None,
                           basis=None, explicit_dates=parameters.get("explicit_dates", []),
                           yearly_count=rule.occurrences_per_period)
-    elif (rule.scheduling_mode == "fixed_interval" and rule.occurrences_per_period == 1
-          and rule.period_unit in ("day", "month", "quarter")):
+    elif (rule.scheduling_mode == "fixed_interval" and (rule.occurrences_per_period == 1 or slots > 1)
+           and rule.period_unit in ("day", "month", "quarter")):
         recurrence = dict(kind="calendar_interval", interval=rule.period_count * (3 if rule.period_unit == "quarter" else 1),
                           calendar_unit="day" if rule.period_unit == "day" else "month",
                           anchor_date=parameters.get("anchor_date"), basis=parameters.get("basis"),
                           explicit_dates=[], yearly_count=None)
     else:
         return None, "RULE_PARAMETERS_MISSING", "Частота не определяет точные даты. Уточните способ отсчёта и календарные параметры."
+    if slots > 1:
+        recurrence["executions_per_day"] = slots
     starts = [binding.valid_from, rule.active_from, edition.effective_from]
     ends = [day for day in (binding.valid_to, rule.active_until, edition.effective_to) if day is not None]
     history = []
@@ -127,7 +180,7 @@ def _binding_payload(v, binding, rule, equipment, site):
     return payload, None, None
 
 
-def preview_calendar(v, year, month, *, as_of=None):
+def preview_calendar(v, year, month, *, as_of=None, normative_slots=False):
     """Build inputs on the server; do not trust client-supplied rules or approvals."""
     now = as_of or datetime.now(timezone.utc)
     site = v.one("sites", site_id=v.principal.site_id)
@@ -155,7 +208,7 @@ def preview_calendar(v, year, month, *, as_of=None):
         if rule.publication_status != "published" or not rule.edition.is_approved:
             diagnostic.update(code="RULE_UNCONFIRMED", explanation="Регламент или его редакция не утверждены. Подтвердите параметры и даты перед расчётом.")
             continue
-        payload, code, explanation = _binding_payload(v, binding, rule, equipment, site)
+        payload, code, explanation = _binding_payload(v, binding, rule, equipment, site,normative_slots=normative_slots)
         if payload is None:
             diagnostic.update(code=code, explanation=explanation)
             continue
@@ -182,6 +235,7 @@ def preview_calendar(v, year, month, *, as_of=None):
             detail=by_id[calendar_item.occurrence_id]
             occurrence = detail.occurrence
             items.append(dict(id=str(calendar_item.occurrence_id), bindingId=str(binding.binding_id),sourceDate=(occurrence.source_date or occurrence.occurrence_date).isoformat(), occurrenceDate=calendar_item.occurrence_date.isoformat(),
+                 **(dict(executionSlot=occurrence.execution_slot) if payload['rule'].get('executions_per_day') else {}),
                 equipmentId=str(equipment.equipment_id), equipmentName=equipment.name, operationCode=metadata.get('code',op.code),
                 operationTitle=metadata.get('title',op.title), maintenanceType=calendar_item.maintenance_type, status="draft",
                 isOverdue=False, requiresInput=False, taskId=None,

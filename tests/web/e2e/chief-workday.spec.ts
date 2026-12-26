@@ -40,7 +40,7 @@ async function openWorkday(page: Page, respond: (route: Route, path: string) => 
 test.beforeEach(() => test.skip(!process.env.FIXRATE_BASE_URL, 'Requires the production SPA'));
 
 test('chief timeline uses the planned start, site timezone and actual task links', async ({ page }) => {
-  const first = task('planned-a', { title: 'Проверить давление', isOverdue: true });
+  const first = task('planned-a', { title: 'Проверить давление', equipmentId: 'pump', isOverdue: true });
   const sameTime = task('planned-b', { title: 'Снять показания', scheduledStart: '2026-11-21T19:05:00Z',
     state: 'assigned', assignees: [{ executorId: 'qa', name: 'Мария Соколова', qualifications: [] }] });
   const longName = 'Очень длинное наименование оборудования '.repeat(12).trim();
@@ -72,8 +72,8 @@ test('chief timeline uses the planned start, site timezone and actual task links
   await expect(timeline).not.toContainText('planned-a');
   await expect(timeline.getByRole('link', { name: 'Открыть график' })).toHaveAttribute('href', '/calendar?date=2026-11-22');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
-  await expect(page.getByRole('link', { name: '5 незавершённых работ' })).toHaveAttribute('href', '/tasks?status=open');
-  await expect(page.getByRole('link', { name: '1 Просрочено' })).toHaveAttribute('href', '/tasks?status=overdue');
+  await expect(page.getByText('Единиц с просрочкой', { exact: true }).locator('..').locator('strong')).toHaveText('1');
+  await expect(page.getByRole('link', { name: '1 Просрочено ТО' })).toHaveAttribute('href', '/tasks?status=overdue');
   await expect(page.getByRole('link', { name: '3 Без исполнителя' })).toHaveAttribute('href', '/tasks?status=unassigned');
   await timeline.getByRole('link', { name: first.title }).click();
   await expect(page).toHaveURL(/\/tasks\/planned-a$/);
@@ -169,7 +169,7 @@ test('chief composer keeps a long draft after failure and sends a quick action i
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
   await expect(page.getByRole('link', { name: 'ИИ-помощник' })).toHaveAttribute('href', '/assistant');
-  await expect(page.getByRole('link', { name: 'Открыть диалоги', exact: true })).toHaveAttribute('href', '/assistant');
+  await expect(page.getByRole('link', { name: 'Диалоги', exact: true })).toHaveAttribute('href', '/assistant');
   await field.fill('Первая строка');
   await field.press('Shift+Enter');
   await expect(field).toHaveValue('Первая строка\n');

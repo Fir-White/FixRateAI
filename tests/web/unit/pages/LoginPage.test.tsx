@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LoginPage } from "@/pages/LoginPage";
 import { AuthLayout } from "@/pages/AuthLayout";
 import { RegistrationPage } from "@/pages/RegistrationPage";
@@ -12,7 +12,31 @@ vi.mock("@/shared/session/SessionContext", () => ({ useSession: () => ({ profile
 vi.mock("@/features/auth/AuroraScene", () => ({ AuroraScene: renderScene }));
 vi.mock("@/shared/api/request", async importOriginal => ({ ...await importOriginal<typeof import("@/shared/api/request")>(), DEMO_MODE: false }));
 beforeEach(() => { signIn.mockReset(); });
+afterEach(() => vi.unstubAllGlobals());
 function Location() { const location = useLocation(); return <output>{location.pathname + location.search + location.hash}</output>; }
+it("opens initial setup instead of asking for a nonexistent account on an armed empty installation", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({required: true}), {
+    headers: {"Content-Type": "application/json"},
+  })));
+  render(<MemoryRouter initialEntries={["/login"]}><Routes>
+    <Route path="/login" element={<LoginPage/>}/>
+    <Route path="/setup" element={<h1>Первоначальная настройка</h1>}/>
+  </Routes></MemoryRouter>);
+  expect(await screen.findByRole("heading", {name: "Первоначальная настройка"})).toBeVisible();
+  expect(signIn).not.toHaveBeenCalled();
+});
+
+it.each(["configured", "unavailable"])("keeps ordinary login usable when installation status is %s", async status => {
+  const fetchStatus = vi.fn(async () => status === "configured"
+    ? new Response(JSON.stringify({required: false}), {headers: {"Content-Type": "application/json"}})
+    : new Response("", {status: 503}));
+  vi.stubGlobal("fetch", fetchStatus);
+  render(<MemoryRouter><LoginPage/></MemoryRouter>);
+  await waitFor(() => expect(fetchStatus).toHaveBeenCalled());
+  expect(screen.getByRole("form", {name: "Вход в систему"})).toBeVisible();
+  expect(screen.getByLabelText("Email")).toBeEnabled();
+});
+
 it.each([
   ["/login","Не получается войти?","Обратитесь к администратору вашего объекта для восстановления доступа."],
   ["/register","Нужна помощь с регистрацией?","Обратитесь к администратору вашего объекта."],

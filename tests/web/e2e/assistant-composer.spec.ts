@@ -68,9 +68,7 @@ for(const width of [1440,390,320])test(`history controls and message attachments
   await page.goto(width===390?'/executor':'/chief-engineer');
   if(width===390){
     await expect(page.getByRole('heading',{name:'Мой день'})).toBeVisible();
-    await expect(input).toHaveCount(0);
-    await page.getByRole('navigation',{name:'Быстрые разделы'}).getByRole('link',{name:'Ещё',exact:true}).click();
-    await page.getByRole('region',{name:'Помощник',exact:true}).getByRole('link',{name:/^ИИ-помощник/}).click();
+    await expect(page.getByRole('group',{name:'Подсказки для вашей роли'}).getByRole('button',{name:'Мои задания'})).toBeVisible();
   }
   await input.fill('QA draft with a workday attachment');
   const attachmentControl = page.locator('.assistant-attach');
@@ -91,6 +89,8 @@ for(const width of [1440,390,320])test(`history controls and message attachments
   const composer=page.getByRole('form',{name:'Написать помощнику'});
   const modelTrigger = composer.getByRole('button',{name:'Выбрать модель',exact:true});
   await expect(modelTrigger.locator('.assistant-model-chevron')).toBeVisible();
+  await expect(page.locator('.assistant-workspace')).not.toHaveAttribute('data-composer-pending','');
+  await modelTrigger.scrollIntoViewIfNeeded();
   const initialTrigger = await modelTrigger.boundingBox();
   const initialComposer = await composer.boundingBox();
   await modelTrigger.click();
@@ -221,7 +221,7 @@ for(const width of [1440,390,320])test(`history controls and message attachments
   await expect(page).not.toHaveURL(new RegExp(`chat=${oldId}`));
   // A starter sends immediately and hands the emphasis to the dock once.
   await page.emulateMedia({reducedMotion:width===320?'reduce':'no-preference'});
-  await page.goto(width===390?'/assistant':'/chief-engineer');
+  await page.goto(width===390?'/executor':'/chief-engineer');
   const workspace=page.locator('.workspace-root');
   const glow=()=>workspace.evaluate(el=>['::before','::after'].map(layer=>Number(getComputedStyle(el,layer).opacity)));
   await expect(input).toBeVisible();
@@ -238,7 +238,7 @@ for(const width of [1440,390,320])test(`history controls and message attachments
   const previousMessages=sent.length;
   const preservedDraft = 'QA unsent draft before clicking a starter';
   const starterLabel = width===390?'Инструкция по ТО':'Разобрать просрочки';
-  const starterPrompt = width===390?'Найди ближайшее назначенное мне ТО и покажи утверждённую инструкцию и чек-лист.':'Какие работы просрочены и с чего лучше начать?';
+  const starterPrompt = width===390?'Найди ближайшее назначенное мне ТО и покажи утверждённую инструкцию и чек-лист.':'Какие работы ТО просрочены на текущем объекте? Сгруппируй их по оборудованию и покажи обязательные сроки.';
   await input.fill(preservedDraft);
   await page.getByRole('button',{name:starterLabel,exact:true}).click();
   const chat=page.getByRole('region',{name:'Диалог с ИИ'});
@@ -257,7 +257,7 @@ for(const width of [1440,390,320])test(`history controls and message attachments
   await expect(chat).not.toHaveAttribute('data-composer-entry','');
   await page.screenshot({path:info.outputPath(`handoff-${width}.png`)});
   await page.goBack();
-  if(width!==390)await expect(page.getByRole('heading',{name:'С чего начнём рабочий день?'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:width===390?'Мой день':'С чего начнём рабочий день?'})).toBeVisible();
   await expect(input).toBeVisible();
   await expect.poll(async()=>{const [top,bottom]=await glow();return top>bottom;}).toBe(true);
   if(width===1440){
