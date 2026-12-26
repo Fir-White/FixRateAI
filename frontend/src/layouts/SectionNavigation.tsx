@@ -23,5 +23,5 @@ export function SectionNavigation() {
   const visibleLinks=links.filter(link=>canOpenSection(profile?.role,link.section));
   if(visibleLinks.length<2)return null;
   const label=personalCalendar?'Мой график':'Разделы оборудования';
-  return <nav className="journey-section-nav" aria-label={label}>{visibleLinks.map(link=><NavLink key={link.to} to={link.to} onMouseEnter={()=>warmWorkspacePath(cache,link.to,profile?.timezone??'UTC',profile?.role)} onFocus={()=>warmWorkspacePath(cache,link.to,profile?.timezone??'UTC',profile?.role)}>{link.label}</NavLink>)}</nav>;
+  return <nav className="journey-section-nav" aria-label={label}>{visibleLinks.map(link=><NavLink key={link.to} to={link.to} onMouseEnter={()=>warmWorkspacePath(cache,link.to,profile?.timezone??'UTC',profile?.role,false)} onFocus={()=>warmWorkspacePath(cache,link.to,profile?.timezone??'UTC',profile?.role)}>{link.label}</NavLink>)}</nav>;
 }

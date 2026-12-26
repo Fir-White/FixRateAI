@@ -103,6 +103,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
   const assistantLabel = "ИИ-помощник";
   const showBottom = tabsPossible && !focused;
   const warm = (path: string) => warmWorkspacePath(cache,path,profile.timezone,profile.role);
+  const warmModule = (path: string) => warmWorkspacePath(cache,path,profile.timezone,profile.role,false);
   const initials = profile.name.trim().split(/\s+/).slice(0,2).map(part => [...part][0]).join("").toLocaleUpperCase("ru-RU");
   const todayLabel = new Intl.DateTimeFormat("ru-RU", {
     weekday: "long",
@@ -166,7 +167,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
       {desktopSidebar && (
         <aside className="st-sidebar" aria-label="Навигация по системе">
           <div className="st-sidebar-head">
-            <Link to={home} className="st-sidebar-brand" aria-label="FixRate AI" onMouseEnter={() => warm(home)}>
+            <Link to={home} className="st-sidebar-brand" aria-label="FixRate AI" onMouseEnter={() => warmModule(home)}>
               <AccessBrand />
             </Link>
             <button
@@ -210,7 +211,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
                     title={sidebarCollapsed ? item.label : undefined}
                     aria-current={isActive ? "page" : undefined}
                     className={`st-nav-item ${isActive ? "is-active" : ""}`}
-                    onMouseEnter={() => warm(item.to)}
+                    onMouseEnter={() => warmModule(item.to)}
                     onFocus={() => warm(item.to)}
                     onPointerDown={() => warm(item.to)}
                   >
@@ -236,7 +237,7 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
                       title={sidebarCollapsed ? item.label : undefined}
                       aria-current={isActive ? "page" : undefined}
                       className={`st-nav-item ${isActive ? "is-active" : ""}`}
-                      onMouseEnter={() => warm(item.to)}
+                      onMouseEnter={() => warmModule(item.to)}
                       onFocus={() => warm(item.to)}
                       onPointerDown={() => warm(item.to)}
                     >
@@ -281,14 +282,14 @@ export function AppShell({ executor = false }: { executor?: boolean }) {
             ) : (
               field && focused
                 ? <span className="e3-brand"><AccessBrand /></span>
-                : <Link to={home} className="e3-brand" aria-label="FixRate AI" onMouseEnter={()=>warm(home)}><AccessBrand /></Link>
+                : <Link to={home} className="e3-brand" aria-label="FixRate AI" onMouseEnter={()=>warmModule(home)}><AccessBrand /></Link>
             )}
             <div className="fr-topbar-actions">
               <NavLink
                 to="/assistant"
                 className={desktopSidebar ? "st-ai-pill" : "e3-assistant-trigger"}
                 aria-label={assistantLabel}
-                onMouseEnter={()=>warm("/assistant")}
+                onMouseEnter={()=>warmModule("/assistant")}
                 onFocus={()=>warm("/assistant")}
               >
                 <Icon name="assistant" size={desktopSidebar ? 16 : 22}/>

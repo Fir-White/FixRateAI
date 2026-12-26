@@ -212,8 +212,8 @@ def _clarification(plan: dict, clarification_id: str | None, kind: str | None = 
     return None
 
 
-def _targets_from_decision(plan: dict, decision: dict) -> list[tuple[str, dict]]:
-    ops = _all_ops(plan)
+def _targets_from_decision(plan: dict, decision: dict, ops=None) -> list[tuple[str, dict]]:
+    ops = _all_ops(plan) if ops is None else ops
     payload = decision.get("payload") or {}
     rows = payload.get("rows")
     clar = _clarification(plan, decision.get("clarification_id"), decision.get("kind"))
@@ -227,10 +227,10 @@ def _targets_from_decision(plan: dict, decision: dict) -> list[tuple[str, dict]]
             if (sheet is None or s == sheet) and (row_set is None or int(op.get("row", 0)) in row_set)]
 
 
-def _targets_from_rule(plan: dict, rule: dict) -> list[tuple[str, dict]]:
+def _targets_from_rule(plan: dict, rule: dict, ops=None) -> list[tuple[str, dict]]:
     match = rule.get("match") or {}
     kind = rule.get("kind") or ""
-    ops = _all_ops(plan)
+    ops = _all_ops(plan) if ops is None else ops
     signatures = match.get("rows") or []
     if match.get("clarification_id") or match.get("clarification_kind"):
         clar = _clarification(plan, match.get("clarification_id"), match.get("clarification_kind"))
@@ -347,14 +347,18 @@ def _recompute_overload(plan: dict) -> None:
 
 def _apply_scope_meta(plan: dict, meta: dict) -> None:
     ops = _all_ops(plan)
+    by_key: dict[tuple[str, int], list[dict]] = {}
+    children_by_parent: dict[tuple[str, int], list[tuple[str, dict]]] = {}
+    for op_sheet, op in ops:
+        by_key.setdefault((op_sheet, int(op.get("row", 0))), []).append(op)
+        if op.get("split_from") is not None:
+            children_by_parent.setdefault((op_sheet, op.get("split_from")), []).append((op_sheet, op))
     for (sheet, row), values in meta.items():
-        for op_sheet, op in ops:
-            if op_sheet == sheet and int(op.get("row", 0)) == row:
-                op.update(values)
+        for op in by_key.get((sheet, row), []):
+            op.update(values)
         # Children created by splitting inherit the decision context. Parent
         # labour minutes are distributed across the actual child points.
-        children = [(op_sheet, op) for op_sheet, op in ops
-                    if op_sheet == sheet and op.get("split_from") == row]
+        children = children_by_parent.get((sheet, row), [])
         total_minutes = sum((_safe_decimal(child.get("minutes")) or Decimal(0)
                              for _, child in children), Decimal(0))
         parent_labor = _safe_decimal(values.get("labor_minutes")) if "labor_minutes" in values else None
@@ -377,6 +381,10 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
     plan_sheet = raw_plan.get("source")
     profile_signature = raw_plan.get("profile_signature")
     ops = _all_ops(raw_plan)
+    op_index: dict[tuple[str, int], dict] = {}
+    for op_sheet, op in ops:
+        op_index.setdefault((op_sheet, int(op.get("row", 0))), op)
+    pass_cache: dict[int, int] = {}
     overrides: dict[tuple[str, int], dict] = {}
     meta: dict[tuple[str, int], dict] = {}
     post_split: list[tuple[str, int]] = []
@@ -393,7 +401,7 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
         key = (sheet, int(row))
         if key in overrides and overrides[key].get("minutes") is not None:
             return _safe_decimal(overrides[key]["minutes"])
-        op = next((o for s, o in ops if s == sheet and int(o.get("row", 0)) == int(row)), None)
+        op = op_index.get(key)
         return _safe_decimal(op.get("minutes")) if op else None
 
     # 1. Automatic recovery proposals; insufficient history is shown as a suggestion only.
@@ -517,7 +525,10 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
                     changed = True
                     continue
                 if "весь маршрут" in option_text or "whole" in option_text:
-                    passes = _passes_per_day(raw_plan, row)
+                    passes = pass_cache.get(row)
+                    if passes is None:
+                        passes = _passes_per_day(raw_plan, row)
+                        pass_cache[row] = passes
                     raw_minutes = base_minutes(sheet, row) or _safe_decimal(op.get("minutes"))
                     if raw_minutes and passes > 1:
                         put(sheet, row, {"minutes": _decimal_text(raw_minutes / passes)})
@@ -584,7 +595,7 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
             continue
         if status not in ("confirmed",):
             continue
-        targets = _targets_from_decision(raw_plan, decision)
+        targets = _targets_from_decision(raw_plan, decision, ops)
         changed = apply_answer(kind, option, payload, targets, {"kind": "decision", "id": clarification_id})
         if changed:
             entry["confirmed"] += 1
@@ -601,7 +612,7 @@ def apply_overlay(raw_plan: dict, *, rules=(), decisions=(), recovery=(), rebuil
             continue
         kind = rule.get("kind") or ""
         answer = rule.get("answer") or {}
-        targets = [(sheet_name, op) for sheet_name, op in _targets_from_rule(raw_plan, rule)
+        targets = [(sheet_name, op) for sheet_name, op in _targets_from_rule(raw_plan, rule, ops)
                    if (kind, sheet_name, int(op["row"])) not in handled_rows]
         if not targets:
             continue

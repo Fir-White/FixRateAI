@@ -5,7 +5,8 @@ import json
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, text
+from sqlalchemy.orm import joinedload
 
 from app.scheduling import CalendarGenerationRequest, generate_month
 from .photo_evidence import photo_policy_field
@@ -89,7 +90,38 @@ def guard_legacy_month_slots(v, year, month):
         refuse_legacy_slots(legacy_slot_issue(rule))
 
 
-def _binding_payload(v, binding, rule, equipment, site, *, normative_slots=False):
+def _accepted_history_by_equipment(v, equipment_ids):
+    if not equipment_ids:
+        return {}
+    rows = v.session.execute(text("""
+        SELECT l.equipment_id, o.completed_at, o.operation_snapshot,
+               r.operation_template_id AS past_operation_template_id, r.data_origin AS past_rule_origin,
+               a.acceptance_review_id, a.decision_context, a.reviewed_at
+        FROM work_order_equipment l
+        JOIN work_orders o ON o.site_id=l.site_id AND o.work_order_id=l.work_order_id
+        JOIN acceptance_reviews a ON a.site_id=o.site_id AND a.work_order_id=o.work_order_id
+        JOIN maintenance_rules r ON r.site_id=o.site_id AND r.maintenance_rule_id=o.maintenance_rule_id
+        WHERE l.site_id=:site AND l.equipment_id=ANY(CAST(:ids AS uuid[]))
+          AND o.completed_at IS NOT NULL AND o.maintenance_rule_id IS NOT NULL
+          AND a.decision='accepted'
+    """), dict(site=v.principal.site_id, ids=list(equipment_ids))).mappings().all()
+    history = {}
+    for row in rows:
+        context = row["decision_context"] or {}
+        event = dict(
+            service_event_id=row["acceptance_review_id"],
+            performed_at=datetime.fromisoformat(context["performed_at"]) if context.get("performed_at") else row["completed_at"],
+            accepted_at=row["reviewed_at"], runtime_hours=None, observed_need_date=None,
+        )
+        snapshot = row["operation_snapshot"] or {}
+        history.setdefault(row["equipment_id"], []).append(dict(
+            event=event, operation_template_id=row["past_operation_template_id"],
+            origin=snapshot.get("data_origin") or row["past_rule_origin"],
+        ))
+    return history
+
+
+def _binding_payload(v, binding, rule, equipment, site, *, normative_slots=False, history_events=None):
     op, edition = rule.operation, rule.edition
     parameters = rule.schedule_parameters
     origin = rule.data_origin
@@ -132,18 +164,23 @@ def _binding_payload(v, binding, rule, equipment, site, *, normative_slots=False
     starts = [binding.valid_from, rule.active_from, edition.effective_from]
     ends = [day for day in (binding.valid_to, rule.active_until, edition.effective_to) if day is not None]
     history = []
-    for link in v.rows("work_order_equipment", equipment_id=equipment.equipment_id):
-        order = v.one("work_orders", work_order_id=link.work_order_id)
-        if not order.completed_at or not order.maintenance_rule_id:
-            continue
-        past_rule = v.one("maintenance_rules", maintenance_rule_id=order.maintenance_rule_id)
-        past_origin = order.operation_snapshot.get("data_origin") or past_rule.data_origin
-        if past_rule.operation_template_id != op.operation_template_id or past_origin != origin:
-            continue
-        for review in v.rows("acceptance_reviews", work_order_id=order.work_order_id):
-            if review.decision == "accepted":
-                history.append(dict(service_event_id=review.acceptance_review_id, performed_at=datetime.fromisoformat(review.decision_context["performed_at"]) if review.decision_context.get("performed_at") else order.completed_at,
-                                    accepted_at=review.reviewed_at, runtime_hours=None, observed_need_date=None))
+    if history_events is None:
+        for link in v.rows("work_order_equipment", equipment_id=equipment.equipment_id):
+            order = v.one("work_orders", work_order_id=link.work_order_id)
+            if not order.completed_at or not order.maintenance_rule_id:
+                continue
+            past_rule = v.one("maintenance_rules", maintenance_rule_id=order.maintenance_rule_id)
+            past_origin = order.operation_snapshot.get("data_origin") or past_rule.data_origin
+            if past_rule.operation_template_id != op.operation_template_id or past_origin != origin:
+                continue
+            for review in v.rows("acceptance_reviews", work_order_id=order.work_order_id):
+                if review.decision == "accepted":
+                    history.append(dict(service_event_id=review.acceptance_review_id, performed_at=datetime.fromisoformat(review.decision_context["performed_at"]) if review.decision_context.get("performed_at") else order.completed_at,
+                                        accepted_at=review.reviewed_at, runtime_hours=None, observed_need_date=None))
+    else:
+        for item in history_events:
+            if item["operation_template_id"] == op.operation_template_id and item["origin"] == origin:
+                history.append(dict(item["event"]))
     typ = v.one("maintenance_types", maintenance_type_id=op.maintenance_type_id)
     metadata = parameters.get("operation_metadata", {})
     norm_unit = parameters.get("norm_unit", {"total_person_hours": "person_hour"}.get(rule.norm_hours_basis, "unconfirmed"))
@@ -186,7 +223,19 @@ def preview_calendar(v, year, month, *, as_of=None, normative_slots=False):
     site = v.one("sites", site_id=v.principal.site_id)
     first, last = date(year, month, 1), date(year, month, monthrange(year, month)[1])
     items, diagnostics = [], []
-    for binding in sorted(v.rows("rule_equipment"), key=lambda b: b.binding_id.int):
+    binding_model = v.models["rule_equipment"]
+    rule_model = v.models["maintenance_rules"]
+    v.prefetch("rule_equipment", "binding_id", options=(
+        joinedload(binding_model.rule).joinedload(rule_model.operation),
+        joinedload(binding_model.rule).joinedload(rule_model.edition),
+        joinedload(binding_model.equipment),
+    ))
+    v.prefetch("maintenance_types", "maintenance_type_id")
+    v.prefetch("rule_required_skills", "maintenance_rule_id")
+    v.prefetch("checklist_templates", "operation_template_id")
+    bindings = sorted(v.rows("rule_equipment"), key=lambda b: b.binding_id.int)
+    history_by_equipment = _accepted_history_by_equipment(v, {b.equipment_id for b in bindings})
+    for binding in bindings:
         rule, equipment = binding.rule, binding.equipment
         op = rule.operation
         if rule.schedule_parameters.get('catalog_publication_id'):
@@ -208,7 +257,9 @@ def preview_calendar(v, year, month, *, as_of=None, normative_slots=False):
         if rule.publication_status != "published" or not rule.edition.is_approved:
             diagnostic.update(code="RULE_UNCONFIRMED", explanation="Регламент или его редакция не утверждены. Подтвердите параметры и даты перед расчётом.")
             continue
-        payload, code, explanation = _binding_payload(v, binding, rule, equipment, site,normative_slots=normative_slots)
+        payload, code, explanation = _binding_payload(
+            v, binding, rule, equipment, site, normative_slots=normative_slots,
+            history_events=history_by_equipment.get(equipment.equipment_id, []))
         if payload is None:
             diagnostic.update(code=code, explanation=explanation)
             continue

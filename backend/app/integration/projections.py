@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from calendar import monthrange
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.orm import joinedload
 
 from app.db.repository import MaintenanceRepository
@@ -52,17 +53,59 @@ class Views:
         self.prefetch("equipment_types")
         binding = self.models["rule_equipment"]
         rule = self.models["maintenance_rules"]
-        order = self.models["work_orders"]
         self.prefetch("rule_equipment", "equipment_id", options=(joinedload(binding.rule).joinedload(rule.operation),))
-        self.prefetch("schedule_entries", "binding_id")
-        self.prefetch("work_orders", "schedule_entry_id", "work_order_id", options=(joinedload(order.rule).joinedload(rule.operation),))
-        self.prefetch("work_order_equipment", "equipment_id")
-        reviews = self.prefetch("acceptance_reviews", "work_order_id")
-        if self.principal.role == "executor":
-            self.prefetch("work_assignments", "work_order_id")
-        users = self.models["users"]
-        self._task_refs.extend(self.session.scalars(select(users).where(users.user_id.in_({r.reviewer_user_id for r in reviews}))).all())
+        self._equipment_activity = self._equipment_activity_summaries(
+            [item.equipment_id for item in equipment])
         return equipment
+
+    def _equipment_activity_summaries(self, equipment_ids):
+        """Batch the three list facts instead of materializing site history."""
+        if not equipment_ids:
+            return {}
+        params = {"site": self.principal.site_id, "ids": list(equipment_ids)}
+        summaries = {identity: {} for identity in equipment_ids}
+        for row in self.session.execute(text("""
+            SELECT b.equipment_id, MIN(e.regulatory_deadline_on) AS next_due
+            FROM rule_equipment b
+            JOIN schedule_entries e ON e.site_id=b.site_id AND e.binding_id=b.binding_id
+            WHERE b.site_id=:site AND e.status='planned'
+              AND NOT EXISTS (SELECT 1 FROM work_orders o
+                  WHERE o.site_id=e.site_id AND o.schedule_entry_id=e.schedule_entry_id
+                    AND o.status IN ('completed','cancelled'))
+            GROUP BY b.equipment_id
+        """), params).mappings():
+            summaries.setdefault(row["equipment_id"], {})["next_due"] = row["next_due"]
+        executor = self.principal.role == "executor"
+        accepted_sql = """
+            SELECT l.equipment_id, MAX(a.reviewed_at) AS last_service
+            FROM work_order_equipment l
+            JOIN work_orders o ON o.site_id=l.site_id AND o.work_order_id=l.work_order_id
+            JOIN acceptance_reviews a ON a.site_id=o.site_id AND a.work_order_id=o.work_order_id
+            WHERE l.site_id=:site AND l.equipment_id=ANY(CAST(:ids AS uuid[]))
+              AND o.completed_at IS NOT NULL AND a.decision='accepted'
+              {executor}
+            GROUP BY l.equipment_id
+        """.format(executor="""AND EXISTS (SELECT 1 FROM work_assignments wa
+                    WHERE wa.site_id=o.site_id AND wa.work_order_id=o.work_order_id
+                      AND wa.user_id=CAST(:user AS uuid)
+                      AND wa.status NOT IN ('cancelled','declined'))""" if executor else "")
+        accepted_params = dict(params, user=self.principal.user_id) if executor else params
+        for row in self.session.execute(text(accepted_sql), accepted_params).mappings():
+            summaries.setdefault(row["equipment_id"], {})["last_service_at"] = row["last_service"]
+        active_sql = """
+            SELECT DISTINCT ON (l.equipment_id)
+                   l.equipment_id, o.planned_start_at, o.regulatory_deadline_at, o.operation_snapshot
+            FROM work_order_equipment l
+            JOIN work_orders o ON o.site_id=l.site_id AND o.work_order_id=l.work_order_id
+            WHERE l.site_id=:site AND l.equipment_id=ANY(CAST(:ids AS uuid[]))
+              AND o.status NOT IN ('completed','cancelled')
+            ORDER BY l.equipment_id, COALESCE(o.planned_start_at,o.regulatory_deadline_at) ASC NULLS LAST, o.work_order_id
+        """
+        for row in self.session.execute(text(active_sql), params).mappings():
+            summaries.setdefault(row["equipment_id"], {})["linked_order"] = SimpleNamespace(
+                planned_start_at=row["planned_start_at"], regulatory_deadline_at=row["regulatory_deadline_at"],
+                operation_snapshot=row["operation_snapshot"] or {})
+        return summaries
 
     def rows(self, table, **filters):
         if len(filters) == 1:
@@ -125,17 +168,24 @@ class Views:
         site = self.one("sites", site_id=item.site_id)
         typ = self.session.get(self.models["equipment_types"], item.equipment_type_id) if item.equipment_type_id else None
         bindings = self.rows("rule_equipment", equipment_id=item.equipment_id)
-        entries = [e for b in bindings for e in self.rows("schedule_entries", binding_id=b.binding_id)
-                   if e.status == "planned" and not any(o.status in ("completed", "cancelled")
-                       for o in self.rows("work_orders", schedule_entry_id=e.schedule_entry_id))]
-        history = self.history(item.equipment_id)
-        linked_orders = []
-        for link in self.rows("work_order_equipment", equipment_id=item.equipment_id):
-            for ord_row in self.rows("work_orders", work_order_id=link.work_order_id):
-                if ord_row.status not in ("completed", "cancelled"):
-                    linked_orders.append(ord_row)
-        linked_orders.sort(key=lambda o: (o.planned_start_at or o.regulatory_deadline_at))
-        next_due = iso(min((e.regulatory_deadline_on for e in entries), default=None))
+        activity = getattr(self, "_equipment_activity", {}).get(item.equipment_id)
+        if activity is None:
+            entries = [e for b in bindings for e in self.rows("schedule_entries", binding_id=b.binding_id)
+                       if e.status == "planned" and not any(o.status in ("completed", "cancelled")
+                           for o in self.rows("work_orders", schedule_entry_id=e.schedule_entry_id))]
+            history = self.history(item.equipment_id)
+            linked_orders = []
+            for link in self.rows("work_order_equipment", equipment_id=item.equipment_id):
+                for ord_row in self.rows("work_orders", work_order_id=link.work_order_id):
+                    if ord_row.status not in ("completed", "cancelled"):
+                        linked_orders.append(ord_row)
+            linked_orders.sort(key=lambda o: (o.planned_start_at or o.regulatory_deadline_at))
+            next_due = iso(min((e.regulatory_deadline_on for e in entries), default=None))
+            last_service_at = history[0]["acceptedAt"] if history else None
+        else:
+            linked_orders = [activity["linked_order"]] if activity.get("linked_order") else []
+            next_due = iso(activity.get("next_due"))
+            last_service_at = iso(activity.get("last_service_at"))
         active_op = None
         if linked_orders:
             first_ord = linked_orders[0]
@@ -163,7 +213,7 @@ class Views:
                     sourceAnalysisId=item.properties.get("analysis_id"),
                     importedAt=self._schedule_imported_at(item),
                     nextDueDate=next_due,
-                    lastServiceAt=history[0]["acceptedAt"] if history else None,
+                    lastServiceAt=last_service_at,
                     activeOperation=active_op,systemId=str(item.system_id),parentEquipmentId=str(item.parent_equipment_id) if item.parent_equipment_id else None,
                     linkedOperations=[dict(code=b.rule.operation.code,title=b.rule.operation.title,frequency=b.rule.source_text,
                         crewSize=b.rule.required_people,normValue=str(b.rule.norm_hours) if b.rule.norm_hours is not None else None,
@@ -189,9 +239,11 @@ class Views:
         return self._schedule_analysis_date(props.get("analysis_id"))
 
     def visible_equipment_ids(self):
-        orders = {a.work_order_id for a in self.rows("work_assignments", user_id=self.principal.user_id)
-                  if a.status not in ("cancelled", "declined")}
-        return {link.equipment_id for link in self.rows("work_order_equipment") if link.work_order_id in orders}
+        link, assignment = self.models["work_order_equipment"], self.models["work_assignments"]
+        return set(self.session.scalars(select(link.equipment_id).join(
+            assignment, and_(assignment.site_id == link.site_id, assignment.work_order_id == link.work_order_id)
+        ).where(link.site_id == self.principal.site_id, assignment.user_id == self.principal.user_id,
+                assignment.status.not_in(("cancelled", "declined"))).distinct()).all())
 
     def history(self, equipment_id):
         result = []

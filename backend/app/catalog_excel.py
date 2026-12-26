@@ -1,11 +1,14 @@
 """Bounded XLSX interchange using inline strings; formulas are never evaluated."""
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 from io import BytesIO
 import os
 import re
 from pathlib import PurePosixPath
+from threading import Lock
 from time import monotonic
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED, BadZipFile
@@ -14,6 +17,15 @@ NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 MAX_FILE = 5 * 1024 * 1024
 STRING_CELL_TYPES = frozenset({"s", "inlineStr", "str"})
+_WORKBOOK_CACHE: OrderedDict = OrderedDict()
+_WORKBOOK_CACHE_LOCK = Lock()
+_WORKBOOK_CACHE_TTL = 300
+_WORKBOOK_CACHE_MAX_WEIGHT = 100_000
+_WORKBOOK_CACHE_MAX_ENTRIES = 16
+_COMPARISON_CACHE: OrderedDict = OrderedDict()
+_COMPARISON_CACHE_TTL = 300
+_COMPARISON_CACHE_MAX_WEIGHT = 150_000
+_COMPARISON_CACHE_MAX_ENTRIES = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +210,62 @@ def read_workbook(data, *, provenance=False, max_file=MAX_FILE, datetime_cells=F
             RuntimeError, OverflowError, ValueError) as error:
         if isinstance(error, ValueError): raise
         raise ValueError('Не удалось прочитать XLSX. Используйте шаблон реестра без пароля и макросов.') from None
+
+
+def read_workbook_cached(data, *, scope=None, provenance=False, include_formula_text=False, datetime_cells=False):
+    """Read-only bounded cache for immutable workbook content; callers never mutate the result."""
+    if not isinstance(data, (bytes, bytearray)):
+        return read_workbook(data, provenance=provenance, include_formula_text=include_formula_text,
+                             datetime_cells=datetime_cells)
+    key = (str(scope) if scope is not None else None, sha256(data).hexdigest(),
+           provenance, include_formula_text, datetime_cells)
+    now = monotonic()
+    with _WORKBOOK_CACHE_LOCK:
+        expired = [item for item, (until, _, _) in _WORKBOOK_CACHE.items() if until <= now]
+        for item in expired:
+            del _WORKBOOK_CACHE[item]
+        cached = _WORKBOOK_CACHE.get(key)
+        if cached is not None:
+            _WORKBOOK_CACHE.move_to_end(key)
+            return cached[2]
+    sheets = read_workbook(data, provenance=provenance, include_formula_text=include_formula_text,
+                           datetime_cells=datetime_cells)
+    weight = sum(len(cells) + 1 for rows in sheets.values() for _, cells in rows)
+    with _WORKBOOK_CACHE_LOCK:
+        if weight <= _WORKBOOK_CACHE_MAX_WEIGHT:
+            _WORKBOOK_CACHE[key] = (now + _WORKBOOK_CACHE_TTL, weight, sheets)
+            while (len(_WORKBOOK_CACHE) > _WORKBOOK_CACHE_MAX_ENTRIES
+                   or sum(item[1] for item in _WORKBOOK_CACHE.values()) > _WORKBOOK_CACHE_MAX_WEIGHT):
+                _WORKBOOK_CACHE.popitem(last=False)
+    return sheets
+
+
+def read_workbook_comparison_cached(data, *, scope=None, deadline=None):
+    """Read-only comparison parse cache for immutable workbook bytes."""
+    if not isinstance(data, (bytes, bytearray)):
+        meta = {}
+        return read_workbook(data, comparison=meta, deadline=deadline), meta
+    key = (str(scope) if scope is not None else None, sha256(data).hexdigest())
+    now = monotonic()
+    with _WORKBOOK_CACHE_LOCK:
+        for item in [entry for entry, (until, _, _) in _COMPARISON_CACHE.items() if until <= now]:
+            del _COMPARISON_CACHE[item]
+        cached = _COMPARISON_CACHE.get(key)
+        if cached is not None:
+            _COMPARISON_CACHE.move_to_end(key)
+            sheets, meta = cached[2]
+            check_workbook_deadline(deadline) if deadline is not None else None
+            return sheets, meta
+    meta = {}
+    sheets = read_workbook(data, comparison=meta, deadline=deadline)
+    weight = sum(len(cells) + 1 for rows in sheets.values() for _, cells in rows) * 2
+    with _WORKBOOK_CACHE_LOCK:
+        if weight <= _COMPARISON_CACHE_MAX_WEIGHT:
+            _COMPARISON_CACHE[key] = (now + _COMPARISON_CACHE_TTL, weight, (sheets, meta))
+            while (len(_COMPARISON_CACHE) > _COMPARISON_CACHE_MAX_ENTRIES
+                   or sum(item[1] for item in _COMPARISON_CACHE.values()) > _COMPARISON_CACHE_MAX_WEIGHT):
+                _COMPARISON_CACHE.popitem(last=False)
+    return sheets, meta
 
 
 def _comparison_cell(cell, formula, number_formats, shared_text):

@@ -91,8 +91,10 @@ export function MaintenanceInbox() {
   useEffect(() => {
     mounted.current = true; setItems([]); setError(""); setOpen(false); setPresent(false); setPanelMounted(false); setConfirmClear(false); busyRef.current = false; setBusy(null);
     void load(true);
-    const timer = window.setInterval(() => void load(), 30_000);
-    return () => { mounted.current = false; version.current++; window.clearInterval(timer); };
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 30_000);
+    const wake = () => { if (!document.hidden) void load(); };
+    document.addEventListener("visibilitychange", wake);
+    return () => { mounted.current = false; version.current++; window.clearInterval(timer); document.removeEventListener("visibilitychange", wake); };
   }, [load]);
   useEffect(() => {
     if (loading || panelMounted || !profile) return;

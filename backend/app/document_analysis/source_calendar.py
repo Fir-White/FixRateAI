@@ -1,4 +1,6 @@
 """Read-only placement of source marks. Not approved obligations or worker assignments."""
+from collections import OrderedDict
+from copy import deepcopy
 import itertools
 import json
 import re
@@ -6,6 +8,8 @@ from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+from threading import Lock
+from time import monotonic
 
 from app.document_analysis.duration_units import (
     cell_to_minutes,
@@ -116,9 +120,45 @@ def _number(value):
     return Decimal(value.replace(",","."))
 
 
+def _freeze(value):
+    if isinstance(value, dict):
+        return [[_freeze(key), _freeze(item)] for key, item in sorted(value.items(), key=lambda pair: repr(pair[0]))]
+    if isinstance(value, (list, tuple)):
+        return [_freeze(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
+_SOURCE_CACHE = OrderedDict()
+_SOURCE_CACHE_LOCK = Lock()
+_SOURCE_CACHE_TTL = 300
+_SOURCE_CACHE_MAX_ENTRIES = 8
+_SOURCE_CACHE_MAX_TASKS = 2500
+
+
 def source_calendar(content, checksum, *, training_site=False, timezone=None, scenario=None, site=None, overrides=None):
-    doc=extract(content,expected_sha256=checksum,site=site)
-    return from_document(doc, training_site=training_site, timezone=timezone, scenario=scenario, overrides=overrides)
+    doc = extract(content, expected_sha256=checksum, site=site)
+    if not overrides and scenario is None:
+        return from_document(doc, training_site=training_site, timezone=timezone, scenario=scenario, overrides=overrides)
+    key = (str(site) if site is not None else None, checksum, PARSER_VERSION, bool(training_site), timezone or "",
+           json.dumps(_freeze(scenario), sort_keys=True, ensure_ascii=False),
+           json.dumps(_freeze(overrides), sort_keys=True, ensure_ascii=False))
+    now = monotonic()
+    with _SOURCE_CACHE_LOCK:
+        for expired in [item for item, (until, _) in _SOURCE_CACHE.items() if until <= now]:
+            del _SOURCE_CACHE[expired]
+        cached = _SOURCE_CACHE.get(key)
+        if cached is not None:
+            _SOURCE_CACHE.move_to_end(key)
+            return deepcopy(cached[1])
+    plan = from_document(doc, training_site=training_site, timezone=timezone, scenario=scenario, overrides=overrides)
+    if plan is not None and len(plan.get("tasks") or []) + len(plan.get("excluded") or []) <= _SOURCE_CACHE_MAX_TASKS:
+        with _SOURCE_CACHE_LOCK:
+            _SOURCE_CACHE[key] = (now + _SOURCE_CACHE_TTL, deepcopy(plan))
+            while len(_SOURCE_CACHE) > _SOURCE_CACHE_MAX_ENTRIES:
+                _SOURCE_CACHE.popitem(last=False)
+    return plan
 
 
 def _work_list(visible,checksum):

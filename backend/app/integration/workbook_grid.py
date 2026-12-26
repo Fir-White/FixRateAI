@@ -11,11 +11,11 @@ from fastapi import Depends, HTTPException, Path, Query, Response
 from pydantic import ValidationError
 from sqlalchemy import text
 
-from app.catalog_excel import column, read_workbook, xml
+from app.catalog_excel import column, read_workbook, read_workbook_cached, xml
 from app.schemas.management import EquipmentCreate, EquipmentEdit
 from app.schemas.workbooks import WorkbookCellsResult, WorkbookCellsSave
 from app.workbook_appearance import workbook_appearance
-from app.workbook_cells import add_sheet, cell_is_protected, change_sheet_structure, column_index, patch_sheet, sheet_parts, sheet_protection
+from app.workbook_cells import ProtectionIndex, add_sheet, change_sheet_structure, column_index, patch_sheet, sheet_parts, sheet_protection
 from .management import _edit, save_equipment
 from .registry import lock_registry_catalog
 from .registry_excel import EQ, GROUP_LABELS, PART, WORK
@@ -36,9 +36,10 @@ MANAGED_HEADERS = {"Оборудование": EQ, WORKS: WORK, PARTS: PART}
 MANAGED_SHEETS = {name.casefold() for name in (*MANAGED_HEADERS, "Изменения нарядов")}
 
 
-def _sheet(content, title=None, document_type=None):
+def _sheet(content, title=None, document_type=None, *, cached=False, scope=None):
     try:
-        sheets = read_workbook(content, provenance=True)
+        sheets = (read_workbook_cached(content, scope=scope, provenance=True) if cached
+                  else read_workbook(content, provenance=True))
         preferred = {"parts": PARTS, "maintenance_schedule": "График ППР" if "График ППР" in sheets else WORKS,
                      "registry": "Оборудование"}.get(document_type)
         title = title if title is not None else preferred if preferred in sheets else next(iter(sheets))
@@ -220,7 +221,7 @@ def register_routes(app, views):
         needle = q.strip().casefold()
         if not needle:
             return dict(matches=[], truncated=False)
-        sheets = read_workbook(bytes(info["content"]), include_formula_text=True)
+        sheets = read_workbook_cached(bytes(info["content"]), scope=v.principal.site_id, include_formula_text=True)
         matches = []
         for title, rows in sheets.items():
             display = rows[1:] if grid_row_start(title, rows) else rows
@@ -241,7 +242,7 @@ def register_routes(app, views):
         _read_guard(v)
         info = read_version(v, book_id, version, include_content=True, include_analysis=include_analysis)
         content = bytes(info["content"])
-        names, title, rows = _sheet(content, sheet, info["document_type"])
+        names, title, rows = _sheet(content, sheet, info["document_type"], cached=True, scope=v.principal.site_id)
         latest = v.session.scalar(text("SELECT max(version) FROM source_workbook_versions WHERE site_id=:site AND book_id=:book"),
                                   dict(site=v.principal.site_id, book=book_id))
         fields = _headers(title, rows)
@@ -267,6 +268,8 @@ def register_routes(app, views):
             appearance = workbook_appearance(package, worksheet, parts, title, page,
                                              structure=title.casefold() not in MANAGED_SHEETS and latest == version)
         displayed = {number for number, _ in page}
+        last_row = max((n for n, _ in rows), default=0)
+        protection = ProtectionIndex(spans, [n for n, _ in rows] + [last_row + 1])
         appearance["merges"] = [coords for coords, merged in spans if merged
                                 and any(coords[1] <= number <= coords[3] for number in displayed)]
         matches = []
@@ -287,7 +290,7 @@ def register_routes(app, views):
         return dict(sheets=names, sheet=title, total=len(display), limit=PORTION, offset=offset, latest_version=latest, registry=registered,
                     registry_kind="equipment" if fields else "maintenance" if related and title==WORKS else "part" if related else None,
                     appearance=appearance, matches=matches, matches_truncated=truncated,
-                    can_add=max((n for n, _ in rows), default=0)<1048576 and not cell_is_protected("A", max((n for n, _ in rows), default=0)+1, spans),
+                    can_add=last_row<1048576 and not protection.is_protected("A", last_row+1),
                     columns=[dict(key=key,title=headers.get(key,key),editable=(fields.get(key) in WRITABLE if fields else
                                   related.get(key) in allowed if related else True))
                              for key in columns], rows=[
@@ -296,12 +299,12 @@ def register_routes(app, views):
                              styles={key: cell["style"] for key, cell in cells.items() if cell["style"] in appearance["styles"]},
                              formulas={key: "=" + cell["formula_text"] if cell["formula_text"] else "Формула Excel"
                                        for key, cell in cells.items() if cell["formula"]},
-                             locked=list(set(key for key in columns if cells.get(key,{}).get("formula") or cell_is_protected(key,number,spans))
+                             locked=list(set(key for key in columns if cells.get(key,{}).get("formula") or protection.is_protected(key,number))
                                          |set(row_locks(title,related,related_rows.get(number),
                                              bool(cells.get(related_identity,{}).get("value") and not related_rows.get(number))))),
                              removable=not fields and not related_rows.get(number,{}).get("read_only") and not (
                                  cells.get(related_identity,{}).get("value") and not related_rows.get(number)) and not (
-                                 any(cell["formula"] for cell in cells.values()) or any(top<=number<=bottom for (_,top,_,bottom),_ in spans)),
+                                 any(cell["formula"] for cell in cells.values()) or protection.covers_row(number)),
                              registry_revision=_revision(records.get(number)) if fields else related_rows.get(number,{}).get("token"))
                         for number,cells in page])
 

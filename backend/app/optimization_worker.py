@@ -27,6 +27,7 @@ def child_calculate(payload,cancel,output):
 class OptimizationManager:
     def __init__(self,engine):
         self.engine=engine;self.stop_event=Event();self.wake_event=Event();self.thread=None
+        self._idle_delay=0.35
 
     def start(self):
         self.thread=Thread(target=self._loop,name='draft-optimization-coordinator',daemon=True);self.thread.start()
@@ -39,6 +40,7 @@ class OptimizationManager:
 
     def _loop(self):
         while not self.stop_event.is_set():
+            processed=False
             try:
                 with self.engine.connect().execution_options(isolation_level='AUTOCOMMIT') as slot:
                     if slot.scalar(text('SELECT pg_try_advisory_lock(:key)'),dict(key=SLOT)):
@@ -50,11 +52,16 @@ class OptimizationManager:
                                 if row:
                                     token=uuid4()
                                     conn.execute(text("UPDATE draft_optimization_runs SET state='running',started_at=now(),lease_token=:lease WHERE run_id=:id"),dict(id=row['run_id'],lease=token))
-                            if row: self._execute(dict(row),token)
+                            if row:
+                                processed=True
+                                self._execute(dict(row),token)
                         finally: slot.execute(text('SELECT pg_advisory_unlock(:key)'),dict(key=SLOT))
             except Exception as error:
                 logger.error('Optimization coordinator unavailable: %s',type(error).__name__)
-            self.wake_event.wait(.35);self.wake_event.clear()
+            self._idle_delay=0.35 if processed else min(2.0,self._idle_delay*1.5)
+            self.wake_event.wait(self._idle_delay)
+            if self.wake_event.is_set():self._idle_delay=0.35
+            self.wake_event.clear()
 
     def _execute(self,row,lease):
         context=multiprocessing.get_context('spawn');cancel=context.Event();output=context.Queue(maxsize=1)

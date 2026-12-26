@@ -6,7 +6,7 @@ from io import BytesIO
 from xml.dom.minidom import parseString
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from app.catalog_excel import MAX_FILE, NS, REL, STRING_CELL_TYPES, check_workbook_deadline, column, read_workbook, xml
+from app.catalog_excel import MAX_FILE, NS, REL, STRING_CELL_TYPES, check_workbook_deadline, column, read_workbook, read_workbook_comparison_cached, xml
 
 
 CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
@@ -103,17 +103,17 @@ def _diff_cell_payload(cell):
                 formula=formula, cache=cache, number_format=number_format)
 
 
-def workbook_diff_page(base, target, *, same_bytes, offset, limit, summary_only, deadline, parsed_target=None):
+def workbook_diff_page(base, target, *, same_bytes, offset, limit, summary_only, deadline, parsed_target=None, scope=None):
     check_workbook_deadline(deadline)
     result = dict(offset=offset, limit=limit, total=0, items=[], next_offset=None)
     if same_bytes:
         return result
-    base_meta, target_meta = {}, {}
-    before = read_workbook(base, comparison=base_meta, deadline=deadline)
     if parsed_target is not None:
+        before, base_meta = read_workbook_comparison_cached(base, scope=scope, deadline=deadline)
         after, target_meta = parsed_target
     else:
-        after = read_workbook(target, comparison=target_meta, deadline=deadline)
+        before, base_meta = read_workbook_comparison_cached(base, scope=scope, deadline=deadline)
+        after, target_meta = read_workbook_comparison_cached(target, scope=scope, deadline=deadline)
     # Reserve room for response metadata and JSON delimiters on top of the items.
     remaining = 256 * 1024 - 1024
     page_full = summary_only
@@ -164,6 +164,45 @@ def protected_ranges(worksheet):
     for node in worksheet.findall(f"{{{NS}}}sheetData/{{{NS}}}row/{{{NS}}}c/{{{NS}}}f"):
         if node.get("ref"):
             yield _range(node.get("ref")), False
+
+
+class ProtectionIndex:
+    """Answer per-row protection/merge queries once instead of rescanning all spans per cell."""
+    def __init__(self, spans, rows=()):
+        self.spans = spans
+        self.full = any(left <= 1 and top <= 1 and right >= 16384 and bottom >= 1048576
+                        and not allow_first for (left, top, right, bottom), allow_first in spans)
+        self._by_row = {}
+        if self.full:
+            return
+        ordered = sorted(set(rows))
+        sorted_spans = sorted(spans, key=lambda item: (item[0][1], item[0][0]))
+        active, index = [], 0
+        for row in ordered:
+            while index < len(sorted_spans) and sorted_spans[index][0][1] <= row:
+                active.append(sorted_spans[index])
+                index += 1
+            active = [item for item in active if item[0][3] >= row]
+            self._by_row[row] = active
+
+    def _active(self, row):
+        if row in self._by_row:
+            return self._by_row[row]
+        return [item for item in self.spans if item[0][1] <= row <= item[0][3]]
+
+    def is_protected(self, col, row):
+        if self.full:
+            return True
+        index = column_index(col) if isinstance(col, str) else int(col)
+        for (left, top, right, bottom), allow_first in self._active(row):
+            if left <= index <= right and top <= row <= bottom and (not allow_first or (index, row) != (left, top)):
+                return True
+        return False
+
+    def covers_row(self, row):
+        if self.full:
+            return True
+        return any(top <= row <= bottom for (_, top, _, bottom), _ in self._active(row))
 
 
 def cell_is_protected(col, row, spans):

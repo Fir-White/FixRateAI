@@ -68,12 +68,12 @@ def _require_populated_workbook(sheets: dict) -> None:
         raise HTTPException(422, "В книге Excel нет заполненных ячеек. Добавьте данные и выберите файл снова.")
 
 
-def _version_diff(book_id, base, target, *, offset, limit, summary_only, deadline, parsed_target=None):
+def _version_diff(book_id, base, target, *, offset, limit, summary_only, deadline, parsed_target=None, scope=None):
     same_bytes = base["sha256"] == target["sha256"]
     try:
         page = workbook_diff_page(bytes(base["content"]), bytes(target["content"]), same_bytes=same_bytes,
                                   offset=offset, limit=limit, summary_only=summary_only, deadline=deadline,
-                                  parsed_target=parsed_target)
+                                  parsed_target=parsed_target, scope=scope)
     except ValueError as error:
         message = "Не удалось сравнить книги Excel." if summary_only else str(error)
         raise HTTPException(422, message, headers=CACHE) from None
@@ -482,7 +482,7 @@ def register_routes(app, views):
             raise _not_found(headers=CACHE)
         response.headers.update(CACHE)
         return _version_diff(book_id, versions[base_version], versions[version], offset=offset, limit=limit,
-                             summary_only=summary_only, deadline=monotonic() + 10)
+                             summary_only=summary_only, deadline=monotonic() + 10, scope=v.principal.site_id)
 
     @app.post(BASE + "/{book_id}/versions/from-file/preview", response_model=WorkbookVersionDiff)
     def preview_file(book_id: UUID, response: Response, file: UploadFile = File(...),
@@ -513,7 +513,8 @@ def register_routes(app, views):
             raise HTTPException(error.status_code, message, headers=CACHE) from None
         response.headers.update(CACHE)
         return _version_diff(book_id, base, target, offset=offset, limit=limit, summary_only=summary_only, deadline=deadline,
-                             parsed_target=(sheets, comparison) if comparison is not None else None)
+                             parsed_target=(sheets, comparison) if comparison is not None else None,
+                             scope=v.principal.site_id)
 
     @app.post(BASE + "/{book_id}/versions/from-file", status_code=201, response_model=WorkbookVersion)
     def append_file(book_id: UUID, response: Response, file: UploadFile = File(...),
