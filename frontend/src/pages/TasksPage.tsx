@@ -126,6 +126,15 @@ export function TasksPage() {
           if(!fromExec&&assigneeOptions[0])setFromExec(assignee||assigneeOptions[0][0]);
           if(!toExec&&assigneeOptions[1])setToExec(assigneeOptions[1][0]);
         }}>Заменить исполнителя</Button>}
+        {!DEMO_MODE&&profile&&profile.role!=="executor"&&(
+          <a
+            href="/api/v1/maintenance/work-orders/export-all.xlsx"
+            className={buttonClassName("secondary")}
+            title="Скачать сводный Excel по всем актуальным нарядам объекта за все месяцы"
+          >
+            Скачать все наряды
+          </a>
+        )}
         <Link to="/calendar" className={buttonClassName("secondary")}><Icon name="calendar" size={16}/>Календарь</Link>{hasPermission(profile,"order_table")&&
         <Link to="/planning?mode=orders" className={buttonClassName("secondary")}>Редактировать наряды</Link>}
         {canOpenSection(profile?.role,"quality")&&<Link to="/quality" className={buttonClassName("secondary")}>Открыть приёмку</Link>}</>}/>

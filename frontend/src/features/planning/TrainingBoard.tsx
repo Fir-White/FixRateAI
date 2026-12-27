@@ -9,6 +9,7 @@ import type { Calendar } from './SourceCalendar';
 import { PlanLoadChart } from './PlanLoadChart';
 import { PlanRecommendations } from './PlanRecommendations';
 import { PreviousOrdersNotice, type PreviousOrdersSummary } from './PreviousOrdersNotice';
+import { SiteLoadDayBreakdown, SiteLoadFooterRow, type SiteLoadSummary } from './SiteLoadFooterRow';
 import type { ExcelAutoFixRequest } from './AnalysisExcelEditor';
 
 type Job = {
@@ -60,6 +61,7 @@ type Plan = {
   unplaced?: Unplaced[];
   previous_orders?: PreviousOrdersSummary;
   superseded_orders?: number;
+  site_load?: SiteLoadSummary;
 };
 type WorkspaceTab = 'matrix' | 'resources' | 'works' | 'unplaced' | 'history' | 'basis';
 
@@ -1098,6 +1100,13 @@ function Board({
                 Скачать Excel по дням
               </a>
             )}
+            <a
+              className={buttonClassName('secondary')}
+              href={`/api/v1/maintenance/work-orders/export-all.xlsx?month=${encodeURIComponent(source.month)}`}
+              title="Скачать сводный Excel со всеми актуальными нарядами объекта за выбранный месяц"
+            >
+              Скачать все наряды
+            </a>
             {plan.action === 'assign' && (
               <Link className={buttonClassName('primary')} to="/tasks">
                 Наряды ({plan.order_count}) →
@@ -1668,6 +1677,14 @@ function Board({
                       );
                     })}
                   </tr>
+                  <SiteLoadFooterRow
+                    siteLoad={plan.site_load}
+                    selected={selected}
+                    onSelectDay={dayNum => {
+                      select(dayNum);
+                      setSelectedTaskRow(null);
+                    }}
+                  />
                 </tfoot>
               </table>
             </div>
@@ -1699,6 +1716,11 @@ function Board({
               <span>Занято: <strong className="text-ink">{hrs(loads[selected - 1])}</strong></span>
               <span>Фонд: {hrs(dailyCapacity)} · {workerCount} чел.</span>
             </div>
+
+            <SiteLoadDayBreakdown
+              day={plan.site_load?.days?.[selected - 1]}
+              show={Boolean(plan.site_load?.show_total_row)}
+            />
 
             {selectedDayPct > 85 && (
               <div className="rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs text-warning space-y-1.5">

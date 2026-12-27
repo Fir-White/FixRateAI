@@ -1,0 +1,6 @@
+- [x] Сводный сбор занятости объекта (`site_schedule_load.py`) без двойного учёта отменённых/заменённых версий и без блокировки черновиками
+- [x] Учёт `busy_intervals` и `busy_minutes` в CP-SAT (`optimize`, `optimize_partial`, `validate`) и причина `conflict_with_existing_assignments`
+- [x] Серверный расчёт `site_load` в `GET /training-plan`
+- [x] Сводный экспорт `GET /api/v1/maintenance/work-orders/export-all.xlsx` с проверкой прав, изоляцией объекта, защитой от формул и листом «Неразмещено»
+- [x] UI: строка «Общая загрузка по всем графикам», расшифровка дня и кнопки «Скачать все наряды» в `TrainingBoard` и `TasksPage`
+- [x] Backend unit/CP-SAT/API тесты и Frontend Vitest тесты

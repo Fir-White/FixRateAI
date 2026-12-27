@@ -26,6 +26,7 @@ from .source_operations import (
     bind_registry,
     reconfigure_scenario,
 )
+from .site_schedule_load import attach_site_busy, build_site_total_load, collect_site_occupancy
 from .training_dispatch import dispatch, fingerprint, roster
 from .training_order_replacement import inspect_previous_orders, public_previous_orders
 from .training_plan_export import build_export_workbook
@@ -267,6 +268,8 @@ def register_training(app, views, path, preview):
         previous_orders = public_previous_orders(
             inspect_previous_orders(v.session, v.principal.site_id, analysis_id, source.get("source"), lock=False)
         )
+        occupancy = collect_site_occupancy(v, analysis_id, source)
+        site_load = build_site_total_load(source, plan, occupancy)
         return dict(
             plan or {"revision": 0, "state": "empty", "jobs": [], "loads": [], "workers": worker_slots(source),
                          "worker_loads": [], "order_count": 0, "unplaced": []},
@@ -277,6 +280,7 @@ def register_training(app, views, path, preview):
             workers=worker_slots(source),
             worker_labels={str(item["slot"]):item["name"] for item in source.get("workers") or []},
             previous_orders=previous_orders,
+            site_load=site_load,
         )
 
     @app.post(path)
@@ -341,6 +345,8 @@ def register_training(app, views, path, preview):
                     current_cfg["to_share"] = str(command.to_share)
                 reconfigure_scenario(v, analysis_id, current_cfg)
                 source = calendar(v, analysis_id, response)
+            occupancy = collect_site_occupancy(v, analysis_id, source)
+            source = attach_site_busy(source, occupancy)
             if command.action == "resync_preview":
                 preview_jobs, _ = optimize(source, [])
                 return {
@@ -432,3 +438,6 @@ def register_training(app, views, path, preview):
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Cache-Control": "private, no-store", "Content-Disposition": f'attachment; filename="plan-to-{plan["month"]}-v{revision}.xlsx"'},
         )
+
+    from .site_orders_export import register_site_orders_export
+    register_site_orders_export(app, views)

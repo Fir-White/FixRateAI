@@ -64,6 +64,50 @@ def available_workers_for_day(calendar, day):
     return allowed
 
 
+def _busy_intervals_for(calendar, day, worker):
+    days = calendar.get("days") or []
+    if not 1 <= day <= len(days):
+        return []
+    raw_map = days[day - 1].get("busy_intervals") or {}
+    raw = raw_map.get(str(worker)) if str(worker) in raw_map else raw_map.get(worker)
+    if not raw:
+        return []
+    cleaned = sorted(
+        (max(0, int(iv[0])), min(1440, int(iv[1])))
+        for iv in raw
+        if len(iv) >= 2 and int(iv[1]) > int(iv[0]) and int(iv[1]) > 0 and int(iv[0]) < 1440
+    )
+    if not cleaned:
+        return []
+    merged = [cleaned[0]]
+    for s, e in cleaned[1:]:
+        ps, pe = merged[-1]
+        if s <= pe:
+            merged[-1] = (ps, max(pe, e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _busy_minutes_for(calendar, day, worker):
+    days = calendar.get("days") or []
+    if not 1 <= day <= len(days):
+        return 0
+    raw_map = days[day - 1].get("busy_minutes") or {}
+    val = raw_map.get(str(worker)) if str(worker) in raw_map else raw_map.get(worker)
+    if val is not None:
+        return max(0, int(val))
+    return sum(e - s for s, e in _busy_intervals_for(calendar, day, worker))
+
+
+def _has_busy_in_window(calendar, job):
+    for d in range(job["window"][0], job["window"][1] + 1):
+        for w in available_workers_for_day(calendar, d):
+            if _busy_minutes_for(calendar, d, w) > 0 or _busy_intervals_for(calendar, d, w):
+                return True
+    return False
+
+
 def per_worker_loads(calendar,jobs):
     slots=worker_slots(calendar)
     index={slot:position for position,slot in enumerate(slots)}
@@ -164,8 +208,15 @@ def optimize(calendar,prior=()):
             j["locked"]=True
         choices.append((start,flags))
     for key,items in intervals.items():
+        d,w=key
+        busy_ivs=_busy_intervals_for(calendar,d,w)
+        busy_min=_busy_minutes_for(calendar,d,w)
+        for bi,(bs,be) in enumerate(busy_ivs):
+            items.append(model.new_fixed_size_interval_var(bs,be-bs,f"busy_{d}_{w}_{bi}"))
         model.add_no_overlap(items)
-        model.add(sum(load_terms[key])<=peak)
+        rem_cap=max(0,calendar["capacity"]-busy_min)
+        model.add(sum(load_terms[key])<=rem_cap)
+        model.add(sum(load_terms[key])+min(busy_min,calendar["capacity"])<=peak)
     model.minimize(peak)
     solver=cp_model.CpSolver()
     solver.parameters.num_search_workers=1
@@ -272,8 +323,15 @@ def optimize_partial(calendar,prior=()):
                 model.add(cur_at>=prev_at+prev_cost).only_enforce_if([cur_placed, prev_placed])
     peak=model.new_int_var(0,capacity,"peak_partial")
     for key,items in intervals.items():
+        d,w=key
+        busy_ivs=_busy_intervals_for(calendar,d,w)
+        busy_min=_busy_minutes_for(calendar,d,w)
+        for bi,(bs,be) in enumerate(busy_ivs):
+            items.append(model.new_fixed_size_interval_var(bs,be-bs,f"busy_{d}_{w}_{bi}"))
         model.add_no_overlap(items)
-        model.add(sum(load_terms[key])<=peak)
+        rem_cap=max(0,calendar["capacity"]-busy_min)
+        model.add(sum(load_terms[key])<=rem_cap)
+        model.add(sum(load_terms[key])+min(busy_min,calendar["capacity"])<=peak)
     placed_minutes=sum(cost*flag for _j,_start,_flags,flag,cost in decisions)
     model.maximize(placed_minutes*max(1,capacity+1)-peak)
     solver=cp_model.CpSolver()
@@ -297,13 +355,16 @@ def optimize_partial(calendar,prior=()):
         "duration_exceeds_fund":"Длительность работы больше фонда ТО одной смены сотрудника.",
         "duration_exceeds_window":"Длительность работы больше допустимого интервала смены или окна.",
         "no_available_workers":"В допустимом окне нет доступных сотрудников (отсутствия или выходные).",
+        "conflict_with_existing_assignments":"В допустимом окне исполнители уже заняты другими графиками или выданными нарядами (недостаточно свободного времени/фонда).",
         "no_capacity_in_window":"В допустимом окне недостаточно свободного фонда ТО с учётом других работ.",
     }
     unplaced=[]
     for j in raw:
         if j["id"] in placed_ids:
             continue
-        code=unplaceable.get(j["id"],"no_capacity_in_window")
+        code=unplaceable.get(j["id"])
+        if not code:
+            code="conflict_with_existing_assignments" if _has_busy_in_window(calendar,j) else "no_capacity_in_window"
         task=tasks.get(j["row"],{})
         unplaced.append(dict(
             id=j["id"],row=j["row"],title=task.get("title"),kind=task.get("kind"),
@@ -347,6 +408,8 @@ def validate(calendar,jobs):
         key=(day,worker)
         if start<ends.get(key,0):
             raise HTTPException(409,"У сотрудника уже есть работа в это время. Выберите свободный интервал.")
+        if any(bs<end and be>start for bs,be in _busy_intervals_for(calendar,day,worker)):
+            raise HTTPException(409,"У сотрудника уже есть назначение из другого графика или наряда на это время. Выберите свободный интервал.")
         if j.get("points"):
             if j["points"][0]<=last_point.get(j["row"],0):
                 raise HTTPException(409,"Перенос нарушает порядок точек комплекса.")
@@ -354,8 +417,8 @@ def validate(calendar,jobs):
         ends[key]=end
         loads[day-1]+=j["duration"]
         slot_loads[key]=slot_loads.get(key,0)+j["duration"]
-        if slot_loads[key]>calendar["capacity"]:
-            raise HTTPException(409,"Превышен фонд ТО смены сотрудника. Резерв нельзя занимать работами ТО.")
+        if slot_loads[key]+_busy_minutes_for(calendar,day,worker)>calendar["capacity"]:
+            raise HTTPException(409,"Превышен фонд ТО смены сотрудника с учётом других графиков и нарядов. Резерв нельзя занимать работами ТО.")
         shift=datetime.fromisoformat(slot["date"]+"T08:00")
         t=tasks[j["row"]]
         if t.get("operation_id"):
